@@ -1,0 +1,39 @@
+{
+  "notice": "FICTIONAL SAMPLE DATA — replace only after owner supplies real products.",
+  "auctions": [
+    {
+      "id": "orbit",
+      "name": "Orbit Vessel",
+      "sample": true,
+      "status": "not-open",
+      "basePriceIRR": 1200000,
+      "entryFeeIRR": 25000,
+      "opensAt": null,
+      "closesAt": "2027-01-15T20:00:00+03:30",
+      "description": "Fictional sample object for layout demonstration.",
+      "specifications": {
+        "material": "Resin-like printed form (sample)",
+        "dimensions": "120 × 95 × 80 mm (sample)",
+        "quantity": "Single fictional sample piece"
+      },
+      "artwork": "art-orbit"
+    },
+    {
+      "id": "fold",
+      "name": "Fold Study",
+      "sample": true,
+      "status": "not-open",
+      "basePriceIRR": 850000,
+      "entryFeeIRR": 20000,
+      "opensAt": null,
+      "closesAt": "2027-01-22T20:00:00+03:30",
+      "description": "Fictional sample object for layout demonstration.",
+      "specifications": {
+        "material": "Printed polymer (sample)",
+        "dimensions": "105 × 70 × 65 mm (sample)",
+        "quantity": "Single fictional sample piece"
+      },
+      "artwork": "art-fold"
+    }
+  ]
+}
