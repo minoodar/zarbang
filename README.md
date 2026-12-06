@@ -8,7 +8,7 @@ Zarbang is a quiet, galaxy-themed home for a small collection of special 3D-prin
 - auctions.json is used by the page: site.js loads it over HTTP and creates the product cards and matching detail sections. When opened directly as a file, the page uses the embedded sample fallback in site.js.
 - style.css and public.css hold the hero and responsive page styles; site.js renders the data and validates the preview form. The form sends and stores nothing.
 - assets/logo-dots-inline.html preserves the SVG source used inline in the landing disc. logo-dots.svg is the standalone logo source.
-- admin-prototype/ is a local-only Persian RTL prototype, marked noindex and not linked from the public page.
+- admin-prototype/ is the B1 Persian RTL admin interface preview. It uses an in-memory mock API only; refreshing clears its preview changes. It has no localStorage, sends no requests, is marked noindex and is not linked from the public page. B2 will move it behind the authenticated Worker API so it is not served as a public static asset.
 
 ## Adding an auction item
 
@@ -28,3 +28,13 @@ The branch removes these standalone pages as part of the one-page design: auctio
 ## Run locally
 
 Serve the repository folder over HTTP with a simple static server to load auctions.json. The page also works when opened directly, using its embedded sample fallback.
+
+## Admin development stages
+
+- B1 builds the admin interface against an in-memory mock API. The mock is deliberately non-persistent and is not an authentication or security boundary.
+- B2 adds the Worker, local D1 schema, authentication, content API and encrypted gateway-secret storage. Run only in local Wrangler mode with local D1; do not use Wrangler login, remote mode or deploy commands.
+- B3 connects the public page to the Worker API with its embedded fallback.
+- B4 gateway implementation waits for the owner's saved copies of the official provider documentation. Until then, endpoint assumptions remain unverified.
+- B5 is an owner-run go-live checklist. B6 handles owner-supplied product artwork.
+
+The admin preview currently has no real API or authentication. It must be served only by the Worker after B2 and must not be left reachable as a static public file.

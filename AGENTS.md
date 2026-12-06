@@ -5,10 +5,13 @@
 - Git and GitHub are allowed only for this repository.
 - Do not create other repositories or deployments.
 - Do not access or modify the Void or Void-Galaxy projects.
-- Keep this project lightweight: plain HTML, CSS, and vanilla JavaScript only; no frameworks, dependencies, build tools, CDNs, web fonts, analytics, or trackers unless explicitly approved.
-- Use responsive, accessible HTML and CSS that work in older Chromium browsers. Public language is English; use logical CSS properties so a Persian RTL version can be added later.
-- No backend, Cloudflare Worker or D1 database, Cloudflare, DNS, domain, payment gateway, or payment-setting work is authorized without separate owner approval.
-- Never commit secrets, payment merchant codes, keys, tokens, or passwords.
-- Keep the admin prototype in `admin-prototype/`, mark it `noindex`, and do not link it from public pages.
-- Publishing is on hold until visual verification passes and the owner confirms. Do not merge into `main` or enable GitHub Pages before that confirmation.
-- The owner has authorized creating and pushing the `phase-a-public-pages` review branch for this work. This does not authorize changes outside this repository.
+- Keep the approved, published static one-page public site and its design. Do not redesign it without separate owner approval.
+- Keep the project lightweight. Plain HTML, CSS, vanilla JavaScript and a Cloudflare Worker with D1 are approved for stages B1-B2 only. Wrangler may be used only as a local development tool with local D1 and local mode. No runtime npm dependencies; use Node's built-in test runner.
+- Use responsive, accessible HTML and CSS that work in older Chromium browsers. Public language is English; the admin is Persian RTL. Store all files as UTF-8 without BOM.
+- The owner has approved coding for B1 (admin UI against a local mock API) and B2 (Worker, D1 schema, authentication, content API and secret management) on branch `phase-b-admin` only.
+- No deploy or Wrangler remote command, Cloudflare resource creation or changes, DNS or domain changes, Worker secrets, payment configuration or live payments, or merge into `main` is authorized without a separate explicit owner message. Wrangler is strictly local (`wrangler dev` with local D1/local mode); never log in or use remote mode.
+- Never commit secrets, payment merchant codes, keys, tokens, passwords, personal data, or real recovery codes. Zibal endpoint details must wait for owner-supplied copies of the official documentation; until then only an interface, registry and clearly marked unverified adapter skeleton are allowed.
+- Admin UI must be served only by the Worker after the API exists, must not be linked from public pages, and must be noindex. Do not leave the former localStorage prototype reachable. Do not store admin or public form data in localStorage.
+- Keep security rules: PBKDF2 password hashes, mandatory TOTP and one-time recovery codes, secure HttpOnly SameSite=Strict sessions, idle and absolute expiry, Origin and CSRF checks on state changes, D1 login throttling/lockout, strict CSP without inline scripts, validated inputs, parameterized D1 queries, minimal personal data, and audit records without personal data or secrets. Payment amounts come from server-side product records; callbacks are idempotent and card data is never stored.
+- Git and GitHub are allowed only for this repository. Do not create other repositories or deployments. Do not access or modify the Void or Void-Galaxy projects or Workers.
+- Keep all project work inside this workspace. The current approval covers only `phase-b-admin`; it does not authorize changes outside this repository.
