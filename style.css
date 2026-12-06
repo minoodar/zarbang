@@ -206,6 +206,193 @@ h1 {
   text-align: center;
 }
 
+/* ---- Halo around the disc ---- */
+.landing__halo {
+  position: absolute;
+  top: 2%;
+  left: 2%;
+  z-index: 1;
+  width: 96%;
+  height: 96%;
+  border-radius: 50%;
+  pointer-events: none;
+  animation: zarbang-halo-turn 90s linear infinite;
+}
+
+.landing__halo::before,
+.landing__halo::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(160, 185, 225, 0) 0%,
+    rgba(160, 185, 225, 0.75) 12%,
+    rgba(160, 185, 225, 0) 31%,
+    rgba(214, 192, 158, 0) 56%,
+    rgba(214, 192, 158, 0.5) 69%,
+    rgba(214, 192, 158, 0) 86%
+  );
+}
+
+.landing__halo::before {
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+}
+
+.landing__halo::after {
+  opacity: 0.55;
+  filter: blur(7px);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 2px));
+}
+
+/* ---- Links under the disc ---- */
+.landing__links {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 28px;
+  margin-top: 26px;
+}
+
+.landing__links a {
+  padding: 8px 4px;
+  color: #aaa9a5;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.landing__links a:hover,
+.landing__links a:focus {
+  color: #e7e5df;
+}
+
+.landing__links a:focus {
+  outline: 2px solid #777;
+  outline-offset: 3px;
+}
+
+/* ---- Enamad trust mark (bottom left) ---- */
+.trust {
+  position: fixed;
+  left: 18px;
+  bottom: 18px;
+  z-index: 5;
+  display: block;
+  width: 100px;
+  padding: 6px;
+  color: #e7e5df;
+  text-decoration: none;
+}
+
+.trust__mark {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  filter: drop-shadow(0 0 3px rgba(235, 240, 250, 0.35));
+  opacity: 0.95;
+  transition: opacity 0.3s ease, filter 0.3s ease;
+  animation: zarbang-trust-breathe 7s ease-in-out infinite alternate;
+}
+
+.trust__mark .w {
+  fill: #f4f6fa;
+}
+
+.trust__mark .g {
+  fill: #aeb6c2;
+}
+
+/* The glowing dot takes the place of the mark's diamond. */
+.trust__dot {
+  position: absolute;
+  top: 42%;
+  left: calc(6px + (100% - 12px) * 0.915);
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #fff 0, #f1f4f9 55%, #c3cad6 100%);
+  box-shadow:
+    0 0 8px rgba(240, 245, 255, 0.85),
+    0 0 20px rgba(220, 230, 245, 0.4);
+}
+
+.trust__dot::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  bottom: -1px;
+  left: -1px;
+  border: 1px solid rgba(235, 240, 250, 0.6);
+  border-radius: 50%;
+  animation: zarbang-trust-pulse 3.8s ease-out infinite;
+}
+
+.trust:hover .trust__mark,
+.trust:focus .trust__mark {
+  opacity: 1;
+  filter: drop-shadow(0 0 6px rgba(240, 245, 255, 0.6));
+}
+
+.trust:focus {
+  outline: 2px solid #777;
+  outline-offset: 3px;
+  border-radius: 8px;
+}
+
+/* Official seal kept in the page, visually hidden. */
+.trust__seal {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@keyframes zarbang-trust-breathe {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 0.95;
+  }
+}
+
+@keyframes zarbang-halo-turn {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes zarbang-trust-pulse {
+  0% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(2.7);
+  }
+}
+
 @keyframes zarbang-galaxy-drift {
   from {
     transform: translate(-50%, -50%) rotate(-17deg) scaleY(0.72);
@@ -234,6 +421,12 @@ h1 {
 }
 
 @media (max-width: 480px) {
+  .trust {
+    left: 12px;
+    bottom: 14px;
+    width: 72px;
+  }
+
   .landing__stage {
     width: 92vw;
     height: 92vw;
@@ -262,7 +455,14 @@ h1 {
 @media (prefers-reduced-motion: reduce) {
   .landing__galaxy,
   .galaxy-dust,
-  .galaxy-clusters {
+  .galaxy-clusters,
+  .landing__halo,
+  .trust__dot::before {
     animation: none;
+  }
+
+  .trust__mark {
+    animation: none;
+    transition: none;
   }
 }
