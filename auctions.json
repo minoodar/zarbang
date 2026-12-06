@@ -34,6 +34,23 @@
         "quantity": "Single fictional sample piece"
       },
       "artwork": "art-fold"
+    },
+    {
+      "id": "still",
+      "name": "Still Form",
+      "sample": true,
+      "status": "not-open",
+      "basePriceIRR": 640000,
+      "entryFeeIRR": 18000,
+      "opensAt": null,
+      "closesAt": null,
+      "description": "Fictional sample object for layout demonstration.",
+      "specifications": {
+        "material": "Printed polymer (sample)",
+        "dimensions": "90 × 90 × 110 mm (sample)",
+        "quantity": "Single fictional sample piece"
+      },
+      "artwork": "art-still"
     }
   ]
 }

@@ -45,7 +45,7 @@ body {
   border-radius: 50%;
   pointer-events: none;
   transform: translate(-50%, -50%) rotate(-17deg) scaleY(0.72);
-  animation: zarbang-galaxy-drift 150s linear infinite;
+  animation: none;
 }
 
 .galaxy-stars,
@@ -98,7 +98,7 @@ body {
     radial-gradient(ellipse at 47% 17%, rgba(190, 195, 210, 0.07), transparent 18%),
     radial-gradient(ellipse at 57% 84%, rgba(155, 170, 190, 0.08), transparent 22%);
   opacity: 0.58;
-  animation: zarbang-dust-breathe 43s ease-in-out infinite alternate;
+  animation: none;
 }
 
 .galaxy-clusters {
@@ -125,7 +125,7 @@ body {
     radial-gradient(ellipse at 51% 16%, rgba(190, 202, 218, 0.08), transparent 7%),
     radial-gradient(ellipse at 56% 84%, rgba(175, 190, 208, 0.09), transparent 8%);
   opacity: 0.58;
-  animation: zarbang-cluster-breathe 51s ease-in-out infinite alternate;
+  animation: none;
 }
 
 .landing__disc {
@@ -302,7 +302,7 @@ h1 {
   filter: drop-shadow(0 0 3px rgba(235, 240, 250, 0.35));
   opacity: 0.95;
   transition: opacity 0.3s ease, filter 0.3s ease;
-  animation: zarbang-trust-breathe 7s ease-in-out infinite alternate;
+  animation: none;
 }
 
 .trust__mark .w {
@@ -337,7 +337,7 @@ h1 {
   left: -1px;
   border: 1px solid rgba(235, 240, 250, 0.6);
   border-radius: 50%;
-  animation: zarbang-trust-pulse 3.8s ease-out infinite;
+  animation: none;
 }
 
 .trust:hover .trust__mark,
@@ -435,7 +435,7 @@ h1 {
   }
 
   .landing__status {
-    bottom: 22px;
+    bottom: 90px;
   }
 
   .landing__disc {
