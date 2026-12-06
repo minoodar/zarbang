@@ -13,10 +13,7 @@ export const zibalAdapter = Object.freeze({
   async verifyPayment() {
     throw new Error('Zibal adapter is unverified; payment verification is disabled until B4 documentation review.');
   },
-  normalizeStatus(providerValue) {
-    // Deliberately accepts only the adapter's future normalized vocabulary.
-    // Provider result codes must be mapped from the official docs in B4.
-    if (['created', 'pending', 'paid', 'failed', 'cancelled', 'refunded'].includes(providerValue)) return providerValue;
-    return 'unknown';
+  parseCallback() {
+    throw new Error('Zibal callback parsing is unverified until official documentation is reviewed.');
   }
 });

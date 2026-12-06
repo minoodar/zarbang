@@ -8,6 +8,7 @@ import {
   beginTotpSetup
 } from './auth.js';
 import { getGatewayAdapter, listGatewayAdapters } from './gateways/registry.js';
+import { simulatorAdapter } from './gateways/simulator.js';
 import { toPublicProduct } from './public-catalog.js';
 import { ZIBAL_DOCS_VERIFIED } from './gateways/zibal.js';
 import {
@@ -54,7 +55,13 @@ function withCors(response, request, env) {
   const origin = request.headers.get('Origin');
   const url = new URL(request.url);
   let allowedOrigin = origin === env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN : null;
-  if (!allowedOrigin && request.method === 'GET' && ['/api/public/site', '/api/public/products'].includes(url.pathname)) {
+  if (!allowedOrigin && env.LOCAL_PAYMENT_SIMULATOR === 'true') {
+    try {
+      const parsedOrigin = new URL(origin);
+      if (parsedOrigin.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsedOrigin.hostname)) allowedOrigin = origin;
+    } catch (_) { /* Invalid origin is not allowed. */ }
+  }
+  if (!allowedOrigin && request.method === 'GET' && ['/api/public/site', '/api/public/products', '/api/public/csrf'].includes(url.pathname)) {
     try {
       const parsedOrigin = new URL(origin);
       if (parsedOrigin.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsedOrigin.hostname)) allowedOrigin = origin;
@@ -65,6 +72,7 @@ function withCors(response, request, env) {
     headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     headers.set('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key, X-CSRF-Token');
     headers.set('Access-Control-Max-Age', '300');
+    headers.set('Access-Control-Allow-Credentials', 'true');
     headers.set('Vary', appendVary(headers.get('Vary'), 'Origin'));
   }
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
@@ -127,7 +135,57 @@ async function handlePublic(request, env, url) {
   }
   if (request.method === 'GET' && path === '/api/public/csrf') return issueCsrf(request, env);
   if (request.method === 'POST' && path === '/api/public/entries') return createPublicEntry(request, env);
+  if (request.method === 'POST' && path === '/api/public/test-payments') return createTestPayment(request, env);
+  const testPaymentMatch = path.match(/^\/api\/public\/test-payments\/([A-Za-z0-9_-]{20,40})\/complete$/);
+  if (request.method === 'POST' && testPaymentMatch) return completeTestPayment(request, env, testPaymentMatch[1]);
   return json({ error: 'Not found' }, 404);
+}
+
+function requireLocalSimulator(request, env) {
+  if (env.LOCAL_PAYMENT_SIMULATOR !== 'true') throw new HttpError(404, 'Test payment simulator is unavailable');
+  const origin = request.headers.get('Origin') || '';
+  let parsed;
+  try { parsed = new URL(origin); } catch (_) { throw new HttpError(403, 'Origin check failed'); }
+  if (parsed.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) throw new HttpError(403, 'Origin check failed');
+  return origin;
+}
+
+async function createTestPayment(request, env) {
+  requireLocalSimulator(request, env);
+  await consumePublicCsrf(request, env);
+  const body = await readJson(request, 4 * 1024);
+  const slug = typeof body.productSlug === 'string' ? body.productSlug : '';
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new HttpError(400, 'Product slug is invalid');
+  const idem = request.headers.get('Idempotency-Key') || '';
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(idem)) throw new HttpError(400, 'A valid Idempotency-Key is required');
+  await rateLimitEntry(request, env, 'test-payment:' + slug);
+  const now = Date.now();
+  const product = await env.DB.prepare("SELECT id, entry_fee_toman, hidden, status, opens_at, closes_at FROM products WHERE slug=? LIMIT 1").bind(slug).first();
+  if (!product || product.hidden || product.status !== 'open' || (product.opens_at != null && product.opens_at > now) || (product.closes_at != null && product.closes_at <= now)) throw new HttpError(409, 'This auction is not accepting test payments');
+  const idemHash = await keyedHash(env.HASH_KEY, 'test-payment:' + product.id + ':' + idem);
+  const existing = await env.DB.prepare('SELECT id, amount_toman, status, provider_reference FROM test_payment_orders WHERE idempotency_key_hash=?').bind(idemHash).first();
+  if (existing) return json({ orderId: existing.id, amountToman: existing.amount_toman, status: existing.status, reference: existing.provider_reference, replay: true });
+  const id = randomToken(18), callbackToken = randomToken(32);
+  const payment = await simulatorAdapter.createPayment({ orderId: id, amountToman: product.entry_fee_toman, callbackToken });
+  await env.DB.prepare(`INSERT INTO test_payment_orders(id, product_id, amount_toman, status, provider_reference, callback_token_hash, idempotency_key_hash, created_at)
+    VALUES(?,?,?,'pending',?,?,?,?)`).bind(id, product.id, payment.amountToman, payment.reference, await sha256(callbackToken), idemHash, now).run();
+  return json({ orderId: id, amountToman: payment.amountToman, status: 'pending', reference: payment.reference, callbackToken, simulator: true }, 201);
+}
+
+async function completeTestPayment(request, env, orderId) {
+  requireLocalSimulator(request, env);
+  await consumePublicCsrf(request, env);
+  const body = await readJson(request, 4 * 1024);
+  const callback = simulatorAdapter.parseCallback(body);
+  const order = await env.DB.prepare('SELECT id, status, callback_token_hash FROM test_payment_orders WHERE id=?').bind(orderId).first();
+  if (!order) throw new HttpError(404, 'Test order not found');
+  if (order.status !== 'pending') return json({ orderId, status: order.status, replay: true });
+  if (await sha256(callback.callbackToken) !== order.callback_token_hash) throw new HttpError(403, 'Test callback token is invalid');
+  const verified = await simulatorAdapter.verifyPayment({ callback, expectedToken: callback.callbackToken });
+  const now = Date.now();
+  await env.DB.prepare("UPDATE test_payment_orders SET status=?, verified_at=? WHERE id=? AND status='pending'").bind(verified.status, now, orderId).run();
+  const current = await env.DB.prepare('SELECT status FROM test_payment_orders WHERE id=?').bind(orderId).first();
+  return json({ orderId, status: current.status, verified: true });
 }
 
 async function rateLimitEntry(request, env, slug) {
@@ -306,6 +364,11 @@ async function handleAdmin(request, env, url, session) {
     await env.DB.batch(statements); await auditAction(env, 'settings.update', 'settings', 'site'); return json({ settings });
   }
   if (method === 'GET' && path === '/api/admin/gateways') return json({ gateways: await listGateways(env) });
+  if (method === 'GET' && path === '/api/admin/test-payments') {
+    const result = await env.DB.prepare(`SELECT o.id, p.slug AS product_slug, p.title AS product_title, o.amount_toman, o.gateway_key, o.status, o.provider_reference, o.created_at, o.verified_at
+      FROM test_payment_orders o JOIN products p ON p.id=o.product_id ORDER BY o.created_at DESC LIMIT 200`).all();
+    return json({ orders: result.results || [] });
+  }
   const gatewayMatch = path.match(/^\/api\/admin\/gateways\/([a-z0-9_-]{1,40})$/);
   if (gatewayMatch && method === 'PUT') {
     const input = validateGateway(Object.assign({ gatewayKey: gatewayMatch[1] }, await readJson(request)));
@@ -414,7 +477,12 @@ async function exportEntries(env, url) {
 async function handleApi(request, env) {
   const url = new URL(request.url), path = url.pathname;
   if (request.method === 'OPTIONS') {
-    if (request.headers.get('Origin') !== env.PUBLIC_ORIGIN) return json({ error: 'Origin not allowed' }, 403);
+    const origin = request.headers.get('Origin') || '';
+    let allowed = origin === env.PUBLIC_ORIGIN;
+    if (!allowed && env.LOCAL_PAYMENT_SIMULATOR === 'true') {
+      try { const parsed = new URL(origin); allowed = parsed.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname); } catch (_) { allowed = false; }
+    }
+    if (!allowed) return json({ error: 'Origin not allowed' }, 403);
     return withCors(new Response(null, { status: 204 }), request, env);
   }
   const isPublic = path.startsWith('/api/public/');

@@ -85,6 +85,7 @@ export function validateGateway(input) {
   const displayName = requireString(input.displayName || 'Zibal', 'Gateway name', 1, 60);
   const mode = input.mode || 'test';
   if (!['test', 'live'].includes(mode)) throw new HttpError(400, 'Gateway mode is invalid');
+  if (mode === 'live') throw new HttpError(409, 'Live gateway mode is not available in this local-only stage');
   const priority = Number(input.priority == null ? 1 : input.priority);
   if (!Number.isSafeInteger(priority) || priority < 1 || priority > 1000) throw new HttpError(400, 'Gateway priority is invalid');
   const enabled = input.enabled === true;

@@ -10,7 +10,8 @@ const vars = [
   `HASH_KEY=${hashKey}`,
   `CREDENTIAL_KEYS_JSON={"v1":"${encryptionKey}"}`,
   'ENCRYPTION_KEY_VERSION=v1',
-  'ENTRY_API_ENABLED=false'
+  'ENTRY_API_ENABLED=false',
+  'LOCAL_PAYMENT_SIMULATOR=true'
 ].join('\n') + '\n';
 await writeFile(new URL('../worker/.dev.vars', import.meta.url), vars, { encoding: 'utf8', mode: 0o600 });
 console.log('Local Worker secrets created in worker/.dev.vars (ignored by Git).');
