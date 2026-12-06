@@ -1,0 +1,22 @@
+/* Dotted Zarbang logo inside the centre disc. Replaces any earlier .landing__logo rules. */
+.landing__logo {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 76%;
+  height: auto;
+  overflow: visible;
+  filter: drop-shadow(0 0 4px rgba(255, 210, 100, 0.4));
+}
+
+.landing__logo .w { fill: #ffe08a; }
+.landing__logo .g { fill: #e2b94d; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .landing__logo { animation: zarbang-logo-breathe 7s ease-in-out infinite alternate; }
+}
+
+@keyframes zarbang-logo-breathe {
+  from { opacity: 0.86; }
+  to { opacity: 1; }
+}

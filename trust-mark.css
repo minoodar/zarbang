@@ -1,0 +1,92 @@
+/* Enamad trust mark: always fixed at the bottom-left of the viewport, on every page and at every scroll position.
+   Uses its own class names (.zt*) so it cannot clash with older .trust rules. Delete the old .trust markup and CSS. */
+.zt {
+  position: fixed;
+  left: 12px;
+  left: max(12px, env(safe-area-inset-left, 0px));
+  bottom: 14px;
+  bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  z-index: 1000;
+  display: block;
+  width: 96px;
+  margin: 0;
+  padding: 6px;
+  color: #e7e5df;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.zt__mark {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  opacity: 0.95;
+  filter: drop-shadow(0 0 3px rgba(235, 240, 250, 0.35));
+  transition: opacity 0.3s ease, filter 0.3s ease;
+}
+
+.zt__mark .w { fill: #f4f6fa; }
+.zt__mark .g { fill: #aeb6c2; }
+
+/* The blue dot sits where the mark's diamond is. It is the button's focal point. */
+.zt__dot {
+  position: absolute;
+  top: 42%;
+  left: calc(6px + (100% - 12px) * 0.915);
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #fff 0, #9cc0ff 38%, #3f74e8 100%);
+  box-shadow: 0 0 8px rgba(110, 160, 255, 0.9), 0 0 22px rgba(80, 130, 240, 0.5);
+}
+
+.zt__dot::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  bottom: -1px;
+  left: -1px;
+  border: 1px solid rgba(130, 175, 255, 0.75);
+  border-radius: 50%;
+  animation: zarbang-zt-pulse 3.8s ease-out infinite;
+}
+
+.zt:hover .zt__mark,
+.zt:focus .zt__mark {
+  opacity: 1;
+  filter: drop-shadow(0 0 6px rgba(240, 245, 255, 0.6));
+}
+
+.zt:focus {
+  outline: 2px solid #8896ad;
+  outline-offset: 3px;
+  border-radius: 8px;
+}
+
+/* The official seal stays in the page, visually hidden. */
+.zt__seal {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@keyframes zarbang-zt-pulse {
+  0% { opacity: 0.8; transform: scale(1); }
+  70%, 100% { opacity: 0; transform: scale(2.8); }
+}
+
+@media (max-width: 480px) {
+  .zt { width: 72px; left: 8px; left: max(8px, env(safe-area-inset-left, 0px)); bottom: 10px; bottom: max(10px, env(safe-area-inset-bottom, 0px)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zt__dot::before { animation: none; }
+  .zt__mark { transition: none; }
+}

@@ -281,97 +281,6 @@ h1 {
   outline-offset: 3px;
 }
 
-/* ---- Enamad trust mark (bottom left) ---- */
-.trust {
-  position: fixed;
-  left: 18px;
-  bottom: 18px;
-  z-index: 5;
-  display: block;
-  width: 100px;
-  padding: 6px;
-  color: #e7e5df;
-  text-decoration: none;
-}
-
-.trust__mark {
-  display: block;
-  width: 100%;
-  height: auto;
-  overflow: visible;
-  filter: drop-shadow(0 0 3px rgba(235, 240, 250, 0.35));
-  opacity: 0.95;
-  transition: opacity 0.3s ease, filter 0.3s ease;
-  animation: none;
-}
-
-.trust__mark .w {
-  fill: #f4f6fa;
-}
-
-.trust__mark .g {
-  fill: #aeb6c2;
-}
-
-/* The glowing dot takes the place of the mark's diamond. */
-.trust__dot {
-  position: absolute;
-  top: 42%;
-  left: calc(6px + (100% - 12px) * 0.915);
-  width: 9px;
-  height: 9px;
-  margin: -4.5px 0 0 -4.5px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #fff 0, #f1f4f9 55%, #c3cad6 100%);
-  box-shadow:
-    0 0 8px rgba(240, 245, 255, 0.85),
-    0 0 20px rgba(220, 230, 245, 0.4);
-}
-
-.trust__dot::before {
-  content: "";
-  position: absolute;
-  top: -1px;
-  right: -1px;
-  bottom: -1px;
-  left: -1px;
-  border: 1px solid rgba(235, 240, 250, 0.6);
-  border-radius: 50%;
-  animation: none;
-}
-
-.trust:hover .trust__mark,
-.trust:focus .trust__mark {
-  opacity: 1;
-  filter: drop-shadow(0 0 6px rgba(240, 245, 255, 0.6));
-}
-
-.trust:focus {
-  outline: 2px solid #777;
-  outline-offset: 3px;
-  border-radius: 8px;
-}
-
-/* Official seal kept in the page, visually hidden. */
-.trust__seal {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  opacity: 0;
-  pointer-events: none;
-}
-
-@keyframes zarbang-trust-breathe {
-  from {
-    opacity: 0.72;
-  }
-  to {
-    opacity: 0.95;
-  }
-}
-
 @keyframes zarbang-halo-turn {
   from {
     transform: rotate(0deg);
@@ -381,17 +290,7 @@ h1 {
   }
 }
 
-@keyframes zarbang-trust-pulse {
-  0% {
-    opacity: 0.7;
-    transform: scale(1);
-  }
-  70%,
-  100% {
-    opacity: 0;
-    transform: scale(2.7);
-  }
-}
+
 
 @keyframes zarbang-galaxy-drift {
   from {
@@ -421,11 +320,6 @@ h1 {
 }
 
 @media (max-width: 480px) {
-  .trust {
-    left: 12px;
-    bottom: 14px;
-    width: 72px;
-  }
 
   .landing__stage {
     width: 92vw;
@@ -456,13 +350,8 @@ h1 {
   .landing__galaxy,
   .galaxy-dust,
   .galaxy-clusters,
-  .landing__halo,
-  .trust__dot::before {
+  .landing__halo {
     animation: none;
   }
 
-  .trust__mark {
-    animation: none;
-    transition: none;
-  }
 }
