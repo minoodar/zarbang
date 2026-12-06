@@ -6,11 +6,12 @@
 <meta name="theme-color" content="#101318">
 <meta name="description" content="A quiet collection of 3D-printed objects, offered through participation auctions.">
 <title>Zarbang — Objects in Orbit</title>
-<link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="public.css">
-<link rel="stylesheet" href="logo-dots.css">
-<link rel="stylesheet" href="trust-mark.css">
-<script src="site.js" defer></script>
+<link rel="stylesheet" href="style.css?b3=1">
+<link rel="stylesheet" href="public.css?b3=1">
+<link rel="stylesheet" href="logo-dots.css?b3=1">
+<link rel="stylesheet" href="trust-mark.css?b3=1">
+<script src="api-config.js?b3=1" defer></script>
+<script src="site.js?b3=1" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -39,7 +40,7 @@
 </section>
 <section id="join" class="page-section join-section" aria-labelledby="join-title">
 <div class="section-heading"><p class="eyebrow">PARTICIPATION</p><h2 id="join-title">Join the auction</h2><p>Entries open soon. This form is a preview only; it will not send or save information.</p></div>
-<form id="join-form" class="join-form" novalidate onsubmit="return false;">
+<form id="join-form" class="join-form" novalidate>
 <label for="full-name">Name</label><input id="full-name" name="name" autocomplete="name" required>
 <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required>
 <label for="phone">Phone (optional)</label><input id="phone" name="phone" type="tel" autocomplete="tel">
