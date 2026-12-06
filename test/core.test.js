@@ -5,6 +5,7 @@ import {
   totpCode, verifyPassword, verifyTotp
 } from '../worker/src/security.js';
 import { parseCsvCell, validateMarkdown, validateProduct, validateSettings } from '../worker/src/validation.js';
+import { toPublicProduct } from '../worker/src/public-catalog.js';
 import { zibalAdapter, ZIBAL_DOCS_VERIFIED } from '../worker/src/gateways/zibal.js';
 
 const keyV1 = Buffer.alloc(32, 7).toString('base64');
@@ -65,6 +66,29 @@ test('product validation rejects invalid timing, prices and arbitrary artwork', 
   assert.throws(() => validateProduct(base), /after opening/);
   assert.throws(() => validateProduct({ ...base, closesAt: 3000, basePriceToman: -1 }), /Prices/);
   assert.throws(() => validateProduct({ ...base, closesAt: 3000, artworkKey: '../../private.svg' }), /Artwork key/);
+});
+
+test('public catalog maps D1 products into the static page contract without exposing hidden fields', () => {
+  const result = toPublicProduct({
+    id: 'internal-d1-id', slug: 'object-orbit', title: 'Orbit', description: 'A sample product',
+    specs: [{ label: 'Material', value: 'Polymer' }], artworkKey: 'art-orbit',
+    basePriceToman: 120000, entryFeeToman: 2500, opensAt: 500, closesAt: 3000,
+    status: 'open', hidden: false, displayOrder: 2
+  }, 1000);
+  assert.deepEqual(result, {
+    id: 'object-orbit', name: 'Orbit', description: 'A sample product', sample: false,
+    status: 'open', basePriceToman: 120000, entryFeeToman: 2500,
+    opensAt: new Date(500).toISOString(), closesAt: new Date(3000).toISOString(),
+    specifications: Object.assign(Object.create(null), { Material: 'Polymer' }), artwork: 'art-orbit'
+  });
+  assert.equal(toPublicProduct({ ...{
+    slug: 'object-orbit', title: 'Orbit', description: '', specs: [], artworkKey: 'art-orbit',
+    basePriceToman: 1, entryFeeToman: 1, opensAt: 2000, closesAt: 3000, status: 'open'
+  } }, 5000).status, 'ended');
+  assert.equal(toPublicProduct({
+    slug: 'object-orbit', title: 'Orbit', description: '', specs: [], artworkKey: 'art-orbit',
+    basePriceToman: 1, entryFeeToman: 1, opensAt: 2000, closesAt: 3000, status: 'open'
+  }, 1000).status, 'not-open');
 });
 
 test('site settings preserve the exact supplied Persian address', () => {

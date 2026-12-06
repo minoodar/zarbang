@@ -8,6 +8,7 @@ import {
   beginTotpSetup
 } from './auth.js';
 import { getGatewayAdapter, listGatewayAdapters } from './gateways/registry.js';
+import { toPublicProduct } from './public-catalog.js';
 import { ZIBAL_DOCS_VERIFIED } from './gateways/zibal.js';
 import {
   constantTimeEqual, decryptSecret, encryptSecret, hashRecoveryCode, keyedHash, newTotpSecret,
@@ -51,8 +52,16 @@ function appendVary(existing, value) {
 function withCors(response, request, env) {
   const headers = new Headers(response.headers);
   const origin = request.headers.get('Origin');
-  if (origin === env.PUBLIC_ORIGIN) {
-    headers.set('Access-Control-Allow-Origin', env.PUBLIC_ORIGIN);
+  const url = new URL(request.url);
+  let allowedOrigin = origin === env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN : null;
+  if (!allowedOrigin && request.method === 'GET' && ['/api/public/site', '/api/public/products'].includes(url.pathname)) {
+    try {
+      const parsedOrigin = new URL(origin);
+      if (parsedOrigin.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsedOrigin.hostname)) allowedOrigin = origin;
+    } catch (_) { /* An absent or malformed Origin is not allowed for CORS. */ }
+  }
+  if (allowedOrigin) {
+    headers.set('Access-Control-Allow-Origin', allowedOrigin);
     headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     headers.set('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key, X-CSRF-Token');
     headers.set('Access-Control-Max-Age', '300');
@@ -99,7 +108,7 @@ async function auditAction(env, action, type, id) {
 async function handlePublic(request, env, url) {
   const path = url.pathname;
   if (request.method === 'GET' && path === '/api/public/site') {
-    const products = await listProducts(env, true);
+    const products = (await listProducts(env, true)).map((product) => toPublicProduct(product));
     const [pageRows, settingRows] = await Promise.all([
       env.DB.prepare('SELECT page_key, title, markdown FROM site_pages ORDER BY page_key').all(),
       env.DB.prepare('SELECT setting_key, setting_value FROM site_settings').all()
@@ -109,7 +118,7 @@ async function handlePublic(request, env, url) {
     (settingRows.results || []).forEach((row) => { settings[row.setting_key] = row.setting_value; });
     return json({ products, pages, settings, apiVersion: 1 });
   }
-  if (request.method === 'GET' && path === '/api/public/products') return json({ products: await listProducts(env, true) });
+  if (request.method === 'GET' && path === '/api/public/products') return json({ products: (await listProducts(env, true)).map((product) => toPublicProduct(product)) });
   if (request.method === 'GET' && path.startsWith('/api/public/pages/')) {
     const key = validatePageKey(path.slice('/api/public/pages/'.length));
     const row = await env.DB.prepare('SELECT page_key, title, markdown FROM site_pages WHERE page_key = ?').bind(key).first();
