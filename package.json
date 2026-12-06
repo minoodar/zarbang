@@ -1,0 +1,16 @@
+{
+  "name": "zarbang-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local --config worker/wrangler.toml",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "wrangler": "4.171.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261201.1": true
+  }
+}
