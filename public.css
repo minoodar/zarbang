@@ -54,23 +54,9 @@ a:hover {
   min-height:100vh;
   scroll-margin-top:0
 }
-.landing__logo {
-  position:relative;
-  z-index:2;
-  display:block;
-  width:70%;
-  height:auto;
-  overflow:visible;
-  transform:translateY(-3%);
-  filter:drop-shadow(0 0 5px rgba(244,246,250,.3));
-  animation:zarbang-logo-breathe 9s ease-in-out infinite alternate
-}
-.landing__logo .w {
-  fill:#f4f6fa
-}
-.landing__logo .g {
-  fill:#aeb6c2
-}
+
+
+
 .landing__disc:focus {
   outline:2px solid var(--silver);
   outline-offset:6px
@@ -464,26 +450,10 @@ a:hover {
   color:var(--muted);
   font-size:12px
 }
-.trust {
-  inset-inline-start:12px;
-  inset-block-end:12px;
-  width:76px
-}
-.trust__mark {
-  animation:none
-}
-.trust__dot::before {
-  animation:none
-}
-@keyframes zarbang-logo-breathe {
-  from {
-  opacity:.86
-}
-to {
-  opacity:1
-}
 
-}
+
+
+
 @media(max-width:800px) {
   .page-section {
   padding-block:82px
@@ -593,8 +563,6 @@ to {
   html {
   scroll-behavior:auto
 }
-.landing__logo {
-  animation:none
-}
+
 
 }
