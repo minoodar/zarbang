@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#101318">
+  <title>مدیریت زربانگ — نمونه‌ی اولیه</title>
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+  <header class="top">
+    <h1>مدیریت مزایده‌ها</h1>
+    <p class="note" role="note">نمونه‌ی اولیه: داده‌ها فقط در همین مرورگر ذخیره می‌شوند. ورود و پرداخت واقعی هنوز وجود ندارد.</p>
+  </header>
+
+  <section class="stats" aria-label="خلاصه">
+    <div><b id="st-active">۰</b><span>مزایده‌ی فعال</span></div>
+    <div><b id="st-entries">۰</b><span>شرکت‌کننده</span></div>
+    <div><b id="st-paid">۰</b><span>پرداخت‌شده</span></div>
+    <div><b id="st-sum">۰</b><span>جمع ورودی‌ها (تومان)</span></div>
+  </section>
+
+  <div class="tabs" role="tablist" aria-label="بخش‌ها">
+    <button type="button" role="tab" id="tab-products" aria-controls="panel-products" aria-selected="true">محصولات</button>
+    <button type="button" role="tab" id="tab-entries" aria-controls="panel-entries" aria-selected="false">شرکت‌کنندگان</button>
+    <button type="button" role="tab" id="tab-backup" aria-controls="panel-backup" aria-selected="false">پشتیبان</button>
+  </div>
+
+  <main>
+    <section id="panel-products" role="tabpanel" aria-labelledby="tab-products">
+      <form id="product-form" class="card" autocomplete="off">
+        <h2 id="form-title">محصول جدید</h2>
+        <input type="hidden" id="f-id">
+        <label>عنوان محصول <input id="f-title" required maxlength="120"></label>
+        <label>توضیح کوتاه <textarea id="f-desc" rows="3" maxlength="800"></textarea></label>
+        <label>آدرس تصاویر (هر خط یک آدرس) <textarea id="f-images" rows="2" dir="ltr"></textarea></label>
+        <div class="row">
+          <label>قیمت پایه (تومان) <input id="f-start" type="number" min="0" step="1000" required></label>
+          <label>هزینه‌ی ورود به مزایده (تومان) <input id="f-fee" type="number" min="0" step="1000" required></label>
+        </div>
+        <div class="row">
+          <label>شروع <input id="f-from" type="datetime-local" dir="ltr"></label>
+          <label>پایان <input id="f-to" type="datetime-local" dir="ltr"></label>
+          <label>وضعیت
+            <select id="f-status"><option value="draft">پیش‌نویس</option><option value="active">فعال</option><option value="ended">پایان‌یافته</option></select>
+          </label>
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary">ذخیره</button>
+          <button type="button" id="f-reset">انصراف</button>
+        </div>
+      </form>
+
+      <div class="scroll">
+        <table>
+          <thead><tr><th>محصول</th><th>وضعیت</th><th>قیمت پایه</th><th>هزینه‌ی ورود</th><th>پایان</th><th>شرکت‌کننده</th><th></th></tr></thead>
+          <tbody id="products-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="panel-entries" role="tabpanel" aria-labelledby="tab-entries" hidden>
+      <div class="bar">
+        <label>محصول <select id="e-product"></select></label>
+        <label>پرداخت
+          <select id="e-pay"><option value="">همه</option><option value="pending">در انتظار</option><option value="paid">پرداخت‌شده</option><option value="failed">ناموفق</option></select>
+        </label>
+        <button type="button" id="e-csv">خروجی CSV</button>
+        <button type="button" id="e-sample">ثبت نمونه (برای آزمایش)</button>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>نام</th><th>تماس</th><th>روش ترجیحی</th><th>آدرس پستی</th><th>محصول</th><th>پرداخت</th><th>کد پیگیری</th><th>زمان</th></tr></thead>
+          <tbody id="entries-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="panel-backup" role="tabpanel" aria-labelledby="tab-backup" hidden>
+      <div class="card">
+        <h2>پشتیبان‌گیری</h2>
+        <p>تا وقتی پایگاه داده‌ی واقعی نداریم، از داده‌های این صفحه فایل پشتیبان بگیر.</p>
+        <div class="actions">
+          <button type="button" id="b-export" class="primary">دریافت فایل JSON</button>
+          <label class="file">بازگردانی از فایل <input type="file" id="b-import" accept="application/json"></label>
+          <button type="button" id="b-clear" class="danger">پاک‌کردن همه‌ی داده‌ها</button>
+        </div>
+        <p id="b-msg" role="status"></p>
+      </div>
+    </section>
+  </main>
+
+  <script src="admin.js"></script>
+</body>
+</html>

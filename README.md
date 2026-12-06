@@ -1,7 +1,30 @@
-﻿# ZARBANG
+# ZARBANG
 
-Zarbang is an independent project. Its initial landing page establishes a quiet, dark visual foundation for future work.
+Zarbang is a quiet, galaxy-themed home for a small collection of special 3D-printed objects offered through participation auctions. This public prototype is a single static HTML page with CSS and vanilla JavaScript. It has no backend, payment integration, analytics or build step.
+
+## One-page structure
+
+- index.html holds the galaxy hero, products, hash-addressable item details, join form preview, four-step process, legal placeholders and footer links.
+- auctions.json is used by the page: site.js loads it over HTTP and creates the product cards and matching detail sections. When opened directly as a file, the page uses the embedded sample fallback in site.js.
+- style.css and public.css hold the hero and responsive page styles; site.js renders the data and validates the preview form. The form sends and stores nothing.
+- assets/logo-dots-inline.html preserves the SVG source used inline in the landing disc. logo-dots.svg is the standalone logo source.
+- admin-prototype/ is a local-only Persian RTL prototype, marked noindex and not linked from the public page.
+
+## Adding an auction item
+
+Use this checklist when the owner supplies a real product:
+
+- [ ] Add one object to the auctions array in auctions.json. Give it a unique slug id, name, description, sample flag, status, basePriceIRR, entryFeeIRR, opensAt, closesAt, specifications, and artwork. Use owner-supplied values; keep sample true and status not-open for fictional examples.
+- [ ] Choose an existing artwork type (art-orbit, art-fold, or art-still), or add the new shape mapping to site.js and its styles to public.css.
+- [ ] Update the embedded fallback array in site.js to match auctions.json so direct-file viewing shows the same products.
+- [ ] Check the generated card and the shareable #object-{id} detail section, including its prices, status, times, description and specifications.
+
+Cards and detail sections use the same renderer; a new product does not need a separate HTML page.
+
+## Removed legacy routes
+
+The branch removes these standalone pages as part of the one-page design: auctions.html, item-orbit.html, item-fold.html, join.html, how-it-works.html, rules.html, privacy.html, refunds.html, and contact.html. They were never deployed as public site routes, so no redirects were added.
 
 ## Run locally
 
-Open `index.html` in a browser. No server, build step, or dependencies are required.
+Serve the repository folder over HTTP with a simple static server to load auctions.json. The page also works when opened directly, using its embedded sample fallback.
