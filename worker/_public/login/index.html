@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#101318">
+  <title>ورود مدیر زربانگ</title>
+  <link rel="stylesheet" href="/login/login.css">
+  <script src="/login/login.js" defer></script>
+</head>
+<body>
+  <main class="auth-shell">
+    <a class="brand" href="/login/" aria-label="زربانگ"><span class="brand-mark" aria-hidden="true">ز</span><span><strong>زربانگ</strong><small>دسترسی مدیر</small></span></a>
+    <section class="auth-card" aria-labelledby="auth-title">
+      <div class="auth-orbit" aria-hidden="true">◎</div>
+      <p class="eyebrow">فضای خصوصی</p>
+      <h1 id="auth-title">ورود به پنل</h1>
+      <p class="muted" id="auth-intro">برای ادامه، گذرواژه و کد تأیید دومرحله‌ای را وارد کنید.</p>
+
+      <div id="login-view">
+        <form id="login-form" novalidate>
+          <label>گذرواژه<input id="login-password" type="password" required autocomplete="current-password"></label>
+          <p class="auth-error" id="login-error" role="alert" hidden></p>
+          <button class="button primary" type="submit">ادامه</button>
+        </form>
+        <form id="totp-form" hidden novalidate>
+          <label>کد برنامهٔ تأیید<input id="login-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
+          <details><summary>ورود با کد بازیابی</summary><label>کد بازیابی<input id="login-recovery" type="text" autocomplete="off" dir="ltr"></label></details>
+          <p class="auth-error" id="totp-error" role="alert" hidden></p>
+          <button class="button primary" type="submit">تأیید و ورود</button>
+        </form>
+      </div>
+
+      <section id="setup-view" hidden aria-labelledby="setup-title">
+        <div class="setup-divider"><span></span>راه‌اندازی نخستین مدیر<span></span></div>
+        <h2 id="setup-title">ایجاد حساب امن</h2>
+        <p class="muted">این مسیر فقط با توکن یک‌بارمصرف مالک و در بازهٔ ۳۰ دقیقه‌ای فعال است. تأیید دومرحله‌ای الزامی است.</p>
+        <form id="setup-form" novalidate>
+          <label>توکن راه‌اندازی<input id="setup-token" type="password" required autocomplete="off"></label>
+          <label>گذرواژهٔ مدیر<input id="setup-password" type="password" required minlength="14" autocomplete="new-password"></label>
+          <label>تکرار گذرواژه<input id="setup-password-confirm" type="password" required minlength="14" autocomplete="new-password"></label>
+          <button class="button secondary" id="get-totp" type="button">دریافت کلید راه‌اندازی TOTP</button>
+          <div id="totp-setup" hidden>
+            <p class="muted">این کلید را به برنامهٔ تأیید هویت اضافه کنید. آن را فقط در برنامهٔ خود ذخیره کنید.</p>
+            <code id="totp-secret" dir="ltr"></code>
+            <label>کد شش‌رقمی برنامه<input id="setup-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label>
+          </div>
+          <p class="auth-error" id="setup-error" role="alert" hidden></p>
+          <button class="button primary" type="submit">ساخت حساب و نمایش کدهای بازیابی</button>
+        </form>
+        <div id="recovery-view" hidden>
+          <h3>کدهای بازیابی — نمایش یک‌باره</h3>
+          <p class="muted">این کدها دیگر نمایش داده نمی‌شوند. آن‌ها را در جای امنی نگه دارید.</p>
+          <ul id="setup-recovery-codes"></ul>
+          <a class="button primary" href="/admin/">رفتن به پنل</a>
+        </div>
+      </section>
+      <p class="auth-foot">همهٔ نشست‌ها زمان انقضای محدود دارند.</p>
+    </section>
+    <footer>زربانگ · پنل خصوصی مدیر</footer>
+  </main>
+</body>
+</html>

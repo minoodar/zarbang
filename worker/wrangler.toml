@@ -1,0 +1,15 @@
+name = "zarbang-admin-local"
+main = "src/index.js"
+compatibility_date = "2026-12-06"
+workers_dev = false
+assets = { directory = "./_public", binding = "ASSETS", run_worker_first = true }
+
+[vars]
+PUBLIC_ORIGIN = "https://zarbang.ir"
+ENCRYPTION_KEY_VERSION = "v1"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "zarbang-local"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
