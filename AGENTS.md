@@ -1,6 +1,9 @@
 # Zarbang project instructions
 
+- Repository: https://github.com/minoodar/zarbang.
 - Keep all project work inside this workspace.
+- Git and GitHub are allowed only for this repository.
+- Do not create other repositories or deployments.
 - Do not access or modify the Void or Void-Galaxy projects.
 - Keep this project lightweight: plain HTML, CSS, and vanilla JavaScript only; no frameworks, dependencies, build tools, CDNs, web fonts, analytics, or trackers unless explicitly approved.
 - Use responsive, accessible HTML and CSS that work in older Chromium browsers. Public language is English; use logical CSS properties so a Persian RTL version can be added later.
