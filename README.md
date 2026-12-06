@@ -1,40 +1,56 @@
 # ZARBANG
 
-Zarbang is a quiet, galaxy-themed home for a small collection of special 3D-printed objects offered through participation auctions. This public prototype is a single static HTML page with CSS and vanilla JavaScript. It has no backend, payment integration, analytics or build step.
+Zarbang is a quiet, galaxy-themed home for a small collection of special 3D-printed objects offered through participation auctions. The public site remains a static, one-page experience. The admin Worker and D1 work on this branch is for local development only.
 
-## One-page structure
+## Public page and auction data
 
-- index.html holds the galaxy hero, products, hash-addressable item details, join form preview, four-step process, legal placeholders and footer links.
-- auctions.json is used by the page: site.js loads it over HTTP and creates the product cards and matching detail sections. When opened directly as a file, the page uses the embedded sample fallback in site.js.
-- style.css and public.css hold the hero and responsive page styles; site.js renders the data and validates the preview form. The form sends and stores nothing.
-- assets/logo-dots-inline.html preserves the SVG source used inline in the landing disc. logo-dots.svg is the standalone logo source.
-- admin-prototype/ is the B1 Persian RTL admin interface preview. It uses an in-memory mock API only; refreshing clears its preview changes. It has no localStorage, sends no requests, is marked noindex and is not linked from the public page. B2 will move it behind the authenticated Worker API so it is not served as a public static asset.
+- `index.html` contains the hero, products, hash-addressable item details, join form preview, four-step process, legal placeholders and footer links.
+- `auctions.json` is loaded by `site.js` over HTTP. When opened directly as a file, the embedded sample data in `site.js` is used instead.
+- `style.css` and `public.css` contain the page styles. The join form sends and stores nothing.
+- `assets/logo-dots-inline.html` keeps the inline SVG source; `logo-dots.svg` is the standalone source.
 
-## Adding an auction item
+### Adding an auction item
 
-Use this checklist when the owner supplies a real product:
+- [ ] Add one object to the `auctions` array in `auctions.json`, with a unique `id`, name, description, `sample` flag, status, `basePriceIRR`, `entryFeeIRR`, `opensAt`, `closesAt`, specifications and artwork key. Keep fictional examples marked `sample: true` and `status: "not-open"`.
+- [ ] Use an existing artwork type (`art-orbit`, `art-fold` or `art-still`), or add its shape mapping to `site.js` and styles to `public.css`.
+- [ ] Update the embedded fallback array in `site.js` to match `auctions.json` so direct-file viewing stays representative.
+- [ ] Check the card and the shareable `#object-{id}` detail section, including status, prices, times, description and specifications.
 
-- [ ] Add one object to the auctions array in auctions.json. Give it a unique slug id, name, description, sample flag, status, basePriceIRR, entryFeeIRR, opensAt, closesAt, specifications, and artwork. Use owner-supplied values; keep sample true and status not-open for fictional examples.
-- [ ] Choose an existing artwork type (art-orbit, art-fold, or art-still), or add the new shape mapping to site.js and its styles to public.css.
-- [ ] Update the embedded fallback array in site.js to match auctions.json so direct-file viewing shows the same products.
-- [ ] Check the generated card and the shareable #object-{id} detail section, including its prices, status, times, description and specifications.
+Cards and detail sections share one renderer; a product does not need a separate HTML page. Product images are deferred to B6.
 
-Cards and detail sections use the same renderer; a new product does not need a separate HTML page.
+## Admin and local development
 
-## Removed legacy routes
+The Persian RTL admin interface lives under `worker/_public/admin/` and is served only by the Worker after authentication. It is not linked from the public page, returns `noindex`, and has no localStorage prototype. Its data comes from the Worker API and local D1.
 
-The branch removes these standalone pages as part of the one-page design: auctions.html, item-orbit.html, item-fold.html, join.html, how-it-works.html, rules.html, privacy.html, refunds.html, and contact.html. They were never deployed as public site routes, so no redirects were added.
+Approved stages on `phase-b-admin` are B1 (admin interface), B2 (Worker, local D1, authentication and secret management), then B3 (public site API). B4 remains paused until the owner supplies saved official Zibal request, verification, callback and result-code documentation. The supplied request example alone does not verify the adapter; its methods remain disabled. B5 is the owner go-live checklist. B6 is product artwork.
 
-## Run locally
+Wrangler is a development tool only. Start with:
 
-Serve the repository folder over HTTP with a simple static server to load auctions.json. The page also works when opened directly, using its embedded sample fallback.
+1. `npm install` installs Wrangler `4.171.0` as the only direct development dependency. The Worker has no runtime npm dependencies. Wrangler's installed transitive development packages include `esbuild 0.28.2` and `workerd 1.20261201.1`.
+2. `node scripts/init-local.mjs` creates ignored local-only values in `worker/.dev.vars`, including a random setup token that expires after 30 minutes. Read that token from the local file and use it only for first-run setup.
+3. Apply the schema to local D1: `npx wrangler d1 migrations apply zarbang-local --local --config worker/wrangler.toml`.
+4. Run `npm run dev`. Wrangler development uses local mode and local D1; do not add `--remote`, run `wrangler login`, or use deploy commands.
+5. Run unit tests with `npm test`.
 
-## Admin development stages
+The local entry API is disabled by default. There is no live gateway connection or payment configuration. Gateway credentials are write-only in the API, encrypted with AES-GCM using local Worker keys, and represented in responses only as set/not set. Keep `worker/.dev.vars` out of Git and do not reuse its values outside local development.
 
-- B1 builds the admin interface against an in-memory mock API. The mock is deliberately non-persistent and is not an authentication or security boundary.
-- B2 adds the Worker, local D1 schema, authentication, content API and encrypted gateway-secret storage. Run only in local Wrangler mode with local D1; do not use Wrangler login, remote mode or deploy commands.
-- B3 connects the public page to the Worker API with its embedded fallback.
-- B4 gateway implementation waits for the owner's saved copies of the official provider documentation. Until then, endpoint assumptions remain unverified.
-- B5 is an owner-run go-live checklist. B6 handles owner-supplied product artwork.
+### Owner recovery and D1 backup
 
-The admin preview currently has no real API or authentication. It must be served only by the Worker after B2 and must not be left reachable as a static public file.
+There is no email reset flow. For a password reset, the owner runs `node scripts/recover-admin.mjs` in a private terminal, then applies its generated SQL using the owner-controlled D1 console. The script changes only the password hash and revokes sessions; TOTP remains mandatory. Treat the generated SQL as secret material and discard it after use.
+
+For an owner-approved deployment, export D1 from the Cloudflare dashboard before changes and keep the backup encrypted in owner-controlled storage. Keep the matching Worker Secret encryption keys separately in the approved secret manager; a D1 backup without those keys cannot decrypt stored gateway credentials. Test restoration against a separate D1 database before relying on a backup. No remote command or Cloudflare resource operation is part of this branch work.
+
+## Contact settings seed
+
+The editable site settings are seeded with phone `+98-28-33322811`, English address `Qazvin, Ferdowsi St., Alley 24, No. 251`, and Persian address `قزوین، خیابان فردوسی، کوچه ۲۴، پلاک ۲۵۱`.
+
+## Security and data handling
+
+- First-run setup token is short-lived and setup closes permanently when an admin exists. The admin must use TOTP; recovery codes are shown once.
+- Sessions use idle and absolute expiry. State-changing requests require same-origin checks and CSRF validation. Login limits and lockout are stored in D1.
+- Public entries are rejected when the product is hidden, ended, not open yet or past its end time. The endpoint uses a client idempotency key, an eight-attempt-per-hour hashed-IP/product limit and one entry per phone hash per product.
+- CSV output prefixes formula-leading cells with an apostrophe. Audit events contain allowlisted action names and opaque IDs, never personal data or secrets.
+- Amounts are stored in Toman; Rial conversion is reserved for the future payment adapter. No card data is stored.
+- Files use UTF-8 without BOM. `npm test` includes a Persian address round-trip test.
+
+The Worker has a strict CSP with no inline scripts. The audit log intentionally excludes personal data and secrets.
