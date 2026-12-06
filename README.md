@@ -4,23 +4,27 @@ Zarbang is a quiet, galaxy-themed home for a small collection of special 3D-prin
 
 ## Public page and auction data
 
-- `index.html` contains the hero, products, hash-addressable item details, join form preview, four-step process, legal placeholders and footer links.
-- `auctions.json` is loaded by `site.js` over HTTP. When opened directly as a file, the embedded sample data in `site.js` is used instead.
-- `style.css` and `public.css` contain the page styles. The join form sends and stores nothing.
-- `assets/logo-dots-inline.html` keeps the inline SVG source; `logo-dots.svg` is the standalone source.
+- `docs/index.html` contains the hero, products, hash-addressable item details, join form preview, four-step process, legal placeholders and footer links.
+- `docs/site.js` renders an embedded fictional catalog immediately, then replaces it with a valid response from the public Worker API when configured and available. Direct-file, offline, timeout and unavailable-API views keep the embedded samples.
+- `docs/auctions.json` is retained as an editable static sample/reference shape; the page does not fetch it. The API-backed cards read the Worker catalog.
+- `docs/style.css`, `docs/public.css`, `docs/logo-dots.css` and `docs/trust-mark.css` contain the public styles. The join form sends and stores nothing.
+- Public logo and trust-mark source files are in `docs/assets/`.
+
+GitHub Pages is not enabled or configured by this B3 work. The proposed future Pages source is the repository's `/docs` folder on `main`, after visual review and separate owner confirmation.
 
 ### Adding an auction item
 
-- [ ] Add one object to the `auctions` array in `auctions.json`, with a unique `id`, name, description, `sample` flag, status, `basePriceIRR`, `entryFeeIRR`, `opensAt`, `closesAt`, specifications and artwork key. Keep fictional examples marked `sample: true` and `status: "not-open"`.
-- [ ] Use an existing artwork type (`art-orbit`, `art-fold` or `art-still`), or add its shape mapping to `site.js` and styles to `public.css`.
-- [ ] Update the embedded fallback array in `site.js` to match `auctions.json` so direct-file viewing stays representative.
+- [ ] For a static preview, add one object to the `auctions` array in `docs/auctions.json`, with a unique `id`, name, description, `sample` flag, status, `basePriceToman`, `entryFeeToman`, `opensAt`, `closesAt`, specifications and artwork key. Keep fictional examples marked `sample: true` and `status: "not-open"`.
+- [ ] For the API-backed catalog, create the product through the authenticated admin panel/API. Enter prices in Toman, matching the D1 schema and public labels.
+- [ ] Use an existing artwork type (`art-orbit`, `art-fold` or `art-still`), or add its shape mapping to `docs/site.js` and styles to `docs/public.css`.
+- [ ] Update the embedded fallback array in `docs/site.js` only when the static sample/reference data is intentionally changed; the public page does not load `auctions.json` at runtime.
 - [ ] Check the card and the shareable `#object-{id}` detail section, including status, prices, times, description and specifications.
 
 Cards and detail sections share one renderer; a product does not need a separate HTML page. Product images are deferred to B6.
 
 ## Admin and local development
 
-The Persian RTL admin interface lives under `worker/_public/admin/` and is served only by the Worker after authentication. It is not linked from the public page, returns `noindex`, and has no localStorage prototype. Its data comes from the Worker API and local D1.
+The Persian RTL admin interface lives under `worker/_public/admin/` and is served only by the Worker after authentication. It is not in `docs/`, is not linked from the public page, returns `noindex`, and has no localStorage prototype. Its data comes from the Worker API and local D1. During local development, serve `docs/` on port 8000 and run the Worker on its default local port 8787; the public catalog API allows read-only CORS from local development origins.
 
 Approved stages on `phase-b-admin` are B1 (admin interface), B2 (Worker, local D1, authentication and secret management), then B3 (public site API). B4 remains paused until the owner supplies saved official Zibal request, verification, callback and result-code documentation. The supplied request example alone does not verify the adapter; its methods remain disabled. B5 is the owner go-live checklist. B6 is product artwork.
 
