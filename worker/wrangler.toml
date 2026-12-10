@@ -1,0 +1,26 @@
+name = "zarbang-admin-local"
+main = "src/index.js"
+compatibility_date = "2026-12-06"
+workers_dev = false
+assets = { directory = "./_public", binding = "ASSETS", run_worker_first = true }
+
+[vars]
+ENVIRONMENT = "local"
+PUBLIC_ORIGIN = "https://zarbang.ir"
+# Local-only origins. The Worker ignores this list unless ENVIRONMENT is "local".
+LOCAL_DEV_ORIGINS = "http://localhost:8000,http://127.0.0.1:8000"
+ENCRYPTION_KEY_VERSION = "v1"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "zarbang-local"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations/store"
+migrations_pattern = "migrations/store/*.sql"
+
+[[d1_databases]]
+binding = "VISITOR_DB"
+database_name = "zarbang-visitor-local"
+database_id = "00000000-0000-0000-0000-000000000001"
+migrations_dir = "migrations/visitor"
+migrations_pattern = "migrations/visitor/*.sql"

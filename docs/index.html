@@ -6,14 +6,30 @@
 <meta name="theme-color" content="#101318">
 <meta name="description" content="A quiet collection of 3D-printed objects, offered through participation auctions.">
 <title>Zarbang — Objects in Orbit</title>
-<link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="public.css">
-<link rel="stylesheet" href="logo-dots.css">
-<link rel="stylesheet" href="trust-mark.css">
-<script src="site.js" defer></script>
+<link rel="stylesheet" href="style.css?b3=1">
+<link rel="stylesheet" href="public.css?b4=1">
+<link rel="stylesheet" href="logo-dots.css?b3=1">
+<link rel="stylesheet" href="trust-mark.css?b3=1">
+<script src="api-config.js?b3=1" defer></script>
+<script src="site.js?b3=1" defer></script>
+<script src="visitor-stats.js?b1=1" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
+<aside class="visitor-stats" aria-label="Visitor statistics">
+  <button class="visitor-stats__toggle" id="visitor-stats-toggle" type="button" aria-expanded="false" aria-controls="visitor-stats-details" aria-label="Online visitors: —. Expand visitor statistics">
+    <svg class="visitor-stats__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 10v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span class="visitor-stats__count" id="visitor-online-count">—</span>
+    <span class="visually-hidden">online visitors</span>
+  </button>
+  <div class="visitor-stats__details" id="visitor-stats-details" hidden>
+    <p class="visitor-stats__status" id="visitor-stats-status" role="status" aria-live="polite">Loading visitor statistics…</p>
+    <dl class="visitor-stats__list">
+      <div><dt>Approx. active visitors</dt><dd id="visitor-active-count">—</dd></div>
+      <div><dt>Unique visitors (last 365 days)</dt><dd id="visitor-unique-count">—</dd></div>
+    </dl>
+  </div>
+</aside>
 <main id="main">
 <section class="landing" aria-labelledby="brand">
 <div class="landing__stage">
@@ -39,7 +55,7 @@
 </section>
 <section id="join" class="page-section join-section" aria-labelledby="join-title">
 <div class="section-heading"><p class="eyebrow">PARTICIPATION</p><h2 id="join-title">Join the auction</h2><p>Entries open soon. This form is a preview only; it will not send or save information.</p></div>
-<form id="join-form" class="join-form" novalidate onsubmit="return false;">
+<form id="join-form" class="join-form" novalidate>
 <label for="full-name">Name</label><input id="full-name" name="name" autocomplete="name" required>
 <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required>
 <label for="phone">Phone (optional)</label><input id="phone" name="phone" type="tel" autocomplete="tel">

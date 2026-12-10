@@ -1,0 +1,26 @@
+name = "zarbang-api"
+main = "src/index.js"
+compatibility_date = "2026-12-06"
+workers_dev = false
+routes = [{ pattern = "api.zarbang.ir", custom_domain = true }]
+assets = { directory = "./_public", binding = "ASSETS", run_worker_first = true }
+
+[vars]
+ENVIRONMENT = "production"
+PUBLIC_ORIGIN = "https://zarbang.ir"
+ENCRYPTION_KEY_VERSION = "v1"
+ENTRY_API_ENABLED = "false"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "zarbang-store-prod"
+database_id = "cf5461e7-d774-4c74-886e-907e67b68c67"
+migrations_dir = "migrations/store"
+migrations_pattern = "migrations/store/*.sql"
+
+[[d1_databases]]
+binding = "VISITOR_DB"
+database_name = "zarbang-db"
+database_id = "d589c055-d5f2-45d4-a94b-b33fa5eb9de5"
+migrations_dir = "migrations/visitor"
+migrations_pattern = "migrations/visitor/*.sql"

@@ -1,0 +1,17 @@
+const ACTIONS = new Set([
+  'admin.setup', 'admin.login', 'admin.logout', 'admin.password.change', 'admin.totp.start',
+  'admin.totp.change', 'admin.recovery.regenerate', 'admin.session.logout_all',
+  'admin.security.failed', 'admin.security.throttled',
+  'product.create', 'product.update', 'product.hide', 'product.delete',
+  'page.update', 'settings.update', 'gateway.update', 'entry.status.update', 'entry.delete'
+]);
+const TYPES = new Set(['admin', 'product', 'page', 'settings', 'gateway', 'entry', 'session']);
+
+/** Only fixed action names and opaque internal IDs are accepted. Never pass request bodies here. */
+export async function audit(env, action, entityType, entityId = null) {
+  if (!ACTIONS.has(action) || !TYPES.has(entityType)) throw new TypeError('Audit event is not allowlisted');
+  const id = entityId == null ? null : String(entityId);
+  if (id && !/^[A-Za-z0-9_-]{1,80}$/.test(id)) throw new TypeError('Audit entity id must be an opaque internal id');
+  await env.DB.prepare('INSERT INTO audit_log(action, entity_type, entity_id, created_at) VALUES (?, ?, ?, ?)')
+    .bind(action, entityType, id, Date.now()).run();
+}

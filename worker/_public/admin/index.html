@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#101318">
+  <title>مدیریت زربانگ</title>
+  <link rel="stylesheet" href="admin.css">
+  <script src="admin.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#dashboard" aria-label="داشبورد زربانگ">
+        <span class="brand-mark" aria-hidden="true">ز</span>
+        <span><strong>زربانگ</strong><small>پنل مدیریت</small></span>
+      </a>
+      <div class="topbar-actions">
+        <span class="env-badge"><i aria-hidden="true"></i> محیط آزمایشی</span>
+        <button class="button button-subtle" type="button" id="logout">خروج</button>
+        <button class="avatar" type="button" aria-label="حساب مدیر">م</button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar" aria-label="ناوبری پنل">
+        <p class="nav-label">فضای کاری</p>
+        <nav class="nav-list" role="tablist" aria-orientation="vertical">
+          <button class="nav-item" type="button" role="tab" id="nav-orders" aria-controls="panel-orders" aria-selected="false" data-tab="orders"><span aria-hidden="true">◈</span> سفارش‌ها</button>
+          <button class="nav-item is-active" type="button" role="tab" id="nav-dashboard" aria-controls="panel-dashboard" aria-selected="true" data-tab="dashboard"><span aria-hidden="true">⌂</span> نمای کلی</button>
+          <button class="nav-item" type="button" role="tab" id="nav-products" aria-controls="panel-products" aria-selected="false" data-tab="products"><span aria-hidden="true">◈</span> محصولات</button>
+          <button class="nav-item" type="button" role="tab" id="nav-entries" aria-controls="panel-entries" aria-selected="false" data-tab="entries"><span aria-hidden="true">◎</span> شرکت‌کنندگان</button>
+          <button class="nav-item" type="button" role="tab" id="nav-pages" aria-controls="panel-pages" aria-selected="false" data-tab="pages"><span aria-hidden="true">▤</span> محتوای سایت</button>
+          <button class="nav-item" type="button" role="tab" id="nav-enamad" aria-controls="panel-enamad" aria-selected="false" data-tab="enamad"><span aria-hidden="true">◉</span> مدیریت اینماد</button>
+          <button class="nav-item" type="button" role="tab" id="nav-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings"><span aria-hidden="true">⚙</span> تنظیمات و درگاه</button>
+          <button class="nav-item" type="button" role="tab" id="nav-security" aria-controls="panel-security" aria-selected="false" data-tab="security"><span aria-hidden="true">◇</span> امنیت حساب</button>
+        </nav>
+        <div class="sidebar-foot"><span class="status-dot"></span><span>اتصال محلی برقرار است</span></div>
+      </aside>
+
+      <main class="main-content">
+        <section class="page-panel" id="panel-dashboard" role="tabpanel" aria-labelledby="nav-dashboard">
+          <div class="page-heading"><div><p class="eyebrow">یکشنبه، ۱۶ آذر ۱۴۰۵</p><h1>نمای کلی</h1><p class="muted">وضعیت مزایده‌ها و ورودی‌های زربانگ</p></div><button class="button button-subtle" type="button" data-open-tab="products">مدیریت محصولات <span aria-hidden="true">←</span></button></div>
+          <div class="stats-grid">
+            <article class="stat-card"><span class="stat-icon violet" aria-hidden="true">◈</span><span class="stat-label">محصولات نمایش‌داده‌شده</span><strong id="stat-products">۰</strong><small>در فهرست عمومی</small></article>
+            <article class="stat-card"><span class="stat-icon blue" aria-hidden="true">◎</span><span class="stat-label">ورودی‌های این دوره</span><strong id="stat-entries">۰</strong><small>همه وضعیت‌ها</small></article>
+            <article class="stat-card"><span class="stat-icon green" aria-hidden="true">✓</span><span class="stat-label">پرداخت‌های تأییدشده</span><strong id="stat-paid">۰</strong><small>مجموع مبلغ ورودی</small></article>
+            <article class="stat-card"><span class="stat-icon gold" aria-hidden="true">◷</span><span class="stat-label">درگاه پیش‌فرض</span><strong class="stat-word">زیبال</strong><small>درگاه در حال حاضر غیرفعال</small></article>
+          </div>
+          <div class="content-grid">
+            <article class="surface"><div class="section-heading"><div><h2>آخرین ورودی‌ها</h2><p class="muted">ثبت‌های اخیر در مزایده‌ها</p></div><button class="text-button" type="button" data-open-tab="entries">مشاهده همه</button></div><div class="empty-state"><span class="empty-orbit" aria-hidden="true">◎</span><strong>هنوز ورودی‌ای ثبت نشده</strong><p>با آغاز مزایده، شرکت‌کنندگان اینجا نمایش داده می‌شوند.</p></div></article>
+            <article class="surface side-note"><span class="note-icon" aria-hidden="true">✦</span><h2>یک فضای آرام برای کار دقیق</h2><p>تغییرات این پنل از راه API انجام می‌شود. پیش‌نمایش محلی فقط برای بررسی رابط است و با بارگذاری دوباره پاک می‌شود.</p><span class="note-rule"></span><small>آخرین همگام‌سازی <b>همین حالا</b></small></article>
+          </div>
+        </section>
+
+        <section class="page-panel" id="panel-products" role="tabpanel" aria-labelledby="nav-products" hidden>
+          <div class="page-heading"><div><p class="eyebrow">فهرست و زمان‌بندی</p><h1>محصولات</h1><p class="muted">محصول را بسازید، ویرایش کنید یا از نمایش عمومی پنهان کنید.</p></div><button class="button button-primary" type="button" id="new-product">＋ محصول تازه</button></div>
+          <div class="surface form-surface" id="product-editor" hidden><div class="section-heading"><div><h2 id="product-form-heading">محصول تازه</h2><p class="muted">مبالغ به تومان وارد می‌شوند.</p></div><button type="button" class="icon-button" id="close-product" aria-label="بستن فرم">×</button></div>
+            <form id="product-form" class="form-grid" novalidate>
+              <input type="hidden" id="p-id">
+              <label>نام محصول<input id="p-title" name="title" required maxlength="120" autocomplete="off"></label>
+              <label>شناسهٔ پیوند (slug)<input id="p-slug" name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="80" dir="ltr" autocomplete="off" aria-describedby="slug-hint"><small id="slug-hint">فقط حروف کوچک لاتین، عدد و خط تیره</small></label>
+              <label class="field-wide">توضیحات<textarea id="p-description" name="description" rows="4" maxlength="3000"></textarea></label><label class="field-wide">مشخصات، هر مورد در یک خط با قالب «نام: مقدار»<textarea id="p-specs" rows="3"></textarea></label><label>ترتیب نمایش<input id="p-order" type="number" min="0" step="1" value="0"></label><label>طرح<select id="p-artwork"><option value="art-orbit">مدار</option><option value="art-fold">تاخوردگی</option><option value="art-still">سکون</option></select></label>
+              <label>قیمت پایه (تومان)<input id="p-base" name="basePriceToman" type="number" min="0" step="1" required inputmode="numeric"></label>
+              <label>هزینهٔ ورود (تومان)<input id="p-fee" name="entryFeeToman" type="number" min="0" step="1" required inputmode="numeric"></label>
+              <label>زمان آغاز<input id="p-opens" name="opensAt" type="datetime-local"></label>
+              <label>زمان پایان<input id="p-closes" name="closesAt" type="datetime-local"></label>
+              <label>وضعیت<select id="p-status" name="status"><option value="draft">پیش‌نویس</option><option value="open">باز</option><option value="ended">پایان‌یافته</option></select></label>
+              <label class="check-field"><input id="p-hidden" name="hidden" type="checkbox"> از فهرست عمومی پنهان باشد</label>
+              <div class="form-actions field-wide"><button class="button button-primary" type="submit">ذخیرهٔ محصول</button><button class="button button-subtle" type="button" id="cancel-product">انصراف</button></div>
+            </form>
+          </div>
+          <div class="surface table-surface"><div class="table-toolbar"><div><h2>همهٔ محصولات</h2><p class="muted" id="product-count">۰ محصول</p></div><label class="search-box"><span class="visually-hidden">جست‌وجوی محصول</span><span aria-hidden="true">⌕</span><input id="product-search" type="search" placeholder="جست‌وجو"></label></div><div class="table-wrap"><table><thead><tr><th scope="col">محصول</th><th scope="col">وضعیت</th><th scope="col">قیمت پایه</th><th scope="col">هزینهٔ ورود</th><th scope="col">زمان پایان</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="product-rows"></tbody></table></div><div class="empty-state compact" id="products-empty"><strong>محصولی پیدا نشد</strong><p>برای شروع، یک محصول تازه اضافه کنید.</p></div></div>
+        </section>
+
+        <section class="page-panel" id="panel-orders" role="tabpanel" aria-labelledby="nav-orders" hidden>
+          <div class="page-heading">
+            <div><p class="eyebrow">مزایده‌ها</p><h1>سفارش‌ها</h1><p class="muted">وضعیت سفارش‌ها و تلاش‌های پرداخت را بررسی کنید.</p></div>
+            <button class="button button-subtle" type="button" id="ordersRefreshBtn">تازه‌سازی</button>
+          </div>
+          <div class="surface table-surface">
+            <div class="table-toolbar">
+              <div><h2>فهرست سفارش‌ها</h2><p class="muted">اطلاعات تماس کامل در این فهرست نمایش داده نمی‌شود.</p></div>
+              <div class="filters">
+                <label><span class="visually-hidden">جستجوی سفارش</span><input id="ordersSearchInput" type="search" placeholder="شناسه، نام یا مرجع پرداخت"></label>
+                <label><span class="visually-hidden">فیلتر وضعیت سفارش</span><select id="ordersStatusFilter"><option value="">همهٔ وضعیت‌ها</option><option value="pending">در انتظار</option><option value="paid">پرداخت‌شده</option><option value="failed">ناموفق</option><option value="refunded">بازپرداخت‌شده</option></select></label>
+                <label><span class="visually-hidden">فیلتر درگاه</span><select id="ordersGatewayFilter"><option value="">همهٔ درگاه‌ها</option><option value="zibal">زیبال</option><option value="simulator">شبیه‌ساز</option></select></label>
+              </div>
+            </div>
+            <div class="table-wrap"><table><thead><tr><th scope="col">شناسه</th><th scope="col">محصول</th><th scope="col">نام</th><th scope="col">مبلغ (تومان)</th><th scope="col">درگاه</th><th scope="col">مرجع پرداخت</th><th scope="col">وضعیت</th><th scope="col">جزئیات</th></tr></thead><tbody id="ordersTableBody"></tbody></table></div>
+            <div class="table-toolbar">
+              <p class="muted" id="ordersPageInfo" aria-live="polite">صفحه ۱ از ۱</p>
+              <div class="filters"><button class="button button-subtle" type="button" id="ordersPrevPage" disabled>صفحهٔ قبل</button><button class="button button-subtle" type="button" id="ordersNextPage" disabled>صفحهٔ بعد</button></div>
+            </div>
+          </div>
+          <section class="surface" id="orderDetailDrawer" aria-labelledby="drawerOrderId" hidden>
+            <div class="page-heading"><div><p class="eyebrow">جزئیات</p><h2 id="drawerOrderId">جزئیات سفارش</h2></div><button class="button button-subtle" type="button" id="closeOrderDrawerBtn">بستن</button></div>
+            <div id="orderSummaryBox"></div>
+            <h3>تلاش‌های پرداخت</h3><div id="orderAttemptsList"></div>
+          </section>
+        </section>
+
+        <section class="page-panel" id="panel-entries" role="tabpanel" aria-labelledby="nav-entries" hidden>
+          <div class="page-heading"><div><p class="eyebrow">مزایده‌ها</p><h1>شرکت‌کنندگان</h1><p class="muted">اطلاعات ورود و وضعیت پرداخت؛ جزئیات شخصی فقط برای افراد مجاز.</p></div><button class="button button-subtle" type="button" id="export-csv">خروجی CSV</button></div>
+          <div class="surface table-surface"><div class="table-toolbar"><div><h2>فهرست ورودی‌ها</h2><p class="muted">فیلتر بر اساس مزایده، وضعیت پرداخت و وضعیت ورود</p></div><div class="filters"><label><span class="visually-hidden">فیلتر محصول</span><select id="entry-product"><option value="">همهٔ محصولات</option></select></label><label><span class="visually-hidden">فیلتر پرداخت</span><select id="entry-payment"><option value="">همهٔ پرداخت‌ها</option><option value="pending">در انتظار</option><option value="paid">تأییدشده</option><option value="failed">ناموفق</option><option value="refunded">بازپرداخت‌شده</option></select></label><label><span class="visually-hidden">فیلتر وضعیت ورود</span><select id="entry-status"><option value="">همهٔ وضعیت‌ها</option><option value="active">فعال</option><option value="cancelled">لغوشده</option></select></label></div></div><div class="table-wrap"><table><thead><tr><th scope="col">نام</th><th scope="col">روش تماس</th><th scope="col">محصول</th><th scope="col">پرداخت</th><th scope="col">وضعیت</th><th scope="col">زمان</th><th scope="col">کد پیگیری</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="entry-rows"></tbody></table></div><div class="empty-state compact" id="entries-empty"><strong>هنوز ورودی‌ای وجود ندارد</strong><p>ورودی‌های تأییدشده و در انتظار در اینجا فهرست می‌شوند.</p></div></div>
+          <div class="surface table-surface test-orders"><div class="table-toolbar"><div><h2>سفارش‌های آزمایشی</h2><p class="muted">فقط شبیه‌ساز محلی؛ بدون اطلاعات شخصی یا تراکنش واقعی</p></div></div><div class="table-wrap"><table><thead><tr><th scope="col">شناسه</th><th scope="col">محصول</th><th scope="col">مبلغ (تومان)</th><th scope="col">درگاه</th><th scope="col">وضعیت</th><th scope="col">زمان</th></tr></thead><tbody id="test-payment-rows"></tbody></table></div><div class="empty-state compact" id="test-payments-empty"><strong>سفارش آزمایشی ثبت نشده است</strong></div></div>
+        </section>
+
+        <section class="page-panel" id="panel-pages" role="tabpanel" aria-labelledby="nav-pages" hidden>
+          <div class="page-heading"><div><p class="eyebrow">محتوای عمومی</p><h1>صفحه‌های سایت</h1><p class="muted">قواعد، حریم خصوصی، بازپرداخت و راه‌های تماس</p></div><button class="button button-primary" type="button" id="save-page">ذخیرهٔ صفحه</button></div>
+          <div class="surface editor-surface"><div class="page-picker"><label>صفحهٔ مورد ویرایش<select id="page-key"><option value="rules">قواعد</option><option value="privacy">حریم خصوصی</option><option value="refunds">بازپرداخت</option><option value="contact">تماس</option></select></label><span class="draft-pill">پیش‌نویس</span></div><label for="page-content">متن صفحه</label><textarea id="page-content" rows="16" spellcheck="true" aria-describedby="markdown-hint"></textarea><div class="editor-foot"><p id="markdown-hint">قالب مجاز: متن ساده، تیتر با # و ##، فهرست با - و پیوند با [متن](https://...). کد HTML پذیرفته نمی‌شود.</p><span id="page-status" role="status" aria-live="polite"></span></div></div>
+          <div class="info-callout"><span aria-hidden="true">i</span><p>متن قواعد، حریم خصوصی و بازپرداخت همچنان جای‌نگهدار است تا مالک محتوای نهایی را ارائه کند.</p></div>
+        </section>
+
+        <section class="page-panel" id="panel-settings" role="tabpanel" aria-labelledby="nav-settings" hidden>
+          <div class="page-heading"><div><p class="eyebrow">ترجیحات و راه‌های پرداخت</p><h1>تنظیمات و درگاه</h1><p class="muted">اطلاعات تماس و روش پرداخت عمومی</p></div><button class="button button-primary" type="button" id="save-settings">ذخیرهٔ تنظیمات</button></div>
+          <div class="settings-grid"><section class="surface settings-card"><div class="section-heading"><div><h2>اطلاعات تماس</h2><p class="muted">در سایت عمومی نمایش داده می‌شوند.</p></div><span class="settings-icon" aria-hidden="true">⌖</span></div><label>شمارهٔ تلفن<input id="site-phone" type="tel" dir="ltr" autocomplete="tel"></label><label>نشانی انگلیسی<input id="site-address-en" type="text" dir="ltr" autocomplete="street-address"></label><label>نشانی فارسی<input id="site-address-fa" type="text" autocomplete="street-address"></label></section>
+            <section class="surface settings-card"><div class="section-heading"><div><h2>درگاه‌های پرداخت</h2><p class="muted">اطلاعات محرمانه هرگز دوباره نمایش داده نمی‌شوند.</p></div><span class="settings-icon" aria-hidden="true">▧</span></div><div class="gateway-row"><div class="gateway-logo">Z</div><div class="gateway-name"><strong>زیبال</strong><small>آداپتر آزمایشی در حال آماده‌سازی</small></div><label class="switch-label"><span>فعال</span><input id="gateway-enabled" type="checkbox" aria-label="فعال‌کردن درگاه زیبال"><i aria-hidden="true"></i></label></div><label>نام نمایشی<input id="gateway-name" type="text" value="زیبال"></label><div class="form-grid compact-grid"><label>حالت<select id="gateway-mode"><option value="test">آزمایشی</option><option value="live" disabled>واقعی (در دسترس نیست)</option></select></label><label>اولویت<input id="gateway-priority" type="number" min="1" value="1"></label><label class="field-wide">شناسهٔ پذیرنده<input id="gateway-merchant" type="password" autocomplete="new-password" placeholder="فقط برای تنظیم یا تعویض"></label></div><p class="credential-state" id="credential-state">شناسهٔ پذیرنده تنظیم نشده</p><label class="switch-line"><input id="allow-choice" type="checkbox"><span>اجازهٔ انتخاب درگاه به بازدیدکننده</span></label><label>درگاه پیش‌فرض<select id="default-gateway"><option value="zibal">زیبال</option></select></label><p class="security-hint">اعتبارنامه با کلید رمزگذاری Worker رمز می‌شود و فقط در پاسخ‌های تنظیمات به شکل «تنظیم‌شده / تنظیم‌نشده» دیده می‌شود.</p></section></div>
+        </section>
+
+        <section class="page-panel" id="panel-enamad" role="tabpanel" aria-labelledby="nav-enamad" hidden>
+          <div class="page-heading"><div><p class="eyebrow">نشان اعتماد</p><h1>مدیریت اینماد</h1><p class="muted">تنظیم نشان موجود در سایت عمومی</p></div></div>
+          <section class="surface settings-card enamad-card" aria-labelledby="enamad-form-title">
+            <div class="section-heading"><div><h2 id="enamad-form-title">کد و وضعیت نمایش</h2><p class="muted">فقط شناسه و کد امن اینماد پذیرفته می‌شود؛ HTML یا اسکریپت دلخواه اجرا نمی‌شود.</p></div><span class="settings-icon" aria-hidden="true">◉</span></div>
+            <form id="enamad-form" novalidate>
+              <label for="enamad-id">شناسهٔ اینماد<input id="enamad-id" type="text" inputmode="numeric" pattern="[0-9]{1,12}" maxlength="12" dir="ltr" autocomplete="off" required></label>
+              <label for="enamad-code">کد رسمی اینماد<input id="enamad-code" type="text" pattern="[A-Za-z0-9._~-]{8,128}" maxlength="128" dir="ltr" autocomplete="off" required></label>
+              <label class="switch-line"><input id="enamad-enabled" type="checkbox"><span>نمایش نشان در سایت عمومی</span></label>
+              <p id="enamad-status" role="status" aria-live="polite">در حال بارگذاری تنظیمات…</p>
+              <button class="button button-primary" type="submit" id="save-enamad">ذخیرهٔ تنظیمات اینماد</button>
+              <button class="button button-muted" type="button" id="restore-enamad" disabled>بازیابی نسخهٔ قبلی</button>
+              <p class="muted">فقط پیکربندی بلافاصلهٔ قبلی نگهداری می‌شود.</p>
+            </form>
+            <div class="enamad-preview" aria-labelledby="enamad-preview-title"><h3 id="enamad-preview-title">پیش‌نمایش کد رسمی</h3><p>این پیش‌نمایش فقط متن است و هیچ HTML یا اسکریپتی اجرا نمی‌کند.</p><pre id="enamad-preview" dir="ltr"></pre></div>
+          </section>
+        </section>
+
+        <section class="page-panel" id="panel-security" role="tabpanel" aria-labelledby="nav-security" hidden>
+          <div class="page-heading"><div><p class="eyebrow">دسترسی مدیر</p><h1>امنیت حساب</h1><p class="muted">گذرواژه، تأیید دومرحله‌ای و نشست‌های فعال</p></div><span class="secure-badge"><span aria-hidden="true">◆</span> حفاظت‌شده</span></div>
+          <div class="security-grid"><section class="surface settings-card"><div class="section-heading"><div><h2>تغییر گذرواژه</h2><p class="muted">از گذرواژهٔ طولانی و یکتا استفاده کنید.</p></div><span class="settings-icon" aria-hidden="true">⌑</span></div><form id="password-form"><label>گذرواژهٔ فعلی<input id="current-password" type="password" required autocomplete="current-password"></label><label>گذرواژهٔ تازه<input id="new-password" type="password" required minlength="14" autocomplete="new-password" aria-describedby="password-hint"></label><small id="password-hint">حداقل ۱۴ نویسه</small><label>تکرار گذرواژهٔ تازه<input id="confirm-password" type="password" required minlength="14" autocomplete="new-password"></label><label>کد تأیید دومرحله‌ای<input id="password-totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code"></label><p class="form-error" id="password-error" role="alert" hidden></p><button class="button button-primary" type="submit">به‌روزرسانی گذرواژه</button></form></section>
+            <section class="surface settings-card"><div class="section-heading"><div><h2>تأیید دومرحله‌ای</h2><p class="muted">برای ورود مدیر الزامی است.</p></div><span class="settings-icon" aria-hidden="true">◉</span></div><p>برنامهٔ تأیید هویت را با کلید راه‌اندازی پیوند دهید و یک کد یک‌بارمصرف وارد کنید. برای شروع راه‌اندازی یا چرخش کلید، کد فعلی برنامه را وارد کنید.</p><label>کد فعلی برنامه<input id="totp-reauth-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label><button class="button button-subtle" type="button" id="setup-totp">راه‌اندازی یا چرخش TOTP</button><div id="totp-setup-details" hidden><p>کلید تازه را فقط یک‌بار در برنامهٔ احراز هویت ثبت کنید؛ کلید قبلی تا تأیید کلید تازه فعال می‌ماند.</p><p>کلید: <code id="totp-secret"></code></p><p>پیوند: <code id="totp-uri"></code></p></div><label class="totp-field" hidden>کد کلید تازه<input id="totp-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label><button class="button button-primary" type="button" id="confirm-totp" hidden>تأیید کلید تازه</button><button class="text-button" type="button" id="recovery-codes">ساخت دوبارهٔ کدهای بازیابی</button><div id="recovery-output" class="recovery-output" hidden><p>این کدها فقط یک بار نمایش داده می‌شوند؛ آن‌ها را امن نگه دارید.</p><ul id="recovery-list"></ul></div><p class="muted" id="security-status" role="status" aria-live="polite"></p></section>
+            <section class="surface settings-card session-card"><div class="section-heading"><div><h2>نشست‌های فعال</h2><p class="muted">دستگاه‌هایی که به حساب دسترسی دارند. خروج از همهٔ نشست‌ها به کد فعلی برنامه نیاز دارد.</p></div><button class="button button-danger-outline" type="button" id="logout-all">خروج از همهٔ نشست‌ها</button></div><div id="session-list" class="session-list"></div></section></div>
+        </section>
+        <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+        <footer class="admin-footer"><span>زربانگ · پنل مدیریت</span><span>فقط برای مدیران مجاز</span></footer>
+      </main>
+    </div>
+  </div>
+</body>
+</html>
