@@ -209,6 +209,30 @@ test('duplicate login and TOTP submissions issue one request each', async () => 
   assert.deepEqual(navigations, ['/admin/']);
 });
 
+test('each login submission refreshes the CSRF token immediately before the request', async () => {
+  const calls = [];
+  let loginRequest;
+  const fetchImpl = (url, options = {}) => {
+    calls.push(url);
+    if (url === '/api/auth/csrf') return Promise.resolve({ ok: true, json: async () => ({ csrfToken: 'csrf-' + calls.length }) });
+    if (url === '/api/auth/status') return Promise.resolve({ ok: true, json: async () => ({ hasAdmin: true, setupOpen: false }) });
+    if (url === '/api/auth/login') {
+      loginRequest = options;
+      return Promise.resolve({ ok: true, json: async () => ({ totpRequired: true }) });
+    }
+    throw new Error(`Unexpected login fetch: ${url}`);
+  };
+
+  const { elements } = runLoginScript(fetchImpl);
+  await settle();
+  await settle();
+  const before = calls.length;
+  elements['login-form'].handlers.submit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(calls.slice(before), ['/api/auth/csrf', '/api/auth/login']);
+  assert.equal(loginRequest.headers['X-CSRF-Token'], 'csrf-' + (before + 1));
+});
+
 function loginButtonBusy(elements) {
   return Boolean(elements['login-form'].querySelector('button[type="submit"]').disabled);
 }

@@ -65,13 +65,14 @@ export function expiredCookie(name, httpOnly = true) {
   return cookie(name, '', 0, httpOnly);
 }
 
-export async function issueCsrf(request, env) {
+export async function issueCsrf(request, env, options = {}) {
   const issued = Math.floor(Date.now() / 1000).toString(36);
   const nonce = randomToken(16);
   const unsigned = issued + '.' + nonce;
   const token = unsigned + '.' + await keyedHash(env.HASH_KEY, 'csrf:' + unsigned);
   const response = Response.json({ csrfToken: token }, { headers: { 'Cache-Control': 'no-store' } });
-  response.headers.append('Set-Cookie', cookie('__Host-zarbang_csrf', token, 600, false));
+  // Public CSRF verification is stateless and must not overwrite the admin/session CSRF cookie.
+  if (options.setCookie !== false) response.headers.append('Set-Cookie', cookie('__Host-zarbang_csrf', token, 600, false));
   return response;
 }
 

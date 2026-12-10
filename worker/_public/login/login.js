@@ -14,8 +14,10 @@
     if (button) { button.disabled = busy; if (busy) button.setAttribute('aria-busy', 'true'); else button.removeAttribute('aria-busy'); }
   }
   function request(path, body) {
-    return fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(body) })
-      .then(function (response) { return response.json().then(function (data) { if (!response.ok) throw new Error(data.error || 'درخواست انجام نشد.'); return data; }); });
+    return csrf().then(function () {
+      return fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(body) })
+        .then(function (response) { return response.json().then(function (data) { if (!response.ok) throw new Error(data.error || 'درخواست انجام نشد.'); return data; }); });
+    });
   }
   function csrf() { return fetch('/api/auth/csrf', { credentials: 'same-origin' }).then(function (response) { return response.json(); }).then(function (data) { csrfToken = data.csrfToken; }); }
   function loadStatus() {
