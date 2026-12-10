@@ -66,12 +66,28 @@ export function validateMarkdown(value) {
   return text;
 }
 
-export function validateSettings(input) {
+export function validateContactSettings(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Settings must be an object');
   const phone = requireString(input.phone, 'Phone', 8, 30);
   if (!/^\+?[0-9][0-9 ()-]{6,28}$/.test(phone)) throw new HttpError(400, 'Phone format is invalid');
   const addressEn = requireString(input.addressEn, 'English address', 5, 300);
   const addressFa = requireString(input.addressFa, 'Persian address', 5, 300);
+  return { phone, addressEn, addressFa };
+}
+
+export function validateEnamadSettings(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Enamad settings must be an object');
+  if (Object.keys(input).some((key) => !['id', 'code', 'enabled'].includes(key))) throw new HttpError(400, 'Enamad settings contain unsupported fields');
+  const id = requireString(input.id, 'Enamad identifier', 1, 12);
+  const code = requireString(input.code, 'Enamad code', 8, 128);
+  if (!/^\d{1,12}$/.test(id)) throw new HttpError(400, 'Enamad identifier format is invalid');
+  if (!/^[A-Za-z0-9._~-]{8,128}$/.test(code)) throw new HttpError(400, 'Enamad code format is invalid');
+  if (typeof input.enabled !== 'boolean') throw new HttpError(400, 'Enamad enabled state must be a boolean');
+  return { id, code, enabled: input.enabled };
+}
+
+export function validateSettings(input) {
+  const { phone, addressEn, addressFa } = validateContactSettings(input);
   const defaultGateway = requireString(input.defaultGateway, 'Default gateway', 1, 40);
   if (defaultGateway !== 'zibal') throw new HttpError(400, 'Default gateway is not supported yet');
   const visitorsChooseGateway = input.visitorsChooseGateway === true;

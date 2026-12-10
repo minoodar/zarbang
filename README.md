@@ -24,19 +24,32 @@ Cards and detail sections share one renderer; a product does not need a separate
 
 ## Admin and local development
 
-The Persian RTL admin interface lives under `worker/_public/admin/` and is served only by the Worker after authentication. It is not in `docs/`, is not linked from the public page, returns `noindex`, and has no localStorage prototype. Its data comes from the Worker API and local D1. During local development, serve `docs/` on port 8000 and run the Worker on its default local port 8787; the public catalog API allows read-only CORS from local development origins.
+The Persian RTL admin interface lives under `worker/_public/admin/` and is served only by the Worker after authentication. It is not in `docs/`, is not linked from the public page, returns `noindex`, and has no localStorage prototype. Its data comes from the Worker API and local D1. During local development, serve `docs/` on port 8000 and run the Worker on its default local port 8787; local-origin CORS is allowed only when `ENVIRONMENT=local` and the page origin is listed explicitly in `LOCAL_DEV_ORIGINS`.
 
-Approved stages on `phase-b-admin` are B1 (admin interface), B2 (Worker, local D1, authentication and secret management), then B3 (public site API). B4 remains paused until the owner supplies saved official Zibal request, verification, callback and result-code documentation. The supplied request example alone does not verify the adapter; its methods remain disabled. B5 is the owner go-live checklist. B6 is product artwork.
+Approved stages on `phase-b-admin` are B1 (admin interface), B2 (Worker, local D1, authentication and secret management), B3 (public site API), B4 (local payment architecture and simulator), B5 (owner go-live checklist), and B6 (product artwork).
 
 Wrangler is a development tool only. Start with:
 
 1. `npm install` installs Wrangler `4.171.0` as the only direct development dependency. The Worker has no runtime npm dependencies. Wrangler's installed transitive development packages include `esbuild 0.28.2` and `workerd 1.20261201.1`.
 2. `node scripts/init-local.mjs` creates ignored local-only values in `worker/.dev.vars`, including a random setup token that expires after 30 minutes. Read that token from the local file and use it only for first-run setup.
-3. Apply the schema to local D1: `npx wrangler d1 migrations apply zarbang-local --local --config worker/wrangler.toml`.
-4. Run `npm run dev`. Wrangler development uses local mode and local D1; do not add `--remote`, run `wrangler login`, or use deploy commands.
-5. Run unit tests with `npm test`.
+3. Apply the store schema (0001-0004 and 0006) to local D1: `npx wrangler d1 migrations apply zarbang-local --local --config worker/wrangler.toml`.
+4. Apply the visitor schema (0005) to its separate local D1: `npx wrangler d1 migrations apply zarbang-visitor-local --local --config worker/wrangler.toml`.
+5. Run `npm run dev`. Wrangler development uses local mode and local D1; do not add `--remote`, run `wrangler login`, or use deploy commands.
+6. Run unit tests with `npm test`.
 
-The local entry API is disabled by default. There is no live gateway connection or payment configuration. Gateway credentials are write-only in the API, encrypted with AES-GCM using local Worker keys, and represented in responses only as set/not set. Keep `worker/.dev.vars` out of Git and do not reuse its values outside local development.
+Store migrations live in `worker/migrations/store/` and use the `DB` binding. Visitor-statistics migrations live in `worker/migrations/visitor/` and use the separate `VISITOR_DB` binding. The checked-in Wrangler configuration is local-only: `ENVIRONMENT=local` enables the explicit loopback origins in `LOCAL_DEV_ORIGINS` (`http://localhost:8000` and `http://127.0.0.1:8000`). A production configuration must not set `ENVIRONMENT=local` or `LOCAL_DEV_ORIGINS`; production continues to allow only `PUBLIC_ORIGIN`.
+
+The local entry API is disabled by default. No live gateway payment route or transaction is implemented. The common adapter contract is `createPayment`, `parseCallback`, and `verifyPayment`; the local simulator is only enabled by `LOCAL_PAYMENT_SIMULATOR=true` in ignored `worker/.dev.vars`. The public local flow creates a synthetic order from an open product's entry fee (Toman only), then lets the tester simulate success or failure. It accepts no personal data, and the admin's Participants panel separately lists these synthetic test orders. The simulator is not configured in Wrangler's checked-in vars and is unavailable when its local-only flag is absent. Gateway credentials are write-only in the API, encrypted with AES-GCM using local Worker keys, and represented in responses only as set/not set. Keep `worker/.dev.vars` out of Git and do not reuse its values outside local development.
+
+Visitor statistics use only the separate `VISITOR_DB` binding and its `0005` migration; they never write to the store `DB`. The public site's local origin must be listed explicitly in `LOCAL_DEV_ORIGINS` while `ENVIRONMENT=local`; this list is ignored in every other environment.
+
+An owner-supplied saved Zibal specification is present at `docs/specs/api-1.json`. It has not been independently verified against the provider. The adapter contains request, callback-parsing, and verification logic exercised with injected mock transports; it refuses to use global `fetch` implicitly. `ZIBAL_DOCS_VERIFIED` remains false, and no Worker payment route dispatches to this adapter. Do not treat it as production-ready or enable it for live payments. Do not set live gateway credentials or use live status.
+
+### Local payment simulator
+
+Apply the local migration with the existing local-only migration command, then run `npm run dev` and serve `docs/` on port 8000. For a real product test, create a product in the admin panel with status `open`, a current opening/closing window, and an entry fee in whole Toman. Open its detail on `http://localhost:8000`, start the local test checkout, and choose simulated success or failure. The resulting order appears under **Participants → Test orders** in the authenticated local admin panel. Test orders are synthetic, do not create participant records, and never call a payment provider. Do not expose the local simulator flag in a deployed environment.
+
+Future live activation requires owner approval and a separate review of saved official provider documentation, adapter-specific request/callback/verification tests, credential rotation, production Origin/CSP configuration, gateway state transitions, and the B5 go-live checklist. The local simulator is not evidence that a provider integration is production-ready.
 
 ### Owner recovery and D1 backup
 

@@ -140,12 +140,17 @@ export async function totpCode(secret, time = Date.now()) {
   return String(binary % 1000000).padStart(6, '0');
 }
 
-export async function verifyTotp(secret, candidate, time = Date.now()) {
-  if (!/^\d{6}$/.test(String(candidate || ''))) return false;
-  for (const drift of [-30000, 0, 30000]) {
-    if (constantTimeEqual(await totpCode(secret, time + drift), candidate)) return true;
+export async function totpStepForCode(secret, candidate, time = Date.now()) {
+  if (!/^\d{6}$/.test(String(candidate || ''))) return null;
+  const currentStep = Math.floor(time / 30000);
+  for (const step of [currentStep - 1, currentStep, currentStep + 1]) {
+    if (constantTimeEqual(await totpCode(secret, step * 30000), candidate)) return step;
   }
-  return false;
+  return null;
+}
+
+export async function verifyTotp(secret, candidate, time = Date.now()) {
+  return await totpStepForCode(secret, candidate, time) !== null;
 }
 
 export function recoveryCodes(count = 10) {

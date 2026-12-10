@@ -54,7 +54,10 @@
       }).join('');
       var status = item.sample ? 'Fictional sample · entries not open' : statusLabel(item);
       var note = item.sample ? 'This fictional sample is not a live auction. No countdown is shown.' : 'The entry and payment flow is not connected yet. Entries open soon.';
-      return '<section class="item-detail" id="object-' + encodeURIComponent(item.id) + '" aria-labelledby="title-' + encodeURIComponent(item.id) + '"><a class="breadcrumb" href="#products">← Back to objects</a><div class="item-layout">' + art(item, true) + '<div class="item-copy"><p class="eyebrow">' + (item.sample ? 'FICTIONAL SAMPLE · NOT OPEN' : 'AUCTION OBJECT') + '</p><h2 id="title-' + encodeURIComponent(item.id) + '">' + escapeHTML(item.name) + '</h2><p class="lead">' + escapeHTML(item.description) + '</p><dl class="fact-list"><div><dt>Status</dt><dd>' + escapeHTML(status) + '</dd></div><div><dt>Base price</dt><dd>' + number(item.basePriceToman) + '</dd></div><div><dt>Entry fee</dt><dd>' + number(item.entryFeeToman) + '</dd></div><div><dt>Opens</dt><dd>' + escapeHTML(dateLabel(item.opensAt, item.sample)) + '</dd></div><div><dt>Closes</dt><dd>' + escapeHTML(dateLabel(item.closesAt, item.sample)) + '</dd></div></dl><p class="fine-print">' + escapeHTML(note) + '</p><a class="button button-muted" href="#join">Entries open soon</a><dl class="spec-list">' + specs + '</dl></div></div></section>';
+      var localTest = !item.sample && item.status === 'open' && ['localhost', '127.0.0.1'].indexOf(window.location.hostname) !== -1
+        ? '<button class="button button-muted" type="button" data-test-start="' + escapeHTML(item.id) + '">Start local test checkout</button><p class="fine-print">Local simulator only · no real payment or personal data.</p><div class="test-payment-result" aria-live="polite"></div>'
+        : '<a class="button button-muted" href="#join">Entries open soon</a>';
+      return '<section class="item-detail" id="object-' + encodeURIComponent(item.id) + '" aria-labelledby="title-' + encodeURIComponent(item.id) + '"><a class="breadcrumb" href="#products">← Back to objects</a><div class="item-layout">' + art(item, true) + '<div class="item-copy"><p class="eyebrow">' + (item.sample ? 'FICTIONAL SAMPLE · NOT OPEN' : 'AUCTION OBJECT') + '</p><h2 id="title-' + encodeURIComponent(item.id) + '">' + escapeHTML(item.name) + '</h2><p class="lead">' + escapeHTML(item.description) + '</p><dl class="fact-list"><div><dt>Status</dt><dd>' + escapeHTML(status) + '</dd></div><div><dt>Base price</dt><dd>' + number(item.basePriceToman) + '</dd></div><div><dt>Entry fee</dt><dd>' + number(item.entryFeeToman) + '</dd></div><div><dt>Opens</dt><dd>' + escapeHTML(dateLabel(item.opensAt, item.sample)) + '</dd></div><div><dt>Closes</dt><dd>' + escapeHTML(dateLabel(item.closesAt, item.sample)) + '</dd></div></dl><p class="fine-print">' + escapeHTML(note) + '</p>' + localTest + '<dl class="spec-list">' + specs + '</dl></div></div></section>';
     }).join('');
   }
 
@@ -82,6 +85,35 @@
     return '';
   }
 
+  function enamadApiUrl() {
+    var configured = window.ZARBANG_API_BASE;
+    if (configured) return configured.replace(/\/$/, '') + '/api/public/enamad';
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      return window.location.protocol + '//' + window.location.hostname + ':8787/api/public/enamad';
+    }
+    if (window.location.protocol === 'https:') return window.location.origin + '/api/public/enamad';
+    return '';
+  }
+
+  function loadEnamadSettings() {
+    var endpoint = enamadApiUrl();
+    if (!endpoint) return;
+    requestJson(endpoint, 3500).then(function (config) {
+      if (!config || typeof config.enabled !== 'boolean' || !/^\d{1,12}$/.test(String(config.id || '')) || !/^[A-Za-z0-9._~-]{8,128}$/.test(String(config.code || ''))) return;
+      var badge = document.querySelector('.zt');
+      var seal = badge && badge.querySelector('.zt__seal');
+      if (!badge || !seal) return;
+      badge.hidden = !config.enabled;
+      if (!config.enabled) return;
+      var query = 'id=' + encodeURIComponent(config.id) + '&Code=' + encodeURIComponent(config.code);
+      badge.href = 'https://trustseal.enamad.ir/?' + query;
+      seal.src = 'https://trustseal.enamad.ir/logo.aspx?' + query;
+      seal.setAttribute('code', config.code);
+    }).catch(function () {
+      /* Keep the existing static Enamad configuration if the API is unavailable. */
+    });
+  }
+
   function validApiProducts(payload) {
     if (!payload || !Array.isArray(payload.products)) throw new Error('Catalog response is invalid');
     return payload.products.filter(function (item) {
@@ -94,6 +126,7 @@
 
   render(fallback);
   if (window.location.protocol !== 'file:') {
+    loadEnamadSettings();
     var endpoint = apiUrl();
     if (endpoint) {
       requestJson(endpoint, 3500).then(function (payload) {
@@ -106,6 +139,39 @@
   }
 
   var form = document.getElementById('join-form');
+  var pendingTestPayment = null;
+  function apiRoot() {
+    var endpoint = apiUrl();
+    return endpoint ? endpoint.replace(/\/api\/public\/site$/, '/api/public') : '';
+  }
+  function publicPost(path, body, idempotencyKey) {
+    var root = apiRoot();
+      return window.fetch(root + '/csrf', { credentials: 'include' }).then(function (response) { if (!response.ok) throw new Error('CSRF request failed'); return response.json(); }).then(function (csrf) {
+      return window.fetch(root + path, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf.csrfToken, 'Idempotency-Key': idempotencyKey || 'test_' + Date.now() + '_' + Math.random().toString(36).slice(2) }, body: JSON.stringify(body) });
+    }).then(function (response) { return response.json().then(function (payload) { if (!response.ok) throw new Error(payload.error || 'Request failed'); return payload; }); });
+  }
+  if (details.addEventListener) details.addEventListener('click', function (event) {
+    var target = event.target;
+    if (!target || !target.getAttribute) return;
+    var slug = target.getAttribute('data-test-start');
+    var outcome = target.getAttribute('data-test-outcome');
+    var result = target.parentNode.classList && target.parentNode.classList.contains('test-payment-result')
+      ? target.parentNode : target.parentNode.querySelector('.test-payment-result');
+    if (slug) {
+      target.disabled = true;
+      result.textContent = 'Creating a local test order…';
+      publicPost('/test-payments', { productSlug: slug }).then(function (order) {
+        pendingTestPayment = order;
+        result.innerHTML = 'Test order ' + escapeHTML(order.reference) + ' · ' + number(order.amountToman) + ' <button class="button button-muted" type="button" data-test-outcome="success">Simulate success</button> <button class="button button-muted" type="button" data-test-outcome="failure">Simulate failure</button>';
+      }).catch(function () { result.textContent = 'Local simulator unavailable. No payment was made.'; target.disabled = false; });
+    } else if (outcome && pendingTestPayment) {
+      target.disabled = true;
+      publicPost('/test-payments/' + encodeURIComponent(pendingTestPayment.orderId) + '/complete', { outcome: outcome, callbackToken: pendingTestPayment.callbackToken }).then(function (done) {
+        result.textContent = 'Local test result: ' + done.status + ' · reference ' + pendingTestPayment.reference;
+        pendingTestPayment = null;
+      }).catch(function () { result.textContent = 'Test verification failed. No real payment was made.'; target.disabled = false; });
+    }
+  });
   form.addEventListener('submit', function (event) {
     event.preventDefault();
     var message = document.getElementById('form-message');

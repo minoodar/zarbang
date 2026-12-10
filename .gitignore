@@ -5,3 +5,4 @@ node_modules/
 worker/.dev.vars
 worker/.dev.vars.*
 *.log
+.release/

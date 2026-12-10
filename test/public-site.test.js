@@ -12,17 +12,19 @@ function runSite(protocol, hostname, fetch) {
     'join-form': { checkValidity: () => true, reportValidity() {}, addEventListener() {} },
     'form-message': { textContent: '' }
   };
+  const seal = { src: '', attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } };
+  const badge = { hidden: false, href: '', querySelector(selector) { return selector === '.zt__seal' ? seal : null; } };
   const window = { location: { protocol, hostname }, fetch, setTimeout, clearTimeout, console: { warn() {} } };
   vm.runInNewContext(source, {
     window,
-    document: { getElementById: (id) => elements[id] },
+    document: { getElementById: (id) => elements[id], querySelector: (selector) => selector === '.zt' ? badge : null },
     Promise, Intl, Date, Number, String, Object, Array, encodeURIComponent, isNaN
   });
-  return elements;
+  return { elements, badge, seal };
 }
 
 test('public page renders its three Toman sample cards for direct-file use without network calls', () => {
-  const elements = runSite('file:', '', () => { throw new Error('direct-file fallback must not fetch'); });
+  const { elements } = runSite('file:', '', () => { throw new Error('direct-file fallback must not fetch'); });
   assert.equal((elements['product-grid'].innerHTML.match(/class="object-card"/g) || []).length, 3);
   assert.match(elements['product-grid'].innerHTML, /1,200,000 Toman/);
   assert.match(elements['product-grid'].innerHTML, /FICTIONAL SAMPLE/);
@@ -31,8 +33,11 @@ test('public page renders its three Toman sample cards for direct-file use witho
 
 test('public page replaces fallback with a valid API catalog using Toman values', async () => {
   const calls = [];
-  const elements = runSite('http:', 'localhost', async (url) => {
+  const result = runSite('http:', 'localhost', async (url) => {
     calls.push(url);
+    if (url.endsWith('/api/public/enamad')) {
+      return { ok: true, json: async () => ({ id: '123456', code: 'safeCodeToken123', enabled: true }) };
+    }
     return {
       ok: true,
       json: async () => ({ products: [{
@@ -43,7 +48,12 @@ test('public page replaces fallback with a valid API catalog using Toman values'
     };
   });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(calls, ['http://localhost:8787/api/public/site']);
+  const { elements, badge, seal } = result;
+  assert.deepEqual(calls, ['http://localhost:8787/api/public/enamad', 'http://localhost:8787/api/public/site']);
+  assert.equal(badge.hidden, false);
+  assert.equal(badge.href, 'https://trustseal.enamad.ir/?id=123456&Code=safeCodeToken123');
+  assert.equal(seal.src, 'https://trustseal.enamad.ir/logo.aspx?id=123456&Code=safeCodeToken123');
+  assert.equal(seal.attributes.code, 'safeCodeToken123');
   assert.match(elements['product-grid'].innerHTML, /Live Object/);
   assert.match(elements['product-grid'].innerHTML, /120,000 Toman/);
   assert.doesNotMatch(elements['product-grid'].innerHTML, /FICTIONAL SAMPLE/);

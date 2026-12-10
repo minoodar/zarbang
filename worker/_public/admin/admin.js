@@ -1,6 +1,6 @@
 'use strict';
 
-/* Authenticated same-origin client for the Worker API. */
+/* Authenticated same-origin client restored from the base admin panel. */
 (function () {
   var csrfToken = '';
   function api(path, options) {
@@ -13,187 +13,2128 @@
       return response.json().catch(function () { return {}; }).then(function (data) { if (!response.ok) { throw new Error(data.error || 'درخواست انجام نشد.'); } return data; });
     });
   }
-  var adminApi = {
-    listProducts: function () { return api('/api/admin/products').then(function (data) { return data.products || []; }); },
-    saveProduct: function (item) { return api('/api/admin/products' + (item.id ? '/' + encodeURIComponent(item.id) : ''), { method: item.id ? 'PUT' : 'POST', body: item }); },
-    deleteProduct: function (id) { return api('/api/admin/products/' + encodeURIComponent(id), { method: 'DELETE' }); },
-    listEntries: function () { var q = new URLSearchParams(); if ($('entry-product').value) q.set('product', $('entry-product').value); if ($('entry-payment').value) q.set('payment', $('entry-payment').value); return api('/api/admin/entries?' + q.toString()).then(function (data) { return data.entries || []; }); },
-    getPage: function (key) { return api('/api/admin/pages/' + key).then(function (data) { return data.markdown; }); },
-    savePage: function (key, value) { return api('/api/admin/pages/' + key, { method: 'PUT', body: { markdown: value } }); },
-    getSettings: function () { return Promise.all([api('/api/admin/settings'), api('/api/admin/gateways')]).then(function (values) { var s = values[0].settings, g = values[1].gateways[0] || {}; return Object.assign({}, s, { gatewayEnabled: g.enabled, gatewayName: g.displayName || 'زیبال', gatewayMode: g.mode || 'test', gatewayPriority: g.priority || 1, merchantSet: g.credentialSet, allowChoice: s.visitorsChooseGateway }); }); },
-    saveSettings: function (value) { return api('/api/admin/settings', { method: 'PUT', body: { phone: value.phone, addressEn: value.addressEn, addressFa: value.addressFa, defaultGateway: value.defaultGateway, visitorsChooseGateway: value.allowChoice } }).then(function () { return api('/api/admin/gateways/zibal', { method: 'PUT', body: { displayName: value.gatewayName, enabled: value.gatewayEnabled, mode: value.gatewayMode, priority: value.gatewayPriority, credentials: value.credentials || undefined } }); }); },
-    updatePassword: function (value) { return api('/api/admin/password', { method: 'POST', body: value }); },
-    setupTotp: function (code) { return api('/api/admin/totp/start', { method: 'POST', body: { currentTotpCode: code } }); },
-    verifyTotp: function (code) { return api('/api/admin/totp/confirm', { method: 'POST', body: { code: code } }); },
-    recoveryCodes: function (code) { return api('/api/admin/recovery/regenerate', { method: 'POST', body: { totpCode: code } }).then(function (data) { return data.recoveryCodes; }); },
-    listSessions: function () { return api('/api/admin/sessions').then(function (data) { return data.sessions || []; }); },
-    logoutAll: function (code) { return api('/api/admin/sessions/logout-all', { method: 'POST', body: { totpCode: code } }); }
-  };
-  var $ = function (id) { return document.getElementById(id); };
-  var statusText = { draft: 'پیش‌نویس', open: 'باز', ended: 'پایان‌یافته', pending: 'در انتظار', paid: 'تأییدشده', failed: 'ناموفق' };
-  var currentProducts = [];
-  var toastTimer;
 
-  function element(tag, attrs, text) {
-    var node = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (key) { node.setAttribute(key, attrs[key]); });
-    if (text !== undefined) { node.textContent = text; }
-    return node;
-  }
-  function money(value) { return new Intl.NumberFormat('fa-IR').format(Number(value || 0)) + ' تومان'; }
-  function message(text, isError) {
-    var node = $('toast');
-    node.textContent = text;
-    node.classList.toggle('error', Boolean(isError));
-    node.hidden = false;
-    window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(function () { node.hidden = true; }, 3300);
-  }
-  function setTab(name, focus) {
-    document.querySelectorAll('[data-tab]').forEach(function (tab) {
-      var selected = tab.getAttribute('data-tab') === name;
-      tab.setAttribute('aria-selected', String(selected));
-      tab.classList.toggle('is-active', selected);
-      $(tab.getAttribute('aria-controls')).hidden = !selected;
-      tab.tabIndex = selected ? 0 : -1;
-    });
-    if (focus) { $('nav-' + name).focus(); }
-  }
-  document.querySelectorAll('[data-tab]').forEach(function (tab) {
-    tab.addEventListener('click', function () { setTab(tab.getAttribute('data-tab'), false); });
-    tab.addEventListener('keydown', function (event) {
-      var tabs = Array.prototype.slice.call(document.querySelectorAll('[data-tab]'));
-      var index = tabs.indexOf(tab), next = index;
-      if (event.key === 'ArrowDown' || event.key === 'ArrowLeft') { next = (index + 1) % tabs.length; }
-      else if (event.key === 'ArrowUp' || event.key === 'ArrowRight') { next = (index + tabs.length - 1) % tabs.length; }
-      else if (event.key === 'Home') { next = 0; }
-      else if (event.key === 'End') { next = tabs.length - 1; }
-      else { return; }
-      event.preventDefault(); setTab(tabs[next].getAttribute('data-tab'), true);
-    });
+  var adminSessionReady = api('/api/auth/me').then(function (data) {
+    csrfToken = data.csrfToken;
+    return data;
   });
-  setTab('dashboard', false);
-  document.querySelectorAll('[data-open-tab]').forEach(function (button) { button.addEventListener('click', function () { setTab(button.dataset.openTab, true); }); });
+  adminSessionReady.catch(function () {});
 
-  function dateLabel(value) {
-    if (!value) { return '—'; }
-    var date = new Date(value);
-    return isNaN(date.getTime()) ? '—' : date.toLocaleString('fa-IR');
-  }
-  function refreshProducts() {
-    return adminApi.listProducts().then(function (products) {
-      currentProducts = products;
-      $('stat-products').textContent = new Intl.NumberFormat('fa-IR').format(products.filter(function (p) { return !p.hidden; }).length);
-      renderProducts(); renderEntryProductFilter();
-    });
-  }
-  function renderProducts() {
-    var body = $('product-rows'), query = $('product-search').value.trim().toLocaleLowerCase();
-    body.textContent = '';
-    var filtered = currentProducts.filter(function (p) { return (p.title + ' ' + p.slug).toLocaleLowerCase().indexOf(query) !== -1; });
-    $('product-count').textContent = new Intl.NumberFormat('fa-IR').format(filtered.length) + ' محصول';
-    $('products-empty').hidden = filtered.length > 0;
-    filtered.forEach(function (p) {
-      var tr = document.createElement('tr'), name = element('td'), productCell = element('div', { 'class': 'product-cell' });
-      productCell.appendChild(element('span', { 'class': 'product-thumb', 'aria-hidden': 'true' }, '◎'));
-      var title = element('span'); title.appendChild(element('strong', {}, p.title)); title.appendChild(element('small', { dir: 'ltr' }, p.slug)); productCell.appendChild(title); name.appendChild(productCell);
-      var status = element('span', { 'class': 'status-pill ' + (p.hidden ? 'hidden-status' : p.status), title: p.hidden ? 'پنهان' : statusText[p.status] }, p.hidden ? 'پنهان' : (statusText[p.status] || p.status));
-      var statusTd = element('td'); statusTd.appendChild(status);
-      tr.appendChild(name); tr.appendChild(statusTd); tr.appendChild(element('td', {}, money(p.basePriceToman))); tr.appendChild(element('td', {}, money(p.entryFeeToman))); tr.appendChild(element('td', {}, dateLabel(p.closesAt)));
-      var actions = element('td'), group = element('div', { 'class': 'row-actions' });
-      var edit = element('button', { type: 'button', 'class': 'small-action' }, 'ویرایش'); edit.addEventListener('click', function () { openProduct(p); });
-      var hide = element('button', { type: 'button', 'class': 'small-action' }, p.hidden ? 'نمایش' : 'پنهان‌سازی'); hide.addEventListener('click', function () { saveProduct(Object.assign({}, p, { hidden: !p.hidden })).catch(showError); });
-      var del = element('button', { type: 'button', 'class': 'small-action danger' }, 'حذف'); del.addEventListener('click', function () { if (window.confirm('این محصول حذف شود؟')) { adminApi.deleteProduct(p.id).then(refreshProducts).catch(showError); } });
-      group.appendChild(edit); group.appendChild(hide); group.appendChild(del); actions.appendChild(group); tr.appendChild(actions); body.appendChild(tr);
-    });
-  }
-  function resetProduct() { $('product-form').reset(); $('p-id').value = ''; $('product-form-heading').textContent = 'محصول تازه'; }
-  function showProductForm() { $('product-editor').hidden = false; $('p-title').focus(); }
-  function dateInput(value) { if (!value) return ''; var date = new Date(value); if (isNaN(date.getTime())) return ''; var pad = function (number) { return ('0' + number).slice(-2); }; return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes()); }
-  function openProduct(p) {
-    $('p-id').value = p.id; $('p-title').value = p.title; $('p-slug').value = p.slug; $('p-description').value = p.description || '';
-    $('p-specs').value = (p.specs || []).map(function (spec) { return spec.label + ': ' + spec.value; }).join('\n'); $('p-order').value = p.displayOrder || 0; $('p-artwork').value = p.artworkKey || 'art-orbit';
-    $('p-base').value = p.basePriceToman; $('p-fee').value = p.entryFeeToman; $('p-opens').value = dateInput(p.opensAt); $('p-closes').value = dateInput(p.closesAt);
-    $('p-status').value = p.status; $('p-hidden').checked = p.hidden; $('product-form-heading').textContent = 'ویرایش محصول'; showProductForm();
-  }
-  function saveProduct(product) { return adminApi.saveProduct(product).then(refreshProducts); }  $('new-product').addEventListener('click', function () { resetProduct(); showProductForm(); });
-  $('close-product').addEventListener('click', function () { $('product-editor').hidden = true; });
-  $('cancel-product').addEventListener('click', function () { $('product-editor').hidden = true; resetProduct(); });
-  $('product-search').addEventListener('input', renderProducts);
-  $('product-form').addEventListener('submit', function (event) {
-    event.preventDefault();
-    if (!$('product-form').reportValidity()) { return; }
-    var opensAt = $('p-opens').value, closesAt = $('p-closes').value;
-    if (opensAt && closesAt && new Date(closesAt) <= new Date(opensAt)) { $('p-closes').setCustomValidity('زمان پایان باید پس از آغاز باشد.'); $('p-closes').reportValidity(); $('p-closes').setCustomValidity(''); return; }
-    var specs = $('p-specs').value.split(/\r?\n/).filter(Boolean).map(function (line) { var split = line.indexOf(':'); return { label: (split < 0 ? line : line.slice(0, split)).trim(), value: (split < 0 ? '' : line.slice(split + 1)).trim() }; });
-    var data = { id: $('p-id').value || undefined, title: $('p-title').value.trim(), slug: $('p-slug').value.trim(), description: $('p-description').value.trim(), specs: specs, artworkKey: $('p-artwork').value, displayOrder: Number($('p-order').value), basePriceToman: Number($('p-base').value), entryFeeToman: Number($('p-fee').value), opensAt: opensAt, closesAt: closesAt, status: $('p-status').value, hidden: $('p-hidden').checked };
-    if (currentProducts.some(function (p) { return p.slug === data.slug && p.id !== data.id; })) { $('p-slug').setCustomValidity('این شناسه قبلاً استفاده شده است.'); $('p-slug').reportValidity(); $('p-slug').setCustomValidity(''); return; }
-    saveProduct(data).then(function () { $('product-editor').hidden = true; resetProduct(); message('محصول ذخیره شد.'); }).catch(showError);
-  });
+  var adminProductsLoaded = false;
+  var adminProductsRequest = null;
+  var adminProductsCache = null;
+  var adminProductSavePending = false;
+  var adminEntriesLoaded = false;
+  var adminEntriesRequest = null;
+  var adminEntriesLoadedKey = '';
+  var adminEntriesRequestKey = '';
+  var adminEntriesRequestSequence = 0;
+  var adminEntryActionPending = false;
+  var adminPageKeys = ['rules', 'privacy', 'refunds', 'contact'];
+  var adminPagesCache = Object.create(null);
+  var adminPagesErrors = Object.create(null);
+  var adminPagesRequests = Object.create(null);
+  var adminPagesRequest = null;
+  var adminPageSavePending = false;
+  var adminSettingsCache = null;
+  var adminGatewaysCache = null;
+  var adminSettingsRequest = null;
+  var adminGatewaysRequest = null;
+  var adminSettingsLoadRequest = null;
+  var adminSettingsSavePending = false;
+  var adminEnamadCache = null;
+  var adminEnamadHasPrevious = false;
+  var adminEnamadRequest = null;
+  var adminEnamadSavePending = false;
+  var adminSummaryCache = null;
+  var adminSummaryRequest = null;
+  var adminDashboardRequest = null;
+  var adminDashboardLoaded = false;
+  var adminSessionsCache = null;
+  var adminSessionsRequest = null;
+  var adminPasswordChangePending = false;
+  var adminLogoutPending = false;
+  var adminTotpStartPending = false;
+  var adminTotpConfirmPending = false;
+  var adminRecoveryPending = false;
+  var adminLogoutAllPending = false;
 
-  function renderEntryProductFilter() {
-    var select = $('entry-product'), previous = select.value; select.textContent = '';
-    select.appendChild(element('option', { value: '' }, 'همهٔ محصولات'));
-    currentProducts.forEach(function (p) { select.appendChild(element('option', { value: p.id }, p.title)); });
-    select.value = previous;
-  }
-  function renderEntries() {
-    adminApi.listEntries().then(function (entries) {
-      var body = $('entry-rows'); body.textContent = ''; $('entries-empty').hidden = entries.length > 0;
-      entries.forEach(function (entry) {
-        var tr = document.createElement('tr');
-        tr.appendChild(element('td', {}, entry.full_name));
-        tr.appendChild(element('td', {}, entry.contact_method));
-        tr.appendChild(element('td', {}, entry.product_title));
-        tr.appendChild(element('td', {}, statusText[entry.payment_status] || entry.payment_status));
-        tr.appendChild(element('td', {}, dateLabel(entry.created_at)));
-        tr.appendChild(element('td', { dir: 'ltr' }, entry.payment_reference || '—'));
-        var actionCell = element('td'), action = element('button', { type: 'button', 'class': 'small-action' }, entry.entry_status === 'active' ? 'لغو ورود' : 'فعال‌سازی');
-        action.addEventListener('click', function () { api('/api/admin/entries/' + encodeURIComponent(entry.id), { method: 'PATCH', body: { status: entry.entry_status === 'active' ? 'cancelled' : 'active' } }).then(renderEntries).catch(showError); });
-        actionCell.appendChild(action); tr.appendChild(actionCell); body.appendChild(tr);
+  /* Tab navigation only; panel data bindings remain separate. */
+  function initializeAdminTabs() {
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('[data-tab][aria-controls]'));
+    if (!tabs.length) return;
+
+    function activateTab(tab, moveFocus) {
+      var selectedName = tab.getAttribute('data-tab');
+      tabs.forEach(function (item) {
+        var selected = item === tab;
+        item.setAttribute('aria-selected', String(selected));
+        item.classList.toggle('is-active', selected);
+        item.tabIndex = selected ? 0 : -1;
+        var panel = document.getElementById(item.getAttribute('aria-controls'));
+        if (panel) panel.hidden = !selected;
       });
-    }).catch(showError);
-  }
-  function showError(error) { message(error.message || 'درخواست انجام نشد.', true); }
-  $('entry-product').addEventListener('change', renderEntries); $('entry-payment').addEventListener('change', renderEntries);
-  $('export-csv').addEventListener('click', function () { window.location.href = '/api/admin/entries.csv' + ($('entry-product').value ? '?product=' + encodeURIComponent($('entry-product').value) : ''); });
+      if (moveFocus) tab.focus();
+      if (selectedName === 'dashboard') loadAdminDashboard();
+      if (selectedName === 'products') loadAdminProducts();
+      if (selectedName === 'entries') loadAdminEntries();
+      if (selectedName === 'pages') loadAdminPages();
+      if (selectedName === 'enamad') loadAdminEnamad();
+      if (selectedName === 'settings') loadAdminSettings();
+      if (selectedName === 'security') loadAdminSessions();
+    }
 
-  function loadPage() { adminApi.getPage($('page-key').value).then(function (value) { $('page-content').value = value; }).catch(showError); }
-  $('page-key').addEventListener('change', loadPage);
-  $('save-page').addEventListener('click', function () { adminApi.savePage($('page-key').value, $('page-content').value).then(function () { $('page-status').textContent = 'ذخیره شد.'; message('صفحه ذخیره شد.'); }).catch(showError); });
-  function loadSettings() { adminApi.getSettings().then(function (s) {
-    $('site-phone').value = s.phone; $('site-address-en').value = s.addressEn; $('site-address-fa').value = s.addressFa;
-    $('gateway-enabled').checked = s.gatewayEnabled; $('gateway-name').value = s.gatewayName; $('gateway-mode').value = s.gatewayMode; $('gateway-priority').value = s.gatewayPriority; $('allow-choice').checked = s.allowChoice; $('default-gateway').value = s.defaultGateway;
-    $('credential-state').textContent = s.merchantSet ? 'شناسهٔ پذیرنده تنظیم شده' : 'شناسهٔ پذیرنده تنظیم نشده';
-  }).catch(showError); }
-  $('save-settings').addEventListener('click', function () {
-    var input = $('gateway-merchant'), s = { phone: $('site-phone').value.trim(), addressEn: $('site-address-en').value.trim(), addressFa: $('site-address-fa').value.trim(), gatewayEnabled: $('gateway-enabled').checked, gatewayName: $('gateway-name').value.trim(), gatewayMode: $('gateway-mode').value, gatewayPriority: Number($('gateway-priority').value), allowChoice: $('allow-choice').checked, defaultGateway: $('default-gateway').value, credentials: input.value };
-    adminApi.saveSettings(s).then(function (data) { input.value = ''; $('credential-state').textContent = data.gateway.credentialSet ? 'شناسهٔ پذیرنده تنظیم شده' : 'شناسهٔ پذیرنده تنظیم نشده'; message('تنظیمات ذخیره شد.'); }).catch(showError);
-  });
-  $('gateway-enabled').addEventListener('change', function () { if ($('gateway-enabled').checked) { message('آداپتر تا بررسی مستندات رسمی غیرفعال می‌ماند.', true); $('gateway-enabled').checked = false; } });
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () { activateTab(tab, false); });
+      tab.addEventListener('keydown', function (event) {
+        var index = tabs.indexOf(tab), next = index;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        else return;
+        event.preventDefault();
+        activateTab(tabs[next], true);
+      });
+    });
 
-  $('password-form').addEventListener('submit', function (event) {
-    event.preventDefault(); var error = $('password-error'), next = $('new-password').value;
-    if (!$('password-form').reportValidity()) return;
-    if (next !== $('confirm-password').value) { error.textContent = 'تکرار گذرواژه با گذرواژهٔ تازه یکسان نیست.'; error.hidden = false; $('confirm-password').focus(); return; }
-    error.hidden = true;
-    adminApi.updatePassword({ currentPassword: $('current-password').value, newPassword: next, totpCode: $('password-totp').value }).then(function () { $('password-form').reset(); message('گذرواژه تغییر کرد؛ برای ورود دوباره به صفحهٔ ورود منتقل می‌شوید.'); window.setTimeout(function () { window.location.replace('/login/'); }, 900); }).catch(showError);
-  });
-  $('setup-totp').addEventListener('click', function () { adminApi.setupTotp($('totp-reauth-code').value).then(function (result) { $('totp-setup-details').hidden = false; $('totp-secret').textContent = result.secret; $('totp-uri').textContent = result.otpauthUrl; document.querySelector('.totp-field').hidden = false; $('totp-code').focus(); }).catch(showError); });
-  $('totp-code').addEventListener('change', function () { if ($('totp-code').checkValidity()) { adminApi.verifyTotp($('totp-code').value).then(function (data) { showRecoveryCodes(data.recoveryCodes); message('تأیید دومرحله‌ای به‌روزرسانی شد.'); }).catch(showError); } });
-  function showRecoveryCodes(codes) { var list = $('recovery-list'); list.textContent = ''; (codes || []).forEach(function (code) { list.appendChild(element('li', {}, code)); }); $('recovery-output').hidden = false; }
-  $('recovery-codes').addEventListener('click', function () { adminApi.recoveryCodes($('totp-reauth-code').value).then(showRecoveryCodes).catch(showError); });
-  $('logout-all').addEventListener('click', function () { adminApi.logoutAll($('totp-reauth-code').value).then(function () { message('همهٔ نشست‌ها بسته شدند.'); window.setTimeout(function () { window.location.replace('/login/'); }, 900); }).catch(showError); });
-  function loadSessions() { adminApi.listSessions().then(function (sessions) { var list = $('session-list'); list.textContent = ''; sessions.forEach(function (session) { var row = element('div', { 'class': 'session-row' }); row.appendChild(element('span', { 'class': 'session-device', 'aria-hidden': 'true' }, '⌘')); var detail = element('span', { 'class': 'session-details' }); detail.appendChild(element('strong', {}, session.label)); detail.appendChild(element('small', {}, 'آخرین فعالیت: ' + dateLabel(session.lastSeenAt))); row.appendChild(detail); if (session.current) row.appendChild(element('span', { 'class': 'session-current' }, 'این نشست')); list.appendChild(row); }); }).catch(showError); }
-  function boot() {
-    api('/api/auth/me').then(function (data) {
-      csrfToken = data.csrfToken;
-      return Promise.all([refreshProducts(), loadPage(), loadSettings(), loadSessions(), api('/api/admin/summary')]);
-    }).then(function (results) {
-      var summary = results[4];
-      $('stat-entries').textContent = new Intl.NumberFormat('fa-IR').format(summary.entries);
-      $('stat-paid').textContent = new Intl.NumberFormat('fa-IR').format(summary.paid);
-      renderEntries();
-    }).catch(function () { window.location.replace('/login/'); });
+    var pageSelector = document.getElementById('page-key');
+    if (pageSelector) pageSelector.addEventListener('change', loadAdminPages);
+    var savePageButton = document.getElementById('save-page');
+    if (savePageButton) savePageButton.addEventListener('click', saveAdminPage);
+    var entryProductFilter = document.getElementById('entry-product');
+    var entryPaymentFilter = document.getElementById('entry-payment');
+    var entryStatusFilter = document.getElementById('entry-status');
+    if (entryProductFilter) entryProductFilter.addEventListener('change', loadAdminEntries);
+    if (entryPaymentFilter) entryPaymentFilter.addEventListener('change', loadAdminEntries);
+    if (entryStatusFilter) entryStatusFilter.addEventListener('change', loadAdminEntries);
+    var entryRows = document.getElementById('entry-rows');
+    if (entryRows) {
+      entryRows.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-entry-action]');
+        if (!button || adminEntryActionPending) return;
+        var entryId = button.dataset.entryId;
+        if (!entryId) return;
+        if (button.dataset.entryAction === 'delete') deleteAdminEntry(entryId);
+        else changeAdminEntryStatus(entryId, button.dataset.nextStatus);
+      });
+    }
+    document.querySelectorAll('[data-open-tab]').forEach(function (trigger) {
+      trigger.addEventListener('click', function () {
+        var name = trigger.getAttribute('data-open-tab');
+        var targetTab = tabs.find(function (tab) { return tab.getAttribute('data-tab') === name; });
+        if (targetTab) activateTab(targetTab, true);
+      });
+    });
+    var entriesExportButton = document.getElementById('export-csv');
+    if (entriesExportButton) entriesExportButton.addEventListener('click', downloadAdminEntriesCsv);
+    var saveSettingsButton = document.getElementById('save-settings');
+    if (saveSettingsButton) saveSettingsButton.addEventListener('click', saveAdminSettings);
+    var enamadForm = document.getElementById('enamad-form');
+    if (enamadForm) {
+      enamadForm.addEventListener('submit', saveAdminEnamad);
+      enamadForm.addEventListener('input', updateEnamadPreview);
+      enamadForm.addEventListener('change', updateEnamadPreview);
+    }
+    var restoreEnamadButton = document.getElementById('restore-enamad');
+    if (restoreEnamadButton) restoreEnamadButton.addEventListener('click', restoreAdminEnamad);
+    var passwordForm = document.getElementById('password-form');
+    if (passwordForm) passwordForm.addEventListener('submit', submitAdminPasswordChange);
+    var logoutButton = document.getElementById('logout');
+    if (logoutButton) logoutButton.addEventListener('click', submitAdminLogout);
+    var setupTotpButton = document.getElementById('setup-totp');
+    if (setupTotpButton) setupTotpButton.addEventListener('click', startAdminTotpSetup);
+    var confirmTotpButton = document.getElementById('confirm-totp');
+    if (confirmTotpButton) confirmTotpButton.addEventListener('click', submitAdminTotpConfirmation);
+    var recoveryButton = document.getElementById('recovery-codes');
+    if (recoveryButton) recoveryButton.addEventListener('click', regenerateAdminRecoveryCodes);
+    var logoutAllButton = document.getElementById('logout-all');
+    if (logoutAllButton) logoutAllButton.addEventListener('click', submitAdminLogoutAll);
+    initializeAdminProductForm();
+
+    var initiallySelected = tabs.find(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }) || tabs[0];
+    activateTab(initiallySelected, false);
   }
-  boot();}());
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initializeAdminTabs, { once: true });
+  } else {
+    initializeAdminTabs();
+  }
+
+  function formatAdminSessionTime(value) {
+    if (typeof value !== 'number' || !isFinite(value)) return '\u2014';
+    var date = new Date(value);
+    return isNaN(date.getTime()) ? '\u2014' : date.toLocaleString('fa-IR');
+  }
+
+  function renderAdminSessions(sessions, message) {
+    var list = document.getElementById('session-list');
+    if (!list) return;
+    while (list.firstChild) list.removeChild(list.firstChild);
+
+    if (message) {
+      var notice = document.createElement('p');
+      notice.className = 'muted';
+      notice.setAttribute('role', 'status');
+      notice.textContent = message;
+      list.appendChild(notice);
+    }
+    if (!sessions) return;
+    if (!sessions.length) {
+      var empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = 'نشست فعالی ثبت نشده است.';
+      list.appendChild(empty);
+      return;
+    }
+
+    sessions.forEach(function (session) {
+      if (!session || typeof session !== 'object') return;
+      var row = document.createElement('div');
+      row.className = 'session-row';
+      var details = document.createElement('div');
+      details.className = 'session-details';
+      var label = document.createElement('strong');
+      label.textContent = session.current === true ? 'این دستگاه' : 'نشست دیگر';
+      var times = document.createElement('small');
+      times.textContent = 'ایجاد: ' + formatAdminSessionTime(session.createdAt) +
+        ' · آخرین فعالیت: ' + formatAdminSessionTime(session.lastSeenAt) +
+        ' · انقضا: ' + formatAdminSessionTime(session.expiresAt);
+      details.appendChild(label);
+      details.appendChild(times);
+      row.appendChild(details);
+      list.appendChild(row);
+    });
+  }
+
+  function loadAdminSessions() {
+    var list = document.getElementById('session-list');
+    if (!list) return Promise.resolve();
+    if (adminSessionsRequest) return adminSessionsRequest;
+
+    if (adminSessionsCache) {
+      renderAdminSessions(adminSessionsCache, 'در حال تازه‌سازی نشست‌ها...');
+    } else {
+      renderAdminSessions(null, 'در حال بارگذاری نشست‌ها...');
+    }
+
+    var request = adminSessionReady.then(function () {
+      return api('/api/admin/sessions');
+    }).then(function (data) {
+      if (!data || !Array.isArray(data.sessions)) throw new Error('پاسخ نشست‌ها معتبر نیست.');
+      adminSessionsCache = data.sessions;
+      renderAdminSessions(adminSessionsCache);
+      return adminSessionsCache;
+    }).catch(function () {
+      if (adminSessionsCache) {
+        renderAdminSessions(adminSessionsCache, 'تازه‌سازی نشست‌ها ناموفق بود؛ برای تلاش دوباره این بخش را ببندید و باز کنید.');
+      } else {
+        renderAdminSessions(null, 'بارگذاری نشست‌ها ناموفق بود؛ برای تلاش دوباره این بخش را ببندید و باز کنید.');
+      }
+      return null;
+    }).then(function (result) {
+      adminSessionsRequest = null;
+      return result;
+    });
+    adminSessionsRequest = request;
+    return request;
+  }
+
+  function clearAdminPasswordInputs(fields) {
+    fields.forEach(function (field) { if (field) field.value = ''; });
+  }
+
+  function setAdminPasswordStatus(message, isError) {
+    var status = document.getElementById('password-error');
+    if (!status) return;
+    status.textContent = message;
+    status.hidden = !message;
+    status.classList.toggle('form-error', Boolean(isError));
+    status.classList.toggle('muted', Boolean(message) && !isError);
+  }
+
+  function setAdminPasswordToast(message, isError) {
+    var toast = document.getElementById('toast');
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.toggle('error', Boolean(isError));
+    toast.hidden = !message;
+  }
+
+  function submitAdminPasswordChange(event) {
+    event.preventDefault();
+    if (adminPasswordChangePending) return;
+
+    var currentPassword = document.getElementById('current-password');
+    var newPassword = document.getElementById('new-password');
+    var confirmPassword = document.getElementById('confirm-password');
+    var totpCode = document.getElementById('password-totp');
+    var form = document.getElementById('password-form');
+    var button = form && form.querySelector('button[type="submit"]');
+    if (!currentPassword || !newPassword || !confirmPassword || !totpCode || !button) return;
+
+    var fields = [currentPassword, newPassword, confirmPassword, totpCode];
+    if (newPassword.value !== confirmPassword.value) {
+      clearAdminPasswordInputs(fields);
+      setAdminPasswordStatus('گذرواژهٔ تازه و تکرار آن یکسان نیستند. همهٔ فیلدها پاک شدند؛ دوباره وارد کنید.', true);
+      return;
+    }
+
+    var originalButtonDisabled = button.disabled;
+    var originalFieldDisabled = fields.map(function (field) { return field.disabled; });
+    adminPasswordChangePending = true;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    fields.forEach(function (field) { field.disabled = true; });
+    setAdminPasswordStatus('در حال تغییر گذرواژه...', false);
+    setAdminPasswordToast('در حال تغییر گذرواژه...', false);
+
+    adminSessionReady.then(function () {
+      return api('/api/admin/password', {
+        method: 'POST',
+        body: {
+          currentPassword: currentPassword.value,
+          newPassword: newPassword.value,
+          totpCode: totpCode.value
+        }
+      });
+    }).then(function (result) {
+      if (!result || result.ok !== true || result.signedOutEverywhere !== true) {
+        throw new Error('پاسخ تأیید تغییر گذرواژه معتبر نیست.');
+      }
+      clearAdminPasswordInputs(fields);
+      setAdminPasswordStatus('گذرواژه تغییر کرد و همهٔ نشست‌ها بسته شدند؛ در حال انتقال به صفحهٔ ورود...', false);
+      setAdminPasswordToast('گذرواژه تغییر کرد و همهٔ نشست‌ها بسته شدند.', false);
+      window.setTimeout(function () { window.location.replace('/login/'); }, 1400);
+    }).catch(function (error) {
+      clearAdminPasswordInputs(fields);
+      var message = error && error.message ? error.message : 'تغییر گذرواژه انجام نشد.';
+      setAdminPasswordStatus(message, true);
+      setAdminPasswordToast(message, true);
+    }).then(function () {
+      fields.forEach(function (field, index) { field.disabled = originalFieldDisabled[index]; });
+      button.disabled = originalButtonDisabled;
+      button.removeAttribute('aria-busy');
+      adminPasswordChangePending = false;
+    });
+  }
+
+  function showAdminToast(message, isError) {
+    var toast = document.getElementById('toast');
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.toggle('error', Boolean(isError));
+    toast.hidden = !message;
+  }
+
+  function setSecurityStatus(message, isError) {
+    var status = document.getElementById('security-status');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle('form-error', Boolean(isError));
+    status.classList.toggle('muted', !isError);
+  }
+
+  function renderRecoveryCodes(codes) {
+    var output = document.getElementById('recovery-output');
+    var list = document.getElementById('recovery-list');
+    if (!output || !list || !Array.isArray(codes)) return;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    codes.forEach(function (code) {
+      var item = document.createElement('li');
+      var value = document.createElement('code');
+      value.dir = 'ltr';
+      value.textContent = String(code);
+      item.appendChild(value);
+      list.appendChild(item);
+    });
+    output.hidden = false;
+  }
+
+  function readSecurityCode(fieldId, message) {
+    var field = document.getElementById(fieldId);
+    if (!field) return null;
+    var code = field.value.trim();
+    if (!/^\d{6}$/.test(code)) {
+      setSecurityStatus(message, true);
+      field.focus();
+      return null;
+    }
+    return { field: field, code: code };
+  }
+
+  function submitAdminLogout() {
+    if (adminLogoutPending) return;
+    var button = document.getElementById('logout');
+    if (!button) return;
+    adminLogoutPending = true;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    adminSessionReady.catch(function () {}).then(function () {
+      return api('/api/auth/logout', { method: 'POST' });
+    }).then(function () {
+      window.location.replace('/login/');
+    }).catch(function (error) {
+      showAdminToast(error && error.message ? error.message : 'خروج انجام نشد.', true);
+      adminLogoutPending = false;
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    });
+  }
+
+  function startAdminTotpSetup() {
+    if (adminTotpStartPending) return;
+    var button = document.getElementById('setup-totp');
+    var input = readSecurityCode('totp-reauth-code', 'برای شروع، کد شش‌رقمی فعلی برنامه را وارد کنید.');
+    if (!button || !input) return;
+    var details = document.getElementById('totp-setup-details');
+    var totpField = document.querySelector('.totp-field');
+    var totpCode = document.getElementById('totp-code');
+    var confirmButton = document.getElementById('confirm-totp');
+
+    adminTotpStartPending = true;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    input.field.disabled = true;
+    setSecurityStatus('در حال ساخت کلید تازهٔ TOTP...', false);
+
+    adminSessionReady.then(function () {
+      return api('/api/admin/totp/start', { method: 'POST', body: { currentTotpCode: input.code } });
+    }).then(function (data) {
+      if (!data || typeof data.secret !== 'string' || typeof data.otpauthUrl !== 'string') {
+        throw new Error('پاسخ راه‌اندازی TOTP معتبر نیست.');
+      }
+      var secret = document.getElementById('totp-secret');
+      var uri = document.getElementById('totp-uri');
+      if (secret) secret.textContent = data.secret;
+      if (uri) uri.textContent = data.otpauthUrl;
+      if (details) details.hidden = false;
+      if (totpField) totpField.hidden = false;
+      if (confirmButton) confirmButton.hidden = false;
+      if (totpCode) { totpCode.value = ''; totpCode.focus(); }
+      input.field.value = '';
+      setSecurityStatus('کلید تازه ساخته شد؛ کد برنامه برای کلید تازه را وارد و تأیید کنید. کلید قبلی تا تأیید فعال است.', false);
+    }).catch(function (error) {
+      input.field.value = '';
+      setSecurityStatus(error && error.message ? error.message : 'راه‌اندازی TOTP انجام نشد.', true);
+    }).then(function () {
+      input.field.disabled = false;
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      adminTotpStartPending = false;
+    });
+  }
+
+  function submitAdminTotpConfirmation() {
+    if (adminTotpConfirmPending) return;
+    var button = document.getElementById('confirm-totp');
+    var input = readSecurityCode('totp-code', 'کد شش‌رقمی کلید تازه را وارد کنید.');
+    if (!button || !input) return;
+
+    adminTotpConfirmPending = true;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    input.field.disabled = true;
+    setSecurityStatus('در حال تأیید کلید تازه...', false);
+
+    adminSessionReady.then(function () {
+      return api('/api/admin/totp/confirm', { method: 'POST', body: { code: input.code } });
+    }).then(function (data) {
+      if (!data || !Array.isArray(data.recoveryCodes)) throw new Error('پاسخ تأیید TOTP معتبر نیست.');
+      renderRecoveryCodes(data.recoveryCodes);
+      var details = document.getElementById('totp-setup-details');
+      var totpField = document.querySelector('.totp-field');
+      if (details) details.hidden = true;
+      if (totpField) totpField.hidden = true;
+      button.hidden = true;
+      input.field.value = '';
+      setSecurityStatus('کلید تازهٔ TOTP فعال شد و کدهای بازیابی تازه ساخته شدند. کدها فقط همین یک بار نمایش داده می‌شوند.', false);
+      showAdminToast('کلید TOTP چرخش کرد و کدهای بازیابی تازه ساخته شدند.', false);
+    }).catch(function (error) {
+      input.field.value = '';
+      setSecurityStatus(error && error.message ? error.message : 'تأیید کلید تازه انجام نشد.', true);
+    }).then(function () {
+      input.field.disabled = false;
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      adminTotpConfirmPending = false;
+    });
+  }
+
+  function regenerateAdminRecoveryCodes() {
+    if (adminRecoveryPending) return;
+    var button = document.getElementById('recovery-codes');
+    var input = readSecurityCode('totp-reauth-code', 'برای ساخت دوبارهٔ کدهای بازیابی، کد شش‌رقمی فعلی برنامه را وارد کنید.');
+    if (!button || !input) return;
+
+    adminRecoveryPending = true;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    input.field.disabled = true;
+    setSecurityStatus('در حال ساخت دوبارهٔ کدهای بازیابی...', false);
+
+    adminSessionReady.then(function () {
+      return api('/api/admin/recovery/regenerate', { method: 'POST', body: { totpCode: input.code } });
+    }).then(function (data) {
+      if (!data || !Array.isArray(data.recoveryCodes)) throw new Error('پاسخ کدهای بازیابی معتبر نیست.');
+      renderRecoveryCodes(data.recoveryCodes);
+      input.field.value = '';
+      setSecurityStatus('کدهای بازیابی قبلی باطل و کدهای تازه ساخته شدند. کدها فقط همین یک بار نمایش داده می‌شوند.', false);
+      showAdminToast('کدهای بازیابی تازه ساخته شدند.', false);
+    }).catch(function (error) {
+      input.field.value = '';
+      setSecurityStatus(error && error.message ? error.message : 'ساخت دوبارهٔ کدهای بازیابی انجام نشد.', true);
+    }).then(function () {
+      input.field.disabled = false;
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      adminRecoveryPending = false;
+    });
+  }
+
+  function submitAdminLogoutAll() {
+    if (adminLogoutAllPending) return;
+    var button = document.getElementById('logout-all');
+    var input = readSecurityCode('totp-reauth-code', 'برای خروج از همهٔ نشست‌ها، کد شش‌رقمی فعلی برنامه را وارد کنید.');
+    if (!button || !input) return;
+
+    adminLogoutAllPending = true;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    input.field.disabled = true;
+    setSecurityStatus('در حال بستن همهٔ نشست‌ها...', false);
+
+    adminSessionReady.then(function () {
+      return api('/api/admin/sessions/logout-all', { method: 'POST', body: { totpCode: input.code } });
+    }).then(function () {
+      input.field.value = '';
+      setSecurityStatus('همهٔ نشست‌ها بسته شدند؛ در حال انتقال به صفحهٔ ورود...', false);
+      window.setTimeout(function () { window.location.replace('/login/'); }, 1200);
+    }).catch(function (error) {
+      input.field.value = '';
+      setSecurityStatus(error && error.message ? error.message : 'خروج از همهٔ نشست‌ها انجام نشد.', true);
+      input.field.disabled = false;
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      adminLogoutAllPending = false;
+    });
+  }
+
+  function fetchAdminPage(key) {
+    if (Object.prototype.hasOwnProperty.call(adminPagesCache, key)) {
+      return Promise.resolve(adminPagesCache[key]);
+    }
+    if (adminPagesRequests[key]) return adminPagesRequests[key];
+
+    var request = adminSessionReady.then(function () {
+      return api('/api/admin/pages/' + encodeURIComponent(key));
+    }).then(function (page) {
+      if (!page || typeof page.markdown !== 'string') throw new Error('ساختار پاسخ صفحه معتبر نیست.');
+      adminPagesCache[key] = page;
+      delete adminPagesErrors[key];
+      return page;
+    }).then(function (page) {
+      delete adminPagesRequests[key];
+      return page;
+    }, function (error) {
+      delete adminPagesRequests[key];
+      adminPagesErrors[key] = error;
+      throw error;
+    });
+    adminPagesRequests[key] = request;
+    return request;
+  }
+
+  function loadAdminPages() {
+    var selector = document.getElementById('page-key');
+    var content = document.getElementById('page-content');
+    var status = document.getElementById('page-status');
+    if (!selector || !content || !status) return Promise.resolve();
+
+    function renderSelectedPage() {
+      var key = selector.value;
+      if (adminPageKeys.indexOf(key) === -1) return;
+      if (Object.prototype.hasOwnProperty.call(adminPagesCache, key)) {
+        content.value = adminPagesCache[key].markdown;
+        status.textContent = '';
+      } else {
+        content.value = '';
+        var error = adminPagesErrors[key];
+        status.textContent = error
+          ? 'خطا در دریافت صفحه: ' + (error.message || 'درخواست انجام نشد.')
+          : 'در حال بارگذاری صفحه...';
+      }
+    }
+
+    if (adminPageKeys.indexOf(selector.value) === -1) return Promise.resolve();
+    content.value = '';
+    status.textContent = 'در حال بارگذاری صفحات...';
+    if (adminPagesRequest) return adminPagesRequest.then(renderSelectedPage);
+
+    var missingKeys = adminPageKeys.filter(function (key) {
+      return !Object.prototype.hasOwnProperty.call(adminPagesCache, key);
+    });
+    adminPagesRequest = Promise.all(missingKeys.map(function (key) {
+      return fetchAdminPage(key).catch(function () {});
+    })).then(function () {
+      adminPagesRequest = null;
+      renderSelectedPage();
+    });
+    return adminPagesRequest;
+  }
+
+  function saveAdminPage() {
+    var selector = document.getElementById('page-key');
+    var content = document.getElementById('page-content');
+    var status = document.getElementById('page-status');
+    var button = document.getElementById('save-page');
+    if (!selector || !content || !status || !button || adminPageSavePending) return;
+
+    function setPageSaveStatus(message, isError) {
+      status.textContent = message;
+      var toast = document.getElementById('toast');
+      if (toast) {
+        toast.textContent = message;
+        toast.classList.toggle('error', Boolean(isError));
+        toast.hidden = false;
+      }
+    }
+
+    var key = selector.value;
+    if (adminPageKeys.indexOf(key) === -1) {
+      setPageSaveStatus('صفحهٔ انتخاب‌شده معتبر نیست.', true);
+      return;
+    }
+
+    var markdown = content.value;
+    var selectorWasDisabled = selector.disabled;
+    var contentWasDisabled = content.disabled;
+    var buttonWasDisabled = button.disabled;
+    adminPageSavePending = true;
+    selector.disabled = true;
+    content.disabled = true;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    setPageSaveStatus('در حال ذخیرهٔ صفحه...', false);
+
+    Promise.resolve(adminPagesRequest).then(function () {
+      return adminSessionReady;
+    }).then(function () {
+      return api('/api/admin/pages/' + encodeURIComponent(key), {
+        method: 'PUT',
+        body: { markdown: markdown }
+      });
+    }).then(function () {
+      delete adminPagesCache[key];
+      delete adminPagesErrors[key];
+      return fetchAdminPage(key).then(function (page) {
+        content.value = page.markdown;
+        setPageSaveStatus('صفحه ذخیره و دوباره بارگذاری شد.', false);
+      }, function (error) {
+        setPageSaveStatus('صفحه ذخیره شد، اما بارگذاری دوباره ناموفق بود: ' + (error.message || 'خطا در دریافت صفحه.'), true);
+      });
+    }).catch(function (error) {
+      setPageSaveStatus('ذخیرهٔ صفحه ناموفق بود: ' + (error.message || 'درخواست انجام نشد.'), true);
+    }).then(function () {
+      selector.disabled = selectorWasDisabled;
+      content.disabled = contentWasDisabled;
+      button.disabled = buttonWasDisabled;
+      button.removeAttribute('aria-busy');
+      adminPageSavePending = false;
+    });
+  }
+
+  function makeAdminSettingsReadOnly() {
+    var panel = document.getElementById('panel-settings');
+    if (!panel) return;
+    panel.querySelectorAll('input').forEach(function (control) {
+      if (control.type === 'checkbox' || control.type === 'radio') control.disabled = true;
+      else control.readOnly = ['site-phone', 'site-address-en', 'site-address-fa'].indexOf(control.id) === -1;
+    });
+    panel.querySelectorAll('select, button').forEach(function (control) { control.disabled = true; });
+  }
+
+  function setAdminSettingsSaveMessage(message, isError) {
+    var toast = document.getElementById('toast');
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.toggle('error', Boolean(isError));
+    toast.hidden = false;
+  }
+
+  function enamadEmbedCodeText(id, code) {
+    if (!/^\d{1,12}$/.test(String(id || '')) || !/^[A-Za-z0-9._~-]{8,128}$/.test(String(code || ''))) return 'شناسه و کد معتبر را وارد کنید تا پیش‌نمایش ساخته شود.';
+    var query = 'id=' + encodeURIComponent(id) + '&amp;Code=' + encodeURIComponent(code);
+    return '<a href="https://trustseal.enamad.ir/?' + query + '" target="_blank" rel="noopener" referrerpolicy="origin"><img src="https://trustseal.enamad.ir/logo.aspx?' + query + '" code="' + encodeURIComponent(code) + '" referrerpolicy="origin" alt=""></a>';
+  }
+
+  function updateEnamadPreview() {
+    var preview = document.getElementById('enamad-preview');
+    var id = document.getElementById('enamad-id');
+    var code = document.getElementById('enamad-code');
+    if (preview && id && code) preview.textContent = enamadEmbedCodeText(id.value.trim(), code.value.trim());
+  }
+
+  function setEnamadStatus(message, isError) {
+    var status = document.getElementById('enamad-status');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle('error', Boolean(isError));
+    status.classList.toggle('success', !isError && /ذخیره|بازیابی|فعال است|غیرفعال است/.test(message));
+  }
+
+  function renderAdminEnamad(config) {
+    var id = document.getElementById('enamad-id');
+    var code = document.getElementById('enamad-code');
+    var enabled = document.getElementById('enamad-enabled');
+    var restoreButton = document.getElementById('restore-enamad');
+    if (id) id.value = String(config.id || '');
+    if (code) code.value = String(config.code || '');
+    if (enabled) enabled.checked = config.enabled === true;
+    if (restoreButton) restoreButton.disabled = !adminEnamadHasPrevious || adminEnamadSavePending;
+    updateEnamadPreview();
+    setEnamadStatus(config.enabled ? 'وضعیت: نشان در سایت عمومی فعال است.' : 'وضعیت: نشان در سایت عمومی غیرفعال است.', false);
+  }
+
+  function loadAdminEnamad(force) {
+    if (adminEnamadCache && !force) {
+      renderAdminEnamad(adminEnamadCache);
+      return Promise.resolve(adminEnamadCache);
+    }
+    if (adminEnamadRequest) return adminEnamadRequest;
+    setEnamadStatus('در حال بارگذاری تنظیمات اینماد…', false);
+    adminEnamadRequest = adminSessionReady.then(function () {
+      return api('/api/admin/enamad');
+    }).then(function (data) {
+      var config = data && data.enamad;
+      if (!config || !/^\d{1,12}$/.test(String(config.id || '')) || !/^[A-Za-z0-9._~-]{8,128}$/.test(String(config.code || '')) || typeof config.enabled !== 'boolean' || typeof data.hasPrevious !== 'boolean') {
+        throw new Error('ساختار پاسخ اینماد معتبر نیست.');
+      }
+      adminEnamadCache = { id: String(config.id), code: String(config.code), enabled: config.enabled };
+      adminEnamadHasPrevious = data.hasPrevious;
+      renderAdminEnamad(adminEnamadCache);
+      return adminEnamadCache;
+    }).then(function (config) {
+      adminEnamadRequest = null;
+      return config;
+    }, function (error) {
+      adminEnamadRequest = null;
+      setEnamadStatus(error.message || 'دریافت تنظیمات اینماد انجام نشد.', true);
+      throw error;
+    });
+    return adminEnamadRequest;
+  }
+
+  function saveAdminEnamad(event) {
+    if (event) event.preventDefault();
+    if (adminEnamadSavePending) return;
+    var form = document.getElementById('enamad-form');
+    var id = document.getElementById('enamad-id');
+    var code = document.getElementById('enamad-code');
+    var enabled = document.getElementById('enamad-enabled');
+    var button = document.getElementById('save-enamad');
+    var restoreButton = document.getElementById('restore-enamad');
+    if (!form || !id || !code || !enabled || !button) return;
+    if (!form.checkValidity()) { form.reportValidity(); return; }
+
+    var payload = { id: id.value.trim(), code: code.value.trim(), enabled: enabled.checked };
+    if (!/^\d{1,12}$/.test(payload.id) || !/^[A-Za-z0-9._~-]{8,128}$/.test(payload.code)) {
+      setEnamadStatus('شناسه یا کد رسمی اینماد معتبر نیست.', true);
+      return;
+    }
+    var previous = adminEnamadCache;
+    var fields = [id, code, enabled];
+    var wasDisabled = fields.map(function (field) { return field.disabled; });
+    adminEnamadSavePending = true;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    if (restoreButton) restoreButton.disabled = true;
+    fields.forEach(function (field) { field.disabled = true; });
+    setEnamadStatus('در حال ذخیرهٔ تنظیمات اینماد…', false);
+
+    adminSessionReady.then(function () {
+      return api('/api/admin/enamad', { method: 'PUT', body: payload });
+    }).then(function (data) {
+      if (!data || !data.enamad || typeof data.hasPrevious !== 'boolean') throw new Error('پاسخ ذخیرهٔ اینماد معتبر نیست.');
+      adminEnamadCache = { id: String(data.enamad.id), code: String(data.enamad.code), enabled: data.enamad.enabled === true };
+      adminEnamadHasPrevious = data.hasPrevious;
+      renderAdminEnamad(adminEnamadCache);
+      setEnamadStatus('تنظیمات اینماد ذخیره شد.', false);
+    }).catch(function (error) {
+      return loadAdminEnamad(true).then(function () {
+        setEnamadStatus((error.message || 'ذخیرهٔ تنظیمات اینماد انجام نشد.') + ' وضعیت ذخیره‌شده دوباره از سرور دریافت شد.', true);
+      }).catch(function () {
+        if (previous) renderAdminEnamad(previous);
+        setEnamadStatus((error.message || 'ذخیرهٔ تنظیمات اینماد انجام نشد.') + ' پیکربندی قبلی نمایش داده شد.', true);
+      });
+    }).then(function () {
+      fields.forEach(function (field, index) { field.disabled = wasDisabled[index]; });
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      adminEnamadSavePending = false;
+      if (restoreButton) restoreButton.disabled = !adminEnamadHasPrevious;
+    });
+  }
+
+  function restoreAdminEnamad() {
+    if (adminEnamadSavePending || !adminEnamadHasPrevious) return;
+    var id = document.getElementById('enamad-id');
+    var code = document.getElementById('enamad-code');
+    var enabled = document.getElementById('enamad-enabled');
+    var saveButton = document.getElementById('save-enamad');
+    var restoreButton = document.getElementById('restore-enamad');
+    if (!id || !code || !enabled || !saveButton || !restoreButton) return;
+    var previous = adminEnamadCache;
+    var fields = [id, code, enabled];
+    var wasDisabled = fields.map(function (field) { return field.disabled; });
+    adminEnamadSavePending = true;
+    saveButton.disabled = true;
+    restoreButton.disabled = true;
+    restoreButton.setAttribute('aria-busy', 'true');
+    fields.forEach(function (field) { field.disabled = true; });
+    setEnamadStatus('در حال بازیابی پیکربندی قبلی…', false);
+
+    adminSessionReady.then(function () {
+      return api('/api/admin/enamad/restore', { method: 'POST', body: {} });
+    }).then(function (data) {
+      var config = data && data.enamad;
+      if (!config || !/^\d{1,12}$/.test(String(config.id || '')) || !/^[A-Za-z0-9._~-]{8,128}$/.test(String(config.code || '')) || typeof config.enabled !== 'boolean' || typeof data.hasPrevious !== 'boolean') {
+        throw new Error('پاسخ بازیابی اینماد معتبر نیست.');
+      }
+      adminEnamadCache = { id: String(config.id), code: String(config.code), enabled: config.enabled };
+      adminEnamadHasPrevious = data.hasPrevious;
+      renderAdminEnamad(adminEnamadCache);
+      setEnamadStatus('پیکربندی قبلی بازیابی شد؛ پیکربندی جایگزین نگهداری شده است.', false);
+    }).catch(function (error) {
+      return loadAdminEnamad(true).then(function () {
+        setEnamadStatus((error.message || 'بازیابی اینماد انجام نشد.') + ' وضعیت ذخیره‌شده دوباره از سرور دریافت شد.', true);
+      }).catch(function () {
+        if (previous) renderAdminEnamad(previous);
+        setEnamadStatus((error.message || 'بازیابی اینماد انجام نشد.') + ' پیکربندی قبلی نمایش داده شد.', true);
+      });
+    }).then(function () {
+      fields.forEach(function (field, index) { field.disabled = wasDisabled[index]; });
+      saveButton.disabled = false;
+      restoreButton.removeAttribute('aria-busy');
+      restoreButton.disabled = !adminEnamadHasPrevious;
+      adminEnamadSavePending = false;
+    });
+  }
+
+  function saveAdminSettings() {
+    var phone = document.getElementById('site-phone');
+    var addressEn = document.getElementById('site-address-en');
+    var addressFa = document.getElementById('site-address-fa');
+    var button = document.getElementById('save-settings');
+    if (!phone || !addressEn || !addressFa || !button || adminSettingsSavePending) return;
+    if (!adminSettingsCache || typeof adminSettingsCache !== 'object') {
+      setAdminSettingsSaveMessage('تنظیمات بارگذاری نشده‌اند؛ ذخیره انجام نشد.', true);
+      return;
+    }
+
+    var originalFieldDisabled = [phone.disabled, addressEn.disabled, addressFa.disabled];
+    adminSettingsSavePending = true;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    [phone, addressEn, addressFa].forEach(function (field) { field.disabled = true; });
+    setAdminSettingsSaveMessage('در حال ذخیرهٔ تنظیمات عمومی...', false);
+
+    var payload = {
+      phone: phone.value,
+      addressEn: addressEn.value,
+      addressFa: addressFa.value
+    };
+
+    adminSessionReady.then(function () {
+      return api('/api/admin/settings/contact', { method: 'PUT', body: payload });
+    }).then(function (data) {
+      if (!data || !data.settings || typeof data.settings !== 'object') {
+        throw new Error('ساختار پاسخ ذخیرهٔ تنظیمات معتبر نیست.');
+      }
+      adminSettingsCache = Object.assign({}, adminSettingsCache, data.settings);
+      adminSettingsRequest = null;
+      return adminSessionReady.then(function () { return api('/api/admin/settings'); }).then(function (freshData) {
+        if (!freshData || !freshData.settings || typeof freshData.settings !== 'object') {
+          throw new Error('ساختار پاسخ تازه‌سازی تنظیمات معتبر نیست.');
+        }
+        adminSettingsCache = freshData.settings;
+        phone.value = String(freshData.settings.phone || '');
+        addressEn.value = String(freshData.settings.addressEn || '');
+        addressFa.value = String(freshData.settings.addressFa || '');
+        setAdminSettingsSaveMessage('تنظیمات عمومی ذخیره و دوباره بارگذاری شد.', false);
+      }).catch(function (error) {
+        phone.value = String(data.settings.phone || '');
+        addressEn.value = String(data.settings.addressEn || '');
+        addressFa.value = String(data.settings.addressFa || '');
+        setAdminSettingsSaveMessage('تنظیمات ذخیره شد، اما تازه‌سازی ناموفق بود: ' + (error.message || 'خطا در دریافت تنظیمات.'), true);
+      });
+    }).catch(function (error) {
+      setAdminSettingsSaveMessage(error.message || 'ذخیرهٔ تنظیمات انجام نشد.', true);
+    }).then(function () {
+      [phone, addressEn, addressFa].forEach(function (field, index) { field.disabled = originalFieldDisabled[index]; });
+      adminSettingsSavePending = false;
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    });
+  }
+
+  function fetchAdminSettings() {
+    if (adminSettingsCache) return Promise.resolve(adminSettingsCache);
+    if (adminSettingsRequest) return adminSettingsRequest;
+    adminSettingsRequest = adminSessionReady.then(function () {
+      return api('/api/admin/settings');
+    }).then(function (data) {
+      if (!data || !data.settings || typeof data.settings !== 'object') throw new Error('ساختار پاسخ تنظیمات معتبر نیست.');
+      adminSettingsCache = data.settings;
+      return adminSettingsCache;
+    }).then(function (settings) {
+      adminSettingsRequest = null;
+      return settings;
+    }, function (error) {
+      adminSettingsRequest = null;
+      throw error;
+    });
+    return adminSettingsRequest;
+  }
+
+  function fetchAdminGateways() {
+    if (adminGatewaysCache) return Promise.resolve(adminGatewaysCache);
+    if (adminGatewaysRequest) return adminGatewaysRequest;
+    adminGatewaysRequest = adminSessionReady.then(function () {
+      return api('/api/admin/gateways');
+    }).then(function (data) {
+      if (!data || !Array.isArray(data.gateways)) throw new Error('ساختار پاسخ درگاه‌ها معتبر نیست.');
+      adminGatewaysCache = data.gateways;
+      return adminGatewaysCache;
+    }).then(function (gateways) {
+      adminGatewaysRequest = null;
+      return gateways;
+    }, function (error) {
+      adminGatewaysRequest = null;
+      throw error;
+    });
+    return adminGatewaysRequest;
+  }
+
+  function fetchAdminSummary() {
+    if (adminSummaryCache) return Promise.resolve(adminSummaryCache);
+    if (adminSummaryRequest) return adminSummaryRequest;
+    adminSummaryRequest = adminSessionReady.then(function () {
+      return api('/api/admin/summary');
+    }).then(function (data) {
+      if (!data || !Number.isSafeInteger(data.entries) || data.entries < 0 || !Number.isSafeInteger(data.products) || data.products < 0 ||
+          !Number.isSafeInteger(data.paid) || data.paid < 0 || !Number.isSafeInteger(data.paidToman) || data.paidToman < 0) {
+        throw new Error('ساختار پاسخ آمار معتبر نیست.');
+      }
+      adminSummaryCache = { entries: data.entries, products: data.products, paid: data.paid, paidToman: data.paidToman };
+      return adminSummaryCache;
+    }).then(function (summary) {
+      adminSummaryRequest = null;
+      return summary;
+    }, function (error) {
+      adminSummaryRequest = null;
+      throw error;
+    });
+    return adminSummaryRequest;
+  }
+
+  function loadAdminDashboard() {
+    var panel = document.getElementById('panel-dashboard');
+    if (!panel) return Promise.resolve();
+    if (adminDashboardLoaded) return Promise.resolve();
+    if (adminDashboardRequest) return adminDashboardRequest;
+
+    var productsValue = document.getElementById('stat-products');
+    var entriesValue = document.getElementById('stat-entries');
+    var paidValue = document.getElementById('stat-paid');
+    var cards = Array.prototype.slice.call(panel.querySelectorAll('.stats-grid .stat-card'));
+    var gatewayCard = cards[3];
+    var entriesCard = entriesValue && entriesValue.closest('.stat-card');
+    var paidCard = paidValue && paidValue.closest('.stat-card');
+    var recent = panel.querySelector('.content-grid .empty-state');
+    var syncNote = panel.querySelector('.side-note small');
+    var sideNoteText = panel.querySelector('.side-note > p');
+    var dateLabel = panel.querySelector('.page-heading .eyebrow');
+
+    if (dateLabel) dateLabel.textContent = new Date().toLocaleDateString('fa-IR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    if (entriesCard) {
+      var entriesLabel = entriesCard.querySelector('.stat-label');
+      var entriesNote = entriesCard.querySelector('small');
+      if (entriesLabel) entriesLabel.textContent = 'همهٔ ورودی‌ها (از ابتدا)';
+      if (entriesNote) entriesNote.textContent = 'شمارش کل ورودی‌ها';
+    }
+    if (paidCard) {
+      var paidLabel = paidCard.querySelector('.stat-label');
+      var paidNote = paidCard.querySelector('small');
+      if (paidLabel) paidLabel.textContent = 'پرداخت‌های تأییدشده';
+      if (paidNote) paidNote.textContent = 'شمارش در دسترس نیست';
+    }
+    if (recent) {
+      var recentHeading = recent.querySelector('strong');
+      var recentNote = recent.querySelector('p');
+      if (recentHeading) recentHeading.textContent = 'ورودی‌های اخیر در دسترس نیست';
+      if (recentNote) recentNote.textContent = 'این بخش هنوز به فهرست ورودی‌ها متصل نشده است.';
+    }
+    if (syncNote) syncNote.textContent = 'وضعیت همگام‌سازی: در دسترس نیست';
+    if (sideNoteText) sideNoteText.textContent = 'این نما داده‌ها را با درخواست‌های فقط‌خواندنی و نشست‌دار دریافت می‌کند؛ داده‌ای در مرورگر ذخیره نمی‌شود.';
+
+    function showUnavailable(node, message) {
+      if (node) node.textContent = message;
+    }
+    if (productsValue) showUnavailable(productsValue, '—');
+    if (entriesValue) showUnavailable(entriesValue, '—');
+    if (paidValue) showUnavailable(paidValue, '—');
+    if (gatewayCard) {
+      var gatewayValue = gatewayCard.querySelector('.stat-word');
+      var gatewayNote = gatewayCard.querySelector('small');
+      showUnavailable(gatewayValue, '—');
+      showUnavailable(gatewayNote, 'وضعیت پیکربندی در دسترس نیست');
+    }
+    var requests = [
+      fetchAdminSummary().then(function (value) { return { value: value }; }, function (error) { return { error: error }; }),
+      loadAdminProducts().then(function () {
+        return adminProductsCache ? { value: adminProductsCache } : { error: new Error('فهرست محصولات دریافت نشد.') };
+      }, function (error) { return { error: error }; }),
+      fetchAdminSettings().then(function (value) { return { value: value }; }, function (error) { return { error: error }; }),
+      fetchAdminGateways().then(function (value) { return { value: value }; }, function (error) { return { error: error }; })
+    ];
+
+    adminDashboardRequest = Promise.all(requests).then(function (results) {
+      var summaryResult = results[0];
+      var productsResult = results[1];
+      var settingsResult = results[2];
+      var gatewaysResult = results[3];
+      var numberFormat = new Intl.NumberFormat('fa-IR');
+
+      if (summaryResult.value && entriesValue) entriesValue.textContent = numberFormat.format(summaryResult.value.entries);
+      if (entriesCard) {
+        var entriesNote = entriesCard.querySelector('small');
+        if (entriesNote) entriesNote.textContent = summaryResult.value ? 'شمارش کل ورودی‌ها' : 'شمارش در دسترس نیست';
+      }
+      if (productsResult.value && productsValue) {
+        var publicCount = productsResult.value.filter(function (product) {
+          return product && !product.hidden && (product.status === 'open' || product.status === 'ended');
+        }).length;
+        productsValue.textContent = numberFormat.format(publicCount);
+      }
+      if (productsValue) {
+        var productsCard = productsValue.closest('.stat-card');
+        var productsNote = productsCard && productsCard.querySelector('small');
+        if (productsNote) productsNote.textContent = productsResult.value ? 'در فهرست عمومی' : 'شمارش در دسترس نیست';
+      }
+      if (summaryResult.value && paidValue) {
+        paidValue.textContent = numberFormat.format(summaryResult.value.paid);
+        var paidCardNote = paidCard && paidCard.querySelector('small');
+        if (paidCardNote) paidCardNote.textContent = 'مجموع مبلغ: ' + numberFormat.format(summaryResult.value.paidToman) + ' تومان؛ سفارش‌های آزمایشی شامل نمی‌شوند';
+      }
+
+      if (gatewayCard && settingsResult.value && gatewaysResult.value) {
+        var settings = settingsResult.value;
+        var gateway = gatewaysResult.value.find(function (item) { return item && item.gatewayKey === settings.defaultGateway; });
+        var gatewayValue = gatewayCard.querySelector('.stat-word');
+        var gatewayNote = gatewayCard.querySelector('small');
+        if (gateway) {
+          if (gatewayValue) gatewayValue.textContent = String(gateway.displayName || gateway.gatewayKey);
+          var modeLabel = gateway.mode === 'test' ? 'آزمایشی' : (gateway.mode === 'live' ? 'واقعیِ ثبت‌شده' : 'نامشخص');
+          if (gatewayNote) gatewayNote.textContent = 'وضعیت پیکربندی: ' + (gateway.enabled ? 'فعال' : 'غیرفعال') + '؛ حالت ' + modeLabel + ' (عملیاتی بودن پرداخت تأیید نمی‌شود)';
+        } else if (gatewayValue && gatewayNote) {
+          gatewayValue.textContent = String(settings.defaultGateway || '—');
+          gatewayNote.textContent = 'جزئیات پیکربندی در دسترس نیست؛ وضعیت پرداخت عملیاتی تأیید نمی‌شود.';
+        }
+      }
+
+      adminDashboardLoaded = results.every(function (result) { return Boolean(result.value); });
+      adminDashboardRequest = null;
+    }, function () {
+      adminDashboardRequest = null;
+    });
+    return adminDashboardRequest;
+  }
+
+  function renderAdminSettings(settings, gateways) {
+    var phone = document.getElementById('site-phone');
+    var addressEn = document.getElementById('site-address-en');
+    var addressFa = document.getElementById('site-address-fa');
+    var allowChoice = document.getElementById('allow-choice');
+    var defaultGateway = document.getElementById('default-gateway');
+    if (phone) phone.value = String(settings.phone || '');
+    if (addressEn) addressEn.value = String(settings.addressEn || '');
+    if (addressFa) addressFa.value = String(settings.addressFa || '');
+    if (allowChoice) allowChoice.checked = Boolean(settings.visitorsChooseGateway);
+    if (defaultGateway) {
+      var defaultOption = Array.prototype.find.call(defaultGateway.options, function (option) {
+        return option.value === String(settings.defaultGateway || '');
+      });
+      defaultGateway.selectedIndex = defaultOption ? defaultOption.index : -1;
+    }
+
+    var zibal = gateways.find(function (gateway) { return gateway && gateway.gatewayKey === 'zibal'; });
+    if (!zibal) return;
+    var enabled = document.getElementById('gateway-enabled');
+    var name = document.getElementById('gateway-name');
+    var mode = document.getElementById('gateway-mode');
+    var priority = document.getElementById('gateway-priority');
+    var credentialState = document.getElementById('credential-state');
+    if (enabled) enabled.checked = Boolean(zibal.enabled);
+    if (name) name.value = String(zibal.displayName || '');
+    if (mode) {
+      var modeOption = Array.prototype.find.call(mode.options, function (option) {
+        return option.value === String(zibal.mode || '') && !option.disabled;
+      });
+      mode.selectedIndex = modeOption ? modeOption.index : -1;
+    }
+    if (priority && Number.isFinite(Number(zibal.priority))) priority.value = String(zibal.priority);
+    if (credentialState) credentialState.textContent = zibal.credentialSet ? 'شناسهٔ پذیرنده تنظیم شده' : 'شناسهٔ پذیرنده تنظیم نشده';
+  }
+
+  function loadAdminSettings() {
+    makeAdminSettingsReadOnly();
+    var toast = document.getElementById('toast');
+    var saveButton = document.getElementById('save-settings');
+    if (saveButton) saveButton.disabled = adminSettingsSavePending;
+    if (adminSettingsLoadRequest) return adminSettingsLoadRequest;
+    if (adminSettingsCache && adminGatewaysCache) {
+      return Promise.resolve();
+    }
+
+    if (toast) {
+      toast.textContent = 'در حال بارگذاری تنظیمات فقط‌خواندنی...';
+      toast.classList.remove('error');
+      toast.hidden = false;
+    }
+    adminSettingsLoadRequest = Promise.all([
+      fetchAdminSettings().then(function (settings) { return { value: settings }; }, function (error) { return { error: error }; }),
+      fetchAdminGateways().then(function (gateways) { return { value: gateways }; }, function (error) { return { error: error }; })
+    ]).then(function (results) {
+      if (results[0].value) {
+        renderAdminSettings(results[0].value, results[1].value || []);
+      }
+      if (toast) {
+        var errors = results.filter(function (result) { return result.error; });
+        toast.textContent = errors.length
+          ? 'خطا در دریافت تنظیمات: ' + errors.map(function (result) { return result.error.message || 'درخواست انجام نشد.'; }).join('، ')
+          : 'تنظیمات فقط‌خواندنی بارگذاری شد.';
+        toast.classList.toggle('error', errors.length > 0);
+        toast.hidden = false;
+      }
+      var saveButton = document.getElementById('save-settings');
+      if (saveButton) saveButton.disabled = !adminSettingsCache;
+      adminSettingsLoadRequest = null;
+    });
+    return adminSettingsLoadRequest;
+  }
+
+  function adminProductSearchText() {
+    var field = document.getElementById('product-search');
+    return field && typeof field.value === 'string' ? field.value.trim().toLowerCase() : '';
+  }
+
+  function renderAdminProducts() {
+    var body = document.getElementById('product-rows');
+    var count = document.getElementById('product-count');
+    var empty = document.getElementById('products-empty');
+    if (!body || !count || !empty || !Array.isArray(adminProductsCache)) return;
+    var term = adminProductSearchText();
+    var products = term
+      ? adminProductsCache.filter(function (product) {
+        return String(product.title || '').toLowerCase().indexOf(term) !== -1 ||
+          String(product.slug || '').toLowerCase().indexOf(term) !== -1;
+      })
+      : adminProductsCache;
+
+    body.textContent = '';
+    count.textContent = new Intl.NumberFormat('fa-IR').format(products.length) + ' محصول';
+    empty.hidden = products.length !== 0;
+    var statusLabels = { draft: 'پیش‌نویس', open: 'باز', ended: 'پایان‌یافته' };
+
+    products.forEach(function (product) {
+      var row = document.createElement('tr');
+      var nameCell = document.createElement('td');
+      var nameWrap = document.createElement('div');
+      nameWrap.className = 'product-cell';
+      var thumb = document.createElement('span');
+      thumb.className = 'product-thumb';
+      thumb.setAttribute('aria-hidden', 'true');
+      thumb.textContent = '◎';
+      var textWrap = document.createElement('span');
+      var title = document.createElement('strong');
+      title.textContent = String(product.title || '—');
+      var slug = document.createElement('small');
+      slug.dir = 'ltr';
+      slug.textContent = String(product.slug || '');
+      textWrap.appendChild(title);
+      textWrap.appendChild(slug);
+      nameWrap.appendChild(thumb);
+      nameWrap.appendChild(textWrap);
+      nameCell.appendChild(nameWrap);
+      row.appendChild(nameCell);
+
+      var statusCell = document.createElement('td');
+      var status = document.createElement('span');
+      status.className = 'status-pill ' + (product.hidden ? 'hidden-status' : (['draft', 'open', 'ended'].indexOf(product.status) >= 0 ? product.status : ''));
+      status.textContent = product.hidden ? 'پنهان' : (statusLabels[product.status] || String(product.status || 'نامشخص'));
+      statusCell.appendChild(status);
+      row.appendChild(statusCell);
+
+      [product.basePriceToman, product.entryFeeToman].forEach(function (amount) {
+        var cell = document.createElement('td');
+        cell.textContent = new Intl.NumberFormat('fa-IR').format(Number(amount || 0)) + ' تومان';
+        row.appendChild(cell);
+      });
+      var closesAt = document.createElement('td');
+      var closeDate = product.closesAt ? new Date(product.closesAt) : null;
+      closesAt.textContent = closeDate && !isNaN(closeDate.getTime()) ? closeDate.toLocaleString('fa-IR') : '—';
+      row.appendChild(closesAt);
+
+      var actionsCell = document.createElement('td');
+      var actions = document.createElement('div');
+      actions.className = 'row-actions';
+      var editButton = document.createElement('button');
+      editButton.type = 'button';
+      editButton.className = 'button button-subtle';
+      editButton.dataset.productAction = 'edit';
+      editButton.dataset.productId = String(product.id || '');
+      editButton.setAttribute('aria-label', 'ویرایش محصول ' + String(product.title || ''));
+      editButton.textContent = 'ویرایش';
+      var deleteButton = document.createElement('button');
+      deleteButton.type = 'button';
+      deleteButton.className = 'small-action danger';
+      deleteButton.dataset.productAction = 'delete';
+      deleteButton.dataset.productId = String(product.id || '');
+      deleteButton.setAttribute('aria-label', 'حذف محصول ' + String(product.title || ''));
+      deleteButton.textContent = 'حذف';
+      actions.appendChild(editButton);
+      actions.appendChild(deleteButton);
+      actionsCell.appendChild(actions);
+      row.appendChild(actionsCell);
+      body.appendChild(row);
+    });
+  }
+
+  function loadAdminProducts() {
+    var body = document.getElementById('product-rows');
+    var count = document.getElementById('product-count');
+    var empty = document.getElementById('products-empty');
+    if (!body || !count || !empty || adminProductsLoaded) return Promise.resolve();
+    if (adminProductsRequest) return adminProductsRequest;
+
+    count.textContent = 'در حال بارگذاری...';
+    empty.hidden = true;
+    body.textContent = '';
+    var loadingRow = document.createElement('tr');
+    var loadingCell = document.createElement('td');
+    loadingCell.colSpan = 6;
+    loadingCell.textContent = 'در حال دریافت فهرست محصولات...';
+    loadingRow.appendChild(loadingCell);
+    body.appendChild(loadingRow);
+
+    adminProductsRequest = adminSessionReady.then(function () {
+      return api('/api/admin/products');
+    }).then(function (data) {
+      if (!data || !Array.isArray(data.products)) throw new Error('ساختار پاسخ فهرست محصولات معتبر نیست.');
+      adminProductsCache = data.products;
+      renderAdminProducts();
+      adminProductsLoaded = true;
+      adminProductsRequest = null;
+    }).catch(function (error) {
+      body.textContent = '';
+      count.textContent = 'خطا در دریافت محصولات';
+      var errorRow = document.createElement('tr');
+      var errorCell = document.createElement('td');
+      errorCell.colSpan = 6;
+      errorCell.textContent = error.message || 'فهرست محصولات دریافت نشد.';
+      errorRow.appendChild(errorCell);
+      body.appendChild(errorRow);
+      adminProductsRequest = null;
+    });
+    return adminProductsRequest;
+  }
+
+  function deleteAdminProduct(product) {
+    if (adminProductSavePending || !product || !product.id) return;
+    var title = String(product.title || product.slug || product.id);
+    if (typeof window.confirm === 'function' && !window.confirm('محصول «' + title + '» حذف شود؟ حذف فقط برای محصول بدون ورودی و پرداخت ممکن است.')) return;
+    setProductFormBusy(true);
+    showProductFormMessage('در حال حذف محصول...', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/products/' + encodeURIComponent(product.id), { method: 'DELETE' });
+    }).then(function () {
+      adminProductsLoaded = false;
+      adminProductsRequest = null;
+      adminProductsCache = null;
+      setProductFormBusy(false);
+      return loadAdminProducts().then(function () {
+        showProductFormMessage(adminProductsLoaded ? 'محصول حذف شد.' : 'محصول حذف شد، اما تازه‌سازی فهرست ناموفق بود.', !adminProductsLoaded);
+      });
+    }).catch(function (error) {
+      setProductFormBusy(false);
+      showProductFormMessage(error && error.message ? error.message : 'حذف محصول انجام نشد.', true);
+    });
+  }
+
+
+  function showProductFormMessage(message, isError) {
+    var toast = document.getElementById('toast');
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.toggle('error', Boolean(isError));
+    toast.hidden = !message;
+  }
+
+  function productSpecsFromTextarea(value) {
+    var lines = String(value || '').split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+    if (lines.length > 30) throw new Error('حداکثر ۳۰ مشخصه وارد کنید.');
+    return lines.map(function (line) {
+      var colon = line.indexOf(':');
+      if (colon < 1 || colon === line.length - 1) throw new Error('هر مشخصه را با قالب «نام: مقدار» وارد کنید.');
+      var label = line.slice(0, colon).trim();
+      var valuePart = line.slice(colon + 1).trim();
+      if (!label || !valuePart || label.length > 80 || valuePart.length > 240) {
+        throw new Error('نام مشخصه باید حداکثر ۸۰ و مقدار آن حداکثر ۲۴۰ نویسه باشد.');
+      }
+      return { label: label, value: valuePart };
+    });
+  }
+
+  function setProductFormBusy(busy) {
+    adminProductSavePending = busy;
+    var editor = document.getElementById('product-editor');
+    if (editor) editor.querySelectorAll('input, select, textarea, button').forEach(function (control) { control.disabled = busy; });
+    var addButton = document.getElementById('new-product');
+    if (addButton) addButton.disabled = busy;
+    var rows = document.getElementById('product-rows');
+    if (rows) rows.querySelectorAll('button[data-product-action]').forEach(function (button) { button.disabled = busy; });
+  }
+
+  function setProductDateField(id, value) {
+    var field = document.getElementById(id);
+    if (!field) return;
+    if (value == null || value === '') { field.value = ''; return; }
+    var date = new Date(value);
+    if (isNaN(date.getTime())) { field.value = ''; return; }
+    field.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }
+
+  function openProductEditor(product) {
+    var editor = document.getElementById('product-editor');
+    var form = document.getElementById('product-form');
+    var heading = document.getElementById('product-form-heading');
+    if (!editor || !form) return;
+    form.reset();
+    document.getElementById('p-id').value = product ? String(product.id || '') : '';
+    document.getElementById('p-title').value = product ? String(product.title || '') : '';
+    document.getElementById('p-slug').value = product ? String(product.slug || '') : '';
+    document.getElementById('p-description').value = product ? String(product.description || '') : '';
+    document.getElementById('p-specs').value = product && Array.isArray(product.specs)
+      ? product.specs.map(function (spec) { return String(spec.label || '') + ': ' + String(spec.value || ''); }).join('\n')
+      : '';
+    document.getElementById('p-order').value = product ? String(product.displayOrder == null ? 0 : product.displayOrder) : '0';
+    document.getElementById('p-artwork').value = product ? String(product.artworkKey || 'art-orbit') : 'art-orbit';
+    document.getElementById('p-base').value = product ? String(product.basePriceToman) : '';
+    document.getElementById('p-fee').value = product ? String(product.entryFeeToman) : '';
+    document.getElementById('p-status').value = product ? String(product.status || 'draft') : 'draft';
+    document.getElementById('p-hidden').checked = Boolean(product && product.hidden);
+    setProductDateField('p-opens', product && product.opensAt);
+    setProductDateField('p-closes', product && product.closesAt);
+    if (heading) heading.textContent = product ? 'ویرایش محصول' : 'محصول تازه';
+    editor.hidden = false;
+    document.getElementById('p-title').focus();
+  }
+
+  function closeProductEditor() {
+    if (adminProductSavePending) return;
+    var editor = document.getElementById('product-editor');
+    var form = document.getElementById('product-form');
+    if (form) form.reset();
+    var idField = document.getElementById('p-id');
+    if (idField) idField.value = '';
+    var heading = document.getElementById('product-form-heading');
+    if (heading) heading.textContent = 'محصول تازه';
+    if (editor) editor.hidden = true;
+  }
+
+  function initializeAdminProductForm() {
+    var form = document.getElementById('product-form');
+    var editor = document.getElementById('product-editor');
+    var rows = document.getElementById('product-rows');
+    if (!form || !editor || !rows || form.dataset.productHandlersBound === 'true') return;
+    form.dataset.productHandlersBound = 'true';
+
+    var addButton = document.getElementById('new-product');
+    if (addButton) addButton.addEventListener('click', function () { openProductEditor(null); });
+    ['close-product', 'cancel-product'].forEach(function (id) {
+      var button = document.getElementById(id);
+      if (button) button.addEventListener('click', closeProductEditor);
+    });
+    rows.addEventListener('click', function (event) {
+      var button = event.target.closest('button[data-product-action]');
+      if (!button || adminProductSavePending || !Array.isArray(adminProductsCache)) return;
+      var product = adminProductsCache.find(function (item) { return String(item.id) === button.dataset.productId; });
+      if (!product) return;
+      if (button.dataset.productAction === 'delete') deleteAdminProduct(product);
+      else openProductEditor(product);
+    });
+    var searchInput = document.getElementById('product-search');
+    if (searchInput) {
+      searchInput.addEventListener('input', function () {
+        if (Array.isArray(adminProductsCache)) renderAdminProducts();
+      });
+    }
+
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (adminProductSavePending) return;
+      if (!form.reportValidity()) {
+        showProductFormMessage('لطفاً خطاهای مشخص‌شده در فرم را اصلاح کنید.', true);
+        return;
+      }
+
+      var specs;
+      try {
+        specs = productSpecsFromTextarea(document.getElementById('p-specs').value);
+      } catch (error) {
+        showProductFormMessage(error.message, true);
+        document.getElementById('p-specs').focus();
+        return;
+      }
+
+      var basePriceToman = Number(document.getElementById('p-base').value);
+      var entryFeeToman = Number(document.getElementById('p-fee').value);
+      var displayOrder = Number(document.getElementById('p-order').value || 0);
+      if (!Number.isSafeInteger(basePriceToman) || basePriceToman < 0 || !Number.isSafeInteger(entryFeeToman) || entryFeeToman < 0) {
+        showProductFormMessage('مبالغ باید عدد صحیح نامنفی به تومان باشند.', true);
+        return;
+      }
+      if (!Number.isSafeInteger(displayOrder) || displayOrder < 0 || displayOrder > 1000000) {
+        showProductFormMessage('ترتیب نمایش باید عدد صحیحی بین صفر تا یک میلیون باشد.', true);
+        document.getElementById('p-order').focus();
+        return;
+      }
+
+      function dateValue(id) {
+        var value = document.getElementById(id).value;
+        if (!value) return null;
+        var time = new Date(value).getTime();
+        return Number.isSafeInteger(time) && time >= 0 ? time : NaN;
+      }
+      var opensAt = dateValue('p-opens');
+      var closesAt = dateValue('p-closes');
+      if ((Number.isNaN(opensAt) || Number.isNaN(closesAt)) || (opensAt != null && closesAt != null && closesAt <= opensAt)) {
+        showProductFormMessage('زمان پایان باید پس از زمان آغاز باشد و هر دو زمان معتبر باشند.', true);
+        return;
+      }
+
+      var id = document.getElementById('p-id').value;
+      var payload = {
+        title: document.getElementById('p-title').value.trim(),
+        slug: document.getElementById('p-slug').value.trim(),
+        description: document.getElementById('p-description').value,
+        specs: specs,
+        artworkKey: document.getElementById('p-artwork').value,
+        basePriceToman: basePriceToman,
+        entryFeeToman: entryFeeToman,
+        opensAt: opensAt,
+        closesAt: closesAt,
+        status: document.getElementById('p-status').value,
+        hidden: document.getElementById('p-hidden').checked,
+        displayOrder: displayOrder
+      };
+      var method = id ? 'PUT' : 'POST';
+      var path = id ? '/api/admin/products/' + encodeURIComponent(id) : '/api/admin/products';
+      setProductFormBusy(true);
+      showProductFormMessage('در حال ذخیرهٔ محصول...', false);
+      adminSessionReady.then(function () { return api(path, { method: method, body: payload }); }).then(function (data) {
+        if (!data || !data.product) throw new Error('پاسخ ذخیرهٔ محصول معتبر نیست.');
+        adminProductsLoaded = false;
+        adminProductsRequest = null;
+        adminProductsCache = null;
+        setProductFormBusy(false);
+        closeProductEditor();
+        return loadAdminProducts().then(function () {
+          showProductFormMessage(adminProductsLoaded
+            ? (id ? 'محصول با موفقیت به‌روزرسانی شد.' : 'محصول با موفقیت ایجاد شد.')
+            : 'محصول ذخیره شد، اما تازه‌سازی فهرست ناموفق بود.', !adminProductsLoaded);
+        });
+      }).catch(function (error) {
+        setProductFormBusy(false);
+        var message = error && error.message ? error.message : '';
+        if (/slug/i.test(message) && /(already in use|unique)/i.test(message)) message = 'این شناسهٔ پیوند قبلاً استفاده شده است؛ شناسهٔ دیگری انتخاب کنید.';
+        showProductFormMessage(message || 'ذخیرهٔ محصول انجام نشد.', true);
+      });
+    });
+  }
+
+  function populateEntryProductFilter(products) {
+    var select = document.getElementById('entry-product');
+    if (!select || !Array.isArray(products)) return;
+    var selected = select.value;
+    while (select.options.length > 1) select.remove(select.options.length - 1);
+    products.forEach(function (product) {
+      if (!product || product.id == null) return;
+      var option = document.createElement('option');
+      option.value = String(product.id);
+      option.textContent = String(product.title || product.slug || product.id);
+      select.appendChild(option);
+    });
+    select.value = selected;
+  }
+
+  function loadAdminEntries(productsChecked) {
+    var body = document.getElementById('entry-rows');
+    var empty = document.getElementById('entries-empty');
+    if (!body || !empty) return Promise.resolve();
+    if (!Array.isArray(adminProductsCache) && !productsChecked) {
+      return loadAdminProducts().then(function () { return loadAdminEntries(true); });
+    }
+    populateEntryProductFilter(adminProductsCache);
+
+    var query = new URLSearchParams();
+    var productFilter = document.getElementById('entry-product');
+    var paymentFilter = document.getElementById('entry-payment');
+    var statusFilter = document.getElementById('entry-status');
+    if (productFilter && productFilter.value) query.set('product', productFilter.value);
+    if (paymentFilter && paymentFilter.value) query.set('payment', paymentFilter.value);
+    if (statusFilter && statusFilter.value) query.set('status', statusFilter.value);
+    var queryString = query.toString();
+    var requestKey = queryString;
+    if (adminEntriesLoaded && adminEntriesLoadedKey === requestKey) return Promise.resolve();
+    if (adminEntriesRequest && adminEntriesRequestKey === requestKey) return adminEntriesRequest;
+
+    var requestSequence = ++adminEntriesRequestSequence;
+    adminEntriesRequestKey = requestKey;
+    adminEntriesLoaded = false;
+    empty.hidden = true;
+    body.textContent = '';
+    var loadingRow = document.createElement('tr');
+    var loadingCell = document.createElement('td');
+    loadingCell.colSpan = 8;
+    loadingCell.textContent = '\u062f\u0631 \u062d\u0627\u0644 \u062f\u0631\u06cc\u0627\u0641\u062a \u0641\u0647\u0631\u0633\u062a \u0648\u0631\u0648\u062f\u06cc\u200c\u0647\u0627...';
+    loadingRow.appendChild(loadingCell);
+    body.appendChild(loadingRow);
+
+    var endpoint = '/api/admin/entries' + (queryString ? '?' + queryString : '');
+    var request = adminSessionReady.then(function () {
+      return api(endpoint);
+    }).then(function (data) {
+      if (requestSequence !== adminEntriesRequestSequence) return;
+      if (!data || !Array.isArray(data.entries)) throw new Error('\u0633\u0627\u062e\u062a\u0627\u0631 \u067e\u0627\u0633\u062e \u0641\u0647\u0631\u0633\u062a \u0648\u0631\u0648\u062f\u06cc\u200c\u0647\u0627 \u0645\u0639\u062a\u0628\u0631 \u0646\u06cc\u0633\u062a.');
+      var entries = data.entries;
+      body.textContent = '';
+      empty.hidden = entries.length !== 0;
+      var paymentLabels = { pending: '\u062f\u0631 \u0627\u0646\u062a\u0638\u0627\u0631', paid: '\u062a\u0623\u06cc\u06cc\u062f\u0634\u062f\u0647', failed: '\u0646\u0627\u0645\u0648\u0641\u0642', refunded: '\u0628\u0627\u0632\u067e\u0631\u062f\u0627\u062e\u062a\u200c\u0634\u062f\u0647' };
+
+      entries.forEach(function (entry) {
+        var row = document.createElement('tr');
+        [entry.full_name, entry.contact_method, entry.product_title].forEach(function (value) {
+          var cell = document.createElement('td');
+          cell.textContent = value == null || value === '' ? '\u2014' : String(value);
+          row.appendChild(cell);
+        });
+
+        var paymentCell = document.createElement('td');
+        var payment = document.createElement('span');
+        payment.className = 'payment-pill ' + (Object.prototype.hasOwnProperty.call(paymentLabels, entry.payment_status) ? entry.payment_status : '');
+        payment.textContent = paymentLabels[entry.payment_status] || String(entry.payment_status || '\u0646\u0627\u0645\u0634\u062e\u0635');
+        paymentCell.appendChild(payment);
+        row.appendChild(paymentCell);
+
+        var statusCell = document.createElement('td');
+        var entryStatus = document.createElement('span');
+        entryStatus.className = 'status-pill ' + (entry.entry_status === 'cancelled' ? 'hidden-status' : 'open');
+        entryStatus.textContent = entry.entry_status === 'cancelled' ? '\u0644\u063a\u0648\u0634\u062f\u0647' : '\u0641\u0639\u0627\u0644';
+        statusCell.appendChild(entryStatus);
+        row.appendChild(statusCell);
+
+        var timeCell = document.createElement('td');
+        var timestamp = Number(entry.created_at);
+        var createdAt = new Date(timestamp);
+        timeCell.textContent = Number.isFinite(timestamp) && !isNaN(createdAt.getTime()) ? createdAt.toLocaleString('fa-IR') : '\u2014';
+        row.appendChild(timeCell);
+
+        var referenceCell = document.createElement('td');
+        referenceCell.dir = 'ltr';
+        referenceCell.textContent = entry.payment_reference == null || entry.payment_reference === '' ? '\u2014' : String(entry.payment_reference);
+        row.appendChild(referenceCell);
+
+        var actionCell = document.createElement('td');
+        var actions = document.createElement('div');
+        actions.className = 'row-actions';
+        var toggleButton = document.createElement('button');
+        toggleButton.type = 'button';
+        toggleButton.className = 'small-action';
+        toggleButton.dataset.entryAction = 'toggle';
+        toggleButton.dataset.entryId = String(entry.id || '');
+        toggleButton.dataset.nextStatus = entry.entry_status === 'cancelled' ? 'active' : 'cancelled';
+        toggleButton.textContent = entry.entry_status === 'cancelled' ? '\u0641\u0639\u0627\u0644\u200c\u0633\u0627\u0632\u06cc' : '\u0644\u063a\u0648 \u0648\u0631\u0648\u062f';
+        var deleteButton = document.createElement('button');
+        deleteButton.type = 'button';
+        deleteButton.className = 'small-action danger';
+        deleteButton.dataset.entryAction = 'delete';
+        deleteButton.dataset.entryId = String(entry.id || '');
+        deleteButton.textContent = '\u062d\u0630\u0641';
+        actions.appendChild(toggleButton);
+        actions.appendChild(deleteButton);
+        actionCell.appendChild(actions);
+        row.appendChild(actionCell);
+        body.appendChild(row);
+      });
+      adminEntriesLoaded = true;
+      adminEntriesLoadedKey = requestKey;
+    }).catch(function (error) {
+      if (requestSequence !== adminEntriesRequestSequence) return;
+      body.textContent = '';
+      var errorRow = document.createElement('tr');
+      var errorCell = document.createElement('td');
+      errorCell.colSpan = 8;
+      errorCell.textContent = '\u062e\u0637\u0627 \u062f\u0631 \u062f\u0631\u06cc\u0627\u0641\u062a \u0641\u0647\u0631\u0633\u062a \u0648\u0631\u0648\u062f\u06cc\u200c\u0647\u0627: ' + (error.message || '\u062f\u0631\u062e\u0648\u0627\u0633\u062a \u0627\u0646\u062c\u0627\u0645 \u0646\u0634\u062f.');
+      errorRow.appendChild(errorCell);
+      body.appendChild(errorRow);
+      adminEntriesLoaded = false;
+    }).then(function () {
+      if (requestSequence === adminEntriesRequestSequence) {
+        adminEntriesRequest = null;
+        adminEntriesRequestKey = '';
+      }
+    });
+    adminEntriesRequest = request;
+    return request;
+  }
+
+  function setEntryActionsDisabled(disabled) {
+    var rows = document.getElementById('entry-rows');
+    if (!rows) return;
+    rows.querySelectorAll('button[data-entry-action]').forEach(function (button) { button.disabled = disabled; });
+  }
+
+  function refreshAdminEntriesAfterChange(message) {
+    adminEntriesLoaded = false;
+    adminEntriesLoadedKey = '';
+    adminEntriesRequest = null;
+    return loadAdminEntries().then(function () {
+      showAdminToast(adminEntriesLoaded ? message : message + ' تازه‌سازی فهرست ناموفق بود.', !adminEntriesLoaded);
+    });
+  }
+
+  function changeAdminEntryStatus(entryId, nextStatus) {
+    if (adminEntryActionPending || !/^[A-Za-z0-9_-]{1,80}$/.test(String(entryId || '')) || ['active', 'cancelled'].indexOf(nextStatus) === -1) return;
+    if (typeof window.confirm === 'function' && !window.confirm(nextStatus === 'cancelled' ? 'این ورودی لغو شود؟ اطلاعات حذف نمی‌شود و امکان فعال‌سازی دوباره وجود دارد.' : 'این ورودی دوباره فعال شود؟')) return;
+    adminEntryActionPending = true;
+    setEntryActionsDisabled(true);
+    adminSessionReady.then(function () {
+      return api('/api/admin/entries/' + encodeURIComponent(entryId), { method: 'PATCH', body: { status: nextStatus } });
+    }).then(function () {
+      adminEntryActionPending = false;
+      return refreshAdminEntriesAfterChange(nextStatus === 'cancelled' ? 'وضعیت ورودی به لغوشده تغییر کرد.' : 'وضعیت ورودی به فعال تغییر کرد.');
+    }).catch(function (error) {
+      adminEntryActionPending = false;
+      setEntryActionsDisabled(false);
+      showAdminToast(error && error.message ? error.message : 'تغییر وضعیت ورودی انجام نشد.', true);
+    });
+  }
+
+  function deleteAdminEntry(entryId) {
+    if (adminEntryActionPending || !/^[A-Za-z0-9_-]{1,80}$/.test(String(entryId || ''))) return;
+    if (typeof window.confirm === 'function' && !window.confirm('این ورودی برای همیشه حذف شود؟ حذف فقط برای ورودی بدون رکورد پرداخت ممکن است و قابل بازگشت نیست.')) return;
+    adminEntryActionPending = true;
+    setEntryActionsDisabled(true);
+    adminSessionReady.then(function () {
+      return api('/api/admin/entries/' + encodeURIComponent(entryId), { method: 'DELETE' });
+    }).then(function () {
+      adminEntryActionPending = false;
+      return refreshAdminEntriesAfterChange('ورودی حذف شد.');
+    }).catch(function (error) {
+      adminEntryActionPending = false;
+      setEntryActionsDisabled(false);
+      showAdminToast(error && error.message ? error.message : 'حذف ورودی انجام نشد.', true);
+    });
+  }
+
+  function downloadAdminEntriesCsv() {
+    var button = document.getElementById('export-csv');
+    if (!button || button.disabled) return Promise.resolve();
+    var productFilter = document.getElementById('entry-product');
+    var paymentFilter = document.getElementById('entry-payment');
+    var statusFilter = document.getElementById('entry-status');
+    var query = new URLSearchParams();
+    if (productFilter && productFilter.value) query.set('product', productFilter.value);
+    if (paymentFilter && paymentFilter.value) query.set('payment', paymentFilter.value);
+    if (statusFilter && statusFilter.value) query.set('status', statusFilter.value);
+    var queryString = query.toString();
+    var endpoint = '/api/admin/entries.csv' + (queryString ? '?' + queryString : '');
+    var toast = document.getElementById('toast');
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+
+    return adminSessionReady.then(function () {
+      return fetch(endpoint, { method: 'GET', credentials: 'same-origin', headers: { Accept: 'text/csv' } });
+    }).then(function (response) {
+      if (response.status === 401) {
+        window.location.replace('/login/');
+        throw new Error('\u0646\u0634\u0633\u062a \u067e\u0627\u06cc\u0627\u0646 \u06cc\u0627\u0641\u062a\u0647 \u0627\u0633\u062a.');
+      }
+      if (!response.ok) throw new Error('\u062f\u0631\u06cc\u0627\u0641\u062a \u062e\u0631\u0648\u062c\u06cc CSV \u0646\u0627\u0645\u0648\u0641\u0642 \u0628\u0648\u062f.');
+      return response.blob();
+    }).then(function (blob) {
+      var downloadUrl = URL.createObjectURL(blob);
+      var link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = 'zarbang-entries.csv';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(function () { URL.revokeObjectURL(downloadUrl); }, 0);
+      if (toast) {
+        toast.textContent = '\u062e\u0631\u0648\u062c\u06cc CSV \u062f\u0631\u06cc\u0627\u0641\u062a \u0634\u062f.';
+        toast.classList.remove('error');
+        toast.hidden = false;
+      }
+    }).catch(function (error) {
+      if (toast) {
+        toast.textContent = error.message || '\u062e\u0631\u0648\u062c\u06cc CSV \u062f\u0631\u06cc\u0627\u0641\u062a \u0646\u0634\u062f.';
+        toast.classList.add('error');
+        toast.hidden = false;
+      }
+    }).then(function () {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    });
+  }
+
+(() => {
+  const zarbangAdminPaymentModule = (() => {
+    const ordersState = {
+      page: 1,
+      limit: 20,
+      totalPages: 1,
+    };
+    let simulatorOrdersLoaded = false;
+    let simulatorOrdersRequest = null;
+
+    async function callAdminEndpoint(url, options = {}) {
+      const method = String(options.method || "GET").toUpperCase();
+      await adminSessionReady;
+      var body = options.body;
+      if (typeof body === "string" && body) body = JSON.parse(body);
+      return api(url, { method: method, body: body });
+    }
+
+    function formatToman(amountToman) {
+      const numeric = Number(amountToman);
+      if (!Number.isFinite(numeric)) return "—";
+      return `${numeric.toLocaleString("fa-IR")} تومان`;
+    }
+
+    function formatTimestamp(ts) {
+      if (!ts) return "—";
+      const numeric = Number(ts);
+      if (!Number.isFinite(numeric) || numeric <= 0) return "—";
+      const ms = numeric < 1e12 ? numeric * 1000 : numeric;
+      const date = new Date(ms);
+      if (Number.isNaN(date.getTime())) return "—";
+      return date.toLocaleString("fa-IR");
+    }
+
+    function createStatusBadgeElement(status) {
+      const statusMap = {
+        paid: { text: "پرداخت‌شده", cls: "badge-success" },
+        pending: { text: "در انتظار پرداخت", cls: "badge-warning" },
+        failed: { text: "ناموفق", cls: "badge-danger" },
+        refunded: { text: "مستردشده", cls: "badge-muted" },
+      };
+      const entry = statusMap[status] || { text: status || "نامشخص", cls: "badge-neutral" };
+      const span = document.createElement("span");
+      span.className = `badge ${entry.cls}`;
+      span.textContent = entry.text;
+      return span;
+    }
+
+    async function loadOrders() {
+      const tbody = document.getElementById("ordersTableBody");
+      const pageInfo = document.getElementById("ordersPageInfo");
+      const prevBtn = document.getElementById("ordersPrevPage");
+      const nextBtn = document.getElementById("ordersNextPage");
+      if (!tbody) return;
+
+      const status = document.getElementById("ordersStatusFilter")?.value || "";
+      const gateway = document.getElementById("ordersGatewayFilter")?.value || "";
+      const q = document.getElementById("ordersSearchInput")?.value.trim() || "";
+
+      const params = new URLSearchParams({
+        page: String(ordersState.page),
+        limit: String(ordersState.limit),
+      });
+      if (status) params.set("status", status);
+      if (gateway) params.set("gateway", gateway);
+      if (q) params.set("q", q);
+
+      tbody.replaceChildren();
+      const loadingRow = document.createElement("tr");
+      const loadingCell = document.createElement("td");
+      loadingCell.colSpan = 8;
+      loadingCell.textContent = "در حال دریافت فهرست سفارش‌ها...";
+      loadingRow.appendChild(loadingCell);
+      tbody.appendChild(loadingRow);
+
+      try {
+        const data = await callAdminEndpoint(`/api/admin/orders?${params.toString()}`);
+        const items = Array.isArray(data.items) ? data.items : [];
+        const pagination = data.pagination || {};
+        ordersState.page = Number(pagination.page) || 1;
+        ordersState.totalPages = Math.max(1, Number(pagination.total_pages) || 1);
+
+        if (pageInfo) {
+          pageInfo.textContent = `صفحه ${ordersState.page.toLocaleString("fa-IR")} از ${ordersState.totalPages.toLocaleString("fa-IR")}`;
+        }
+        if (prevBtn) prevBtn.disabled = ordersState.page <= 1;
+        if (nextBtn) nextBtn.disabled = ordersState.page >= ordersState.totalPages;
+
+        tbody.replaceChildren();
+        if (items.length === 0) {
+          const emptyRow = document.createElement("tr");
+          const emptyCell = document.createElement("td");
+          emptyCell.colSpan = 8;
+          emptyCell.textContent = "سفارشی با این فیلترها یافت نشد.";
+          emptyRow.appendChild(emptyCell);
+          tbody.appendChild(emptyRow);
+          return;
+        }
+
+        for (const item of items) {
+          const tr = document.createElement("tr");
+          const orderId = typeof item.id === "string" ? item.id : String(item.id ?? "");
+
+          const idTd = document.createElement("td");
+          idTd.textContent = `#${orderId || "—"}`;
+
+          const productTd = document.createElement("td");
+          productTd.textContent = String(item.product_title || item.product_id || "—");
+
+          const participantTd = document.createElement("td");
+          participantTd.textContent = String(item.participant_name || "—");
+
+          const amountTd = document.createElement("td");
+          amountTd.textContent = formatToman(item.amount_toman);
+
+          const gatewayTd = document.createElement("td");
+          const gatewayLabels = { zibal: "زیبال", simulator: "شبیه‌ساز" };
+          gatewayTd.textContent = gatewayLabels[item.gateway_key] || String(item.gateway_key || "—");
+          if (item.simulated) {
+            const simulatedTag = document.createElement("span");
+            simulatedTag.className = "badge badge-muted";
+            simulatedTag.textContent = "آزمایشی";
+            gatewayTd.appendChild(document.createTextNode(" "));
+            gatewayTd.appendChild(simulatedTag);
+          }
+
+          const refTd = document.createElement("td");
+          const refCode = document.createElement("code");
+          refCode.textContent = item.provider_reference ? String(item.provider_reference) : "—";
+          refTd.appendChild(refCode);
+
+          const statusTd = document.createElement("td");
+          statusTd.appendChild(createStatusBadgeElement(item.payment_status || item.attempt_status));
+
+          const actionTd = document.createElement("td");
+          const detailBtn = document.createElement("button");
+          detailBtn.type = "button";
+          detailBtn.className = "btn btn-sm open-order-btn";
+          detailBtn.dataset.orderId = orderId;
+          detailBtn.textContent = "جزئیات";
+          actionTd.appendChild(detailBtn);
+
+          tr.append(idTd, productTd, participantTd, amountTd, gatewayTd, refTd, statusTd, actionTd);
+          tbody.appendChild(tr);
+        }
+      } catch (err) {
+        tbody.replaceChildren();
+        const errRow = document.createElement("tr");
+        const errCell = document.createElement("td");
+        errCell.colSpan = 8;
+        errCell.textContent = `خطا در دریافت سفارش‌ها: ${err.message}`;
+        errRow.appendChild(errCell);
+        tbody.appendChild(errRow);
+      }
+    }
+
+    async function loadSimulatorOrders(forceRefresh = false) {
+      const tbody = document.getElementById("test-payment-rows");
+      const emptyState = document.getElementById("test-payments-empty");
+      if (!tbody) return;
+      if (simulatorOrdersRequest) return simulatorOrdersRequest;
+      if (simulatorOrdersLoaded && !forceRefresh) return;
+
+      tbody.replaceChildren();
+      if (emptyState) emptyState.hidden = true;
+      const loadingRow = document.createElement("tr");
+      const loadingCell = document.createElement("td");
+      loadingCell.colSpan = 6;
+      loadingCell.textContent = "در حال دریافت سفارش‌های آزمایشی...";
+      loadingRow.appendChild(loadingCell);
+      tbody.appendChild(loadingRow);
+
+      simulatorOrdersRequest = (async () => {
+        try {
+          await adminSessionReady;
+          const data = await callAdminEndpoint("/api/admin/test-payments");
+          const items = Array.isArray(data.orders) ? data.orders : [];
+          tbody.replaceChildren();
+          if (items.length === 0) {
+            if (emptyState) emptyState.hidden = false;
+            simulatorOrdersLoaded = true;
+            return;
+          }
+
+          if (emptyState) emptyState.hidden = true;
+          for (const item of items) {
+            const row = document.createElement("tr");
+            const values = [
+              item.id,
+              item.product_title || item.product_slug,
+              formatToman(item.amount_toman),
+              item.gateway_key,
+              null,
+              formatTimestamp(item.created_at),
+            ];
+            values.forEach((value, index) => {
+              const cell = document.createElement("td");
+              if (index === 4) {
+                cell.appendChild(createStatusBadgeElement(item.status));
+              } else {
+                cell.textContent = value == null || value === "" ? "—" : String(value);
+              }
+              row.appendChild(cell);
+            });
+            tbody.appendChild(row);
+          }
+          simulatorOrdersLoaded = true;
+        } catch (err) {
+          tbody.replaceChildren();
+          const errorRow = document.createElement("tr");
+          const errorCell = document.createElement("td");
+          errorCell.colSpan = 6;
+          errorCell.textContent = `خطا در دریافت سفارش‌های آزمایشی: ${err.message}`;
+          errorRow.appendChild(errorCell);
+          tbody.appendChild(errorRow);
+        } finally {
+          simulatorOrdersRequest = null;
+        }
+      })();
+      return simulatorOrdersRequest;
+    }
+
+    function appendSummaryLine(container, labelText, valueText, badgeStatus = null) {
+      const row = document.createElement("div");
+      const strong = document.createElement("strong");
+      strong.textContent = `${labelText}: `;
+      row.appendChild(strong);
+      if (badgeStatus) {
+        row.appendChild(createStatusBadgeElement(badgeStatus));
+      } else {
+        row.appendChild(document.createTextNode(valueText));
+      }
+      container.appendChild(row);
+    }
+
+    async function openOrderDetail(orderId) {
+      const drawer = document.getElementById("orderDetailDrawer");
+      const titleEl = document.getElementById("drawerOrderId");
+      const summaryEl = document.getElementById("orderSummaryBox");
+      const attemptsEl = document.getElementById("orderAttemptsList");
+      if (!drawer || !summaryEl || !attemptsEl) return;
+
+      if (typeof orderId !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(orderId)) return;
+
+      drawer.hidden = false;
+      if (titleEl) titleEl.textContent = `#${orderId}`;
+
+      summaryEl.replaceChildren();
+      const loadingP = document.createElement("p");
+      loadingP.textContent = "در حال بارگذاری جزئیات سفارش...";
+      summaryEl.appendChild(loadingP);
+      attemptsEl.replaceChildren();
+
+      try {
+        const data = await callAdminEndpoint(`/api/admin/orders/${encodeURIComponent(orderId)}`);
+        const order = data.order || {};
+        const attempts = Array.isArray(data.attempts) ? data.attempts : [];
+
+        summaryEl.replaceChildren();
+        appendSummaryLine(summaryEl, "محصول", String(order.product_title || order.product_id || "—"));
+        appendSummaryLine(summaryEl, "شرکت‌کننده", String(order.participant_name || "—"));
+        appendSummaryLine(summaryEl, "تماس", String(order.phone_masked || order.phone || "—"));
+        appendSummaryLine(summaryEl, "مبلغ", formatToman(order.amount_toman));
+        appendSummaryLine(summaryEl, "وضعیت فعلی", "", order.payment_status);
+        if (order.simulated) {
+          appendSummaryLine(summaryEl, "نوع سفارش", "آزمایشی — شبیه‌ساز محلی، بدون تراکنش واقعی");
+          appendSummaryLine(summaryEl, "درگاه", "شبیه‌ساز");
+        } else {
+          const entryStatusLabels = { active: "فعال", cancelled: "لغوشده" };
+          appendSummaryLine(summaryEl, "وضعیت ورود", entryStatusLabels[order.entry_status] || String(order.entry_status || "—"));
+          appendSummaryLine(summaryEl, "درگاه آخرین تلاش", String(order.gateway_key || "—"));
+        }
+        appendSummaryLine(summaryEl, "تاریخ ثبت", formatTimestamp(order.created_at));
+        if (order.simulated) appendSummaryLine(summaryEl, "زمان تأیید شبیه‌ساز", formatTimestamp(order.verified_at));
+
+        attemptsEl.replaceChildren();
+        if (attempts.length === 0) {
+          const emptyP = document.createElement("p");
+          emptyP.textContent = "هیچ تلاش پرداختی برای این سفارش ثبت نشده است.";
+          attemptsEl.appendChild(emptyP);
+        } else {
+          for (const att of attempts) {
+            const card = document.createElement("div");
+            card.className = "attempt-card";
+
+            const headDiv = document.createElement("div");
+            const headStrong = document.createElement("strong");
+            headStrong.textContent = `تلاش #${Number(att.attempt_no) || 1}`;
+            headDiv.append(
+              headStrong,
+              document.createTextNode(` — درگاه: ${String(att.gateway_key || "—")} — وضعیت: `),
+              createStatusBadgeElement(att.status)
+            );
+
+            const metaDiv = document.createElement("div");
+            metaDiv.textContent = `شناسه پیگیری: ${String(att.provider_reference || "—")} | کد نتیجه: ${att.provider_result_code ?? "—"} | وضعیت درگاه: ${att.provider_status ?? "—"}`;
+
+            const verifyDiv = document.createElement("div");
+            verifyDiv.textContent = `تعداد استعلام verify: ${Number(att.verification_attempts) || 0} | کد خطا: ${String(att.failure_code || "ندارد")}`;
+
+            const timeDiv = document.createElement("div");
+            timeDiv.textContent = `زمان ثبت: ${formatTimestamp(att.created_at)} | زمان تأیید: ${formatTimestamp(att.verified_at)}` +
+              (att.callback_received_at ? ` | زمان callback: ${formatTimestamp(att.callback_received_at)}` : "");
+
+            card.append(headDiv, metaDiv, verifyDiv, timeDiv);
+            attemptsEl.appendChild(card);
+          }
+        }
+      } catch (err) {
+        summaryEl.replaceChildren();
+        const errP = document.createElement("p");
+        errP.className = "error-text";
+        errP.textContent = err.message;
+        summaryEl.appendChild(errP);
+      }
+    }
+
+    function updateLiveLockUI(gatewayInfo = {}) {
+      const modeBadge = document.getElementById("gatewayModeBadge");
+      const envBanner = document.getElementById("liveEnvStatusBanner");
+      const mode = gatewayInfo.mode || "disabled";
+      const docsVerified = Boolean(gatewayInfo.docs_verified);
+      const hasCredentials = Boolean(gatewayInfo.has_credentials);
+
+      if (modeBadge) {
+        modeBadge.textContent = mode === "sandbox" ? "آزمایشی" : mode === "live" ? "واقعی (ثبت‌شده)" : "غیرفعال";
+      }
+
+      const setPrereq = (key, ok, label) => {
+        const li = document.querySelector(`#livePrerequisitesList [data-prereq="${key}"] .status-label`);
+        if (li) {
+          li.textContent = label;
+          li.dataset.state = ok ? "ok" : "blocked";
+        }
+      };
+
+      setPrereq("docsVerified", docsVerified, docsVerified ? "تأییدشده" : "تأییدنشده");
+      setPrereq(
+        "credentialsConfigured",
+        hasCredentials,
+        hasCredentials ? "ثبت‌شده (مخفی)" : "ثبت‌نشده"
+      );
+
+      if (envBanner) envBanner.textContent = "این بخش فقط وضعیت تنظیمات را نشان می‌دهد؛ پرداخت زنده و استعلام مجدد در دسترس نیست.";
+    }
+
+    async function refreshGatewayLockStatus() {
+      const selectEl = document.getElementById("liveGatewaySelect");
+      const gatewayKey = selectEl?.value || "zibal";
+      try {
+        const data = await callAdminEndpoint("/api/admin/gateways");
+        const list = Array.isArray(data.gateways)
+          ? data.gateways
+          : Array.isArray(data.items)
+            ? data.items
+            : [];
+        const current = list.find((g) => (g.gatewayKey || g.gateway_key || g.key) === gatewayKey) || {};
+        updateLiveLockUI({
+          mode: current.mode || "disabled",
+          docs_verified: Boolean(current.verified ?? current.docs_verified),
+          has_credentials: Boolean(current.credentialSet ?? current.has_credentials ?? current.configured),
+        });
+      } catch (err) {
+        const feedback = document.getElementById("liveGateFeedback");
+        if (feedback) feedback.textContent = err.message;
+      }
+    }
+
+    function bindEvents() {
+      const simulatorOrdersPanel = document.querySelector(".test-orders");
+      const ordersPanel = document.getElementById("panel-orders");
+      if (simulatorOrdersPanel && ordersPanel && !ordersPanel.contains(simulatorOrdersPanel)) {
+        ordersPanel.appendChild(simulatorOrdersPanel);
+      }
+
+      document.getElementById("ordersRefreshBtn")?.addEventListener("click", () => {
+        ordersState.page = 1;
+        loadOrders();
+        loadSimulatorOrders(true);
+      });
+      document.getElementById("ordersStatusFilter")?.addEventListener("change", () => {
+        ordersState.page = 1;
+        loadOrders();
+      });
+      document.getElementById("ordersGatewayFilter")?.addEventListener("change", () => {
+        ordersState.page = 1;
+        loadOrders();
+      });
+      document.getElementById("ordersPrevPage")?.addEventListener("click", () => {
+        if (ordersState.page > 1) {
+          ordersState.page -= 1;
+          loadOrders();
+        }
+      });
+      document.getElementById("ordersNextPage")?.addEventListener("click", () => {
+        if (ordersState.page < ordersState.totalPages) {
+          ordersState.page += 1;
+          loadOrders();
+        }
+      });
+      document.getElementById("ordersTableBody")?.addEventListener("click", (e) => {
+        const btn = e.target.closest(".open-order-btn");
+        if (btn) openOrderDetail(btn.dataset.orderId);
+      });
+      document.getElementById("closeOrderDrawerBtn")?.addEventListener("click", () => {
+        const drawer = document.getElementById("orderDetailDrawer");
+        if (drawer) drawer.hidden = true;
+      });
+      document.getElementById("liveGatewaySelect")?.addEventListener("change", refreshGatewayLockStatus);
+
+      document.querySelectorAll('[data-tab="orders"]').forEach((tabEl) => {
+        tabEl.addEventListener("click", () => {
+          ordersState.page = 1;
+          loadOrders();
+          loadSimulatorOrders();
+        });
+      });
+
+      if (document.getElementById("ordersTableBody")) {
+        loadOrders();
+      }
+      if (document.getElementById("liveGatewayLockCard")) {
+        refreshGatewayLockStatus();
+      }
+    }
+
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", bindEvents);
+    } else {
+      bindEvents();
+    }
+
+    return { loadOrders, openOrderDetail, refreshGatewayLockStatus };
+  })();
+
+  window.zarbangAdminPaymentModule = zarbangAdminPaymentModule;
+})();
+})();
