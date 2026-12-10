@@ -1,0 +1,358 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  background: #101318;
+  color: #e7e5df;
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.landing {
+  position: relative;
+  overflow: hidden;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 20px;
+}
+
+.landing__stage {
+  position: relative;
+  isolation: isolate;
+  width: 320px;
+  height: 320px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.landing__galaxy {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: -1;
+  width: 205%;
+  height: 205%;
+  border-radius: 50%;
+  pointer-events: none;
+  transform: translate(-50%, -50%) rotate(-17deg) scaleY(0.72);
+  animation: none;
+}
+
+.galaxy-stars,
+.galaxy-dust,
+.galaxy-clusters {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 50%;
+}
+
+.galaxy-stars {
+  background-image:
+    radial-gradient(circle, rgba(225, 231, 240, 0.78) 0, rgba(225, 231, 240, 0.78) 0.55px, transparent 1.35px),
+    radial-gradient(circle, rgba(198, 208, 222, 0.62) 0, rgba(198, 208, 222, 0.62) 0.55px, transparent 1.4px),
+    radial-gradient(circle, rgba(179, 192, 210, 0.54) 0, rgba(179, 192, 210, 0.54) 0.45px, transparent 1.25px),
+    radial-gradient(circle, rgba(218, 225, 235, 0.52) 0, rgba(218, 225, 235, 0.52) 0.5px, transparent 1.35px),
+    radial-gradient(circle, rgba(169, 184, 204, 0.48) 0, rgba(169, 184, 204, 0.48) 0.45px, transparent 1.25px),
+    radial-gradient(circle, rgba(203, 212, 226, 0.44) 0, rgba(203, 212, 226, 0.44) 0.5px, transparent 1.35px),
+    radial-gradient(circle, rgba(186, 198, 215, 0.4) 0, rgba(186, 198, 215, 0.4) 0.45px, transparent 1.25px);
+  background-size:
+    23px 29px,
+    31px 37px,
+    41px 43px,
+    47px 59px,
+    53px 31px,
+    67px 71px,
+    79px 47px;
+  background-position:
+    4px 12px,
+    19px 3px,
+    9px 28px,
+    33px 7px,
+    17px 21px,
+    5px 39px,
+    42px 14px;
+  opacity: 0.48;
+}
+
+.galaxy-dust {
+  top: 5%;
+  right: 5%;
+  bottom: 5%;
+  left: 5%;
+  background:
+    radial-gradient(ellipse at 23% 38%, rgba(175, 190, 210, 0.12), transparent 23%),
+    radial-gradient(ellipse at 73% 61%, rgba(155, 175, 200, 0.1), transparent 26%),
+    radial-gradient(ellipse at 47% 17%, rgba(190, 195, 210, 0.07), transparent 18%),
+    radial-gradient(ellipse at 57% 84%, rgba(155, 170, 190, 0.08), transparent 22%);
+  opacity: 0.58;
+  animation: none;
+}
+
+.galaxy-clusters {
+  background-image:
+    radial-gradient(circle at 17% 33%, rgba(235, 240, 248, 0.76) 0, rgba(235, 240, 248, 0.76) 0.7px, transparent 1.6px),
+    radial-gradient(circle at 20% 37%, rgba(204, 215, 230, 0.66) 0, rgba(204, 215, 230, 0.66) 0.55px, transparent 1.4px),
+    radial-gradient(circle at 23% 41%, rgba(220, 227, 238, 0.7) 0, rgba(220, 227, 238, 0.7) 0.65px, transparent 1.5px),
+    radial-gradient(circle at 27% 36%, rgba(190, 203, 220, 0.62) 0, rgba(190, 203, 220, 0.62) 0.55px, transparent 1.35px),
+    radial-gradient(circle at 29% 44%, rgba(215, 223, 235, 0.58) 0, rgba(215, 223, 235, 0.58) 0.6px, transparent 1.5px),
+    radial-gradient(circle at 24% 48%, rgba(185, 199, 218, 0.58) 0, rgba(185, 199, 218, 0.58) 0.55px, transparent 1.4px),
+    radial-gradient(circle at 69% 54%, rgba(230, 236, 245, 0.72) 0, rgba(230, 236, 245, 0.72) 0.7px, transparent 1.6px),
+    radial-gradient(circle at 73% 58%, rgba(205, 216, 231, 0.65) 0, rgba(205, 216, 231, 0.65) 0.55px, transparent 1.4px),
+    radial-gradient(circle at 77% 63%, rgba(218, 226, 238, 0.68) 0, rgba(218, 226, 238, 0.68) 0.65px, transparent 1.5px),
+    radial-gradient(circle at 71% 67%, rgba(188, 202, 220, 0.6) 0, rgba(188, 202, 220, 0.6) 0.55px, transparent 1.4px),
+    radial-gradient(circle at 80% 56%, rgba(210, 220, 234, 0.58) 0, rgba(210, 220, 234, 0.58) 0.6px, transparent 1.45px),
+    radial-gradient(circle at 46% 15%, rgba(226, 233, 243, 0.68) 0, rgba(226, 233, 243, 0.68) 0.65px, transparent 1.5px),
+    radial-gradient(circle at 50% 19%, rgba(197, 209, 226, 0.6) 0, rgba(197, 209, 226, 0.6) 0.55px, transparent 1.4px),
+    radial-gradient(circle at 54% 13%, rgba(215, 224, 237, 0.62) 0, rgba(215, 224, 237, 0.62) 0.6px, transparent 1.45px),
+    radial-gradient(circle at 57% 82%, rgba(224, 231, 241, 0.66) 0, rgba(224, 231, 241, 0.66) 0.65px, transparent 1.5px),
+    radial-gradient(circle at 52% 86%, rgba(194, 207, 224, 0.58) 0, rgba(194, 207, 224, 0.58) 0.55px, transparent 1.4px),
+    radial-gradient(circle at 62% 85%, rgba(211, 221, 235, 0.6) 0, rgba(211, 221, 235, 0.6) 0.6px, transparent 1.45px),
+    radial-gradient(ellipse at 23% 40%, rgba(185, 198, 216, 0.12), transparent 8%),
+    radial-gradient(ellipse at 74% 60%, rgba(180, 194, 212, 0.1), transparent 9%),
+    radial-gradient(ellipse at 51% 16%, rgba(190, 202, 218, 0.08), transparent 7%),
+    radial-gradient(ellipse at 56% 84%, rgba(175, 190, 208, 0.09), transparent 8%);
+  opacity: 0.58;
+  animation: none;
+}
+
+.landing__disc {
+  position: relative;
+  z-index: 2;
+  overflow: hidden;
+  width: 280px;
+  height: 280px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #000;
+  box-shadow:
+    0 0 0 1px rgba(190, 200, 215, 0.18),
+    0 0 22px rgba(0, 0, 0, 0.9),
+    0 0 38px rgba(0, 0, 0, 0.7);
+  color: inherit;
+  text-decoration: none;
+}
+
+.landing__stars {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 17% 22%, rgba(180, 186, 196, 0.55) 0, rgba(180, 186, 196, 0.55) 0.65px, transparent 1.2px),
+    radial-gradient(circle at 31% 16%, rgba(160, 166, 176, 0.42) 0, rgba(160, 166, 176, 0.42) 0.6px, transparent 1.15px),
+    radial-gradient(circle at 47% 25%, rgba(190, 195, 204, 0.48) 0, rgba(190, 195, 204, 0.48) 0.65px, transparent 1.2px),
+    radial-gradient(circle at 72% 17%, rgba(164, 171, 181, 0.45) 0, rgba(164, 171, 181, 0.45) 0.6px, transparent 1.15px),
+    radial-gradient(circle at 84% 31%, rgba(188, 193, 201, 0.5) 0, rgba(188, 193, 201, 0.5) 0.65px, transparent 1.2px),
+    radial-gradient(circle at 12% 43%, rgba(158, 165, 175, 0.4) 0, rgba(158, 165, 175, 0.4) 0.6px, transparent 1.15px),
+    radial-gradient(circle at 25% 57%, rgba(190, 195, 204, 0.46) 0, rgba(190, 195, 204, 0.46) 0.65px, transparent 1.2px),
+    radial-gradient(circle at 39% 42%, rgba(165, 171, 181, 0.4) 0, rgba(165, 171, 181, 0.4) 0.6px, transparent 1.15px),
+    radial-gradient(circle at 58% 52%, rgba(180, 186, 196, 0.46) 0, rgba(180, 186, 196, 0.46) 0.65px, transparent 1.2px),
+    radial-gradient(circle at 76% 44%, rgba(157, 164, 174, 0.4) 0, rgba(157, 164, 174, 0.4) 0.6px, transparent 1.15px),
+    radial-gradient(circle at 91% 54%, rgba(187, 192, 201, 0.45) 0, rgba(187, 192, 201, 0.45) 0.65px, transparent 1.2px),
+    radial-gradient(circle at 15% 72%, rgba(170, 177, 187, 0.44) 0, rgba(170, 177, 187, 0.44) 0.65px, transparent 1.2px),
+    radial-gradient(circle at 34% 83%, rgba(153, 160, 170, 0.38) 0, rgba(153, 160, 170, 0.38) 0.6px, transparent 1.15px),
+    radial-gradient(circle at 51% 72%, rgba(190, 195, 204, 0.48) 0, rgba(190, 195, 204, 0.48) 0.65px, transparent 1.2px),
+    radial-gradient(circle at 68% 86%, rgba(163, 169, 179, 0.4) 0, rgba(163, 169, 179, 0.4) 0.6px, transparent 1.15px),
+    radial-gradient(circle at 86% 74%, rgba(180, 186, 196, 0.44) 0, rgba(180, 186, 196, 0.44) 0.65px, transparent 1.2px),
+    radial-gradient(circle at 7% 88%, rgba(155, 162, 172, 0.36) 0, rgba(155, 162, 172, 0.36) 0.6px, transparent 1.15px),
+    radial-gradient(circle at 95% 12%, rgba(172, 178, 188, 0.4) 0, rgba(172, 178, 188, 0.4) 0.6px, transparent 1.15px);
+}
+
+.landing__disc:focus {
+  outline: 2px solid #777;
+  outline-offset: 5px;
+}
+
+h1 {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0.38em;
+  line-height: 1.5;
+  text-indent: 0.38em;
+}
+
+.landing__status {
+  position: absolute;
+  right: 20px;
+  bottom: 30px;
+  left: 20px;
+  margin: 0;
+  color: #aaa9a5;
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.22em;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* ---- Halo around the disc ---- */
+.landing__halo {
+  position: absolute;
+  top: 2%;
+  left: 2%;
+  z-index: 1;
+  width: 96%;
+  height: 96%;
+  border-radius: 50%;
+  pointer-events: none;
+  animation: zarbang-halo-turn 90s linear infinite;
+}
+
+.landing__halo::before,
+.landing__halo::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(160, 185, 225, 0) 0%,
+    rgba(160, 185, 225, 0.75) 12%,
+    rgba(160, 185, 225, 0) 31%,
+    rgba(214, 192, 158, 0) 56%,
+    rgba(214, 192, 158, 0.5) 69%,
+    rgba(214, 192, 158, 0) 86%
+  );
+}
+
+.landing__halo::before {
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+}
+
+.landing__halo::after {
+  opacity: 0.55;
+  filter: blur(7px);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 2px));
+}
+
+/* ---- Links under the disc ---- */
+.landing__links {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 28px;
+  margin-top: 26px;
+}
+
+.landing__links a {
+  padding: 8px 4px;
+  color: #aaa9a5;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.landing__links a:hover,
+.landing__links a:focus {
+  color: #e7e5df;
+}
+
+.landing__links a:focus {
+  outline: 2px solid #777;
+  outline-offset: 3px;
+}
+
+@keyframes zarbang-halo-turn {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+
+
+@keyframes zarbang-galaxy-drift {
+  from {
+    transform: translate(-50%, -50%) rotate(-17deg) scaleY(0.72);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(343deg) scaleY(0.72);
+  }
+}
+
+@keyframes zarbang-dust-breathe {
+  from {
+    opacity: 0.42;
+  }
+  to {
+    opacity: 0.68;
+  }
+}
+
+@keyframes zarbang-cluster-breathe {
+  from {
+    opacity: 0.44;
+  }
+  to {
+    opacity: 0.7;
+  }
+}
+
+@media (max-width: 480px) {
+
+  .landing__stage {
+    width: 92vw;
+    height: 92vw;
+    max-width: 320px;
+    max-height: 320px;
+  }
+
+  .landing__status {
+    bottom: 90px;
+  }
+
+  .landing__disc {
+    width: 72vw;
+    height: 72vw;
+    max-width: 280px;
+    max-height: 280px;
+  }
+
+  h1 {
+    font-size: 13px;
+    letter-spacing: 0.32em;
+    text-indent: 0.32em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing__galaxy,
+  .galaxy-dust,
+  .galaxy-clusters,
+  .landing__halo {
+    animation: none;
+  }
+
+}
