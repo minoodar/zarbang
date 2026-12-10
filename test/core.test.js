@@ -13,7 +13,11 @@ import { sha256 } from '../worker/src/security.js';
 
 const keyV1 = Buffer.alloc(32, 7).toString('base64');
 const keyV2 = Buffer.alloc(32, 8).toString('base64');
-const cryptoEnv = { ENCRYPTION_KEY_VERSION: 'v1', CREDENTIAL_KEYS_JSON: JSON.stringify({ v1: keyV1, v2: keyV2 }) };
+const cryptoEnv = {
+  ENCRYPTION_KEY_VERSION: 'v1',
+  CREDENTIAL_KEYS_JSON: JSON.stringify({ v1: keyV1, v2: keyV2 }),
+  HASH_KEY: 'mock-password-pepper-key-0123456789abcdef'
+};
 
 function setupDatabase({ synchronizeAdminReads = false, failOnceAfterTokenInsert = false } = {}) {
   const state = {
@@ -117,13 +121,16 @@ function setupDatabase({ synchronizeAdminReads = false, failOnceAfterTokenInsert
   return { DB, state };
 }
 
-test('password hashes are salted PBKDF2 and verify without storing plaintext', async () => {
-  const one = await hashPassword('correct horse battery staple');
-  const two = await hashPassword('correct horse battery staple');
+test('password hashes are peppered salted PBKDF2 and verify without storing plaintext', async () => {
+  const one = await hashPassword(cryptoEnv, 'correct horse battery staple');
+  const two = await hashPassword(cryptoEnv, 'correct horse battery staple');
   assert.notEqual(one, two);
-  assert.match(one, /^pbkdf2-sha256\$310000\$/);
-  assert.equal(await verifyPassword('correct horse battery staple', one), true);
-  assert.equal(await verifyPassword('wrong password', one), false);
+  assert.match(one, /^pbkdf2-sha256-pepper-v1\$100000\$/);
+  assert.equal(await verifyPassword(cryptoEnv, 'correct horse battery staple', one), true);
+  assert.equal(await verifyPassword(cryptoEnv, 'wrong password', one), false);
+  assert.equal(await verifyPassword({ ...cryptoEnv, HASH_KEY: 'different-password-pepper-key-0123456789' }, 'correct horse battery staple', one), false);
+  await assert.rejects(hashPassword({ ...cryptoEnv, HASH_KEY: '' }, 'correct horse battery staple'), /HASH_KEY is not configured/);
+  await assert.rejects(verifyPassword({ ...cryptoEnv, HASH_KEY: 'short' }, 'correct horse battery staple', one), /HASH_KEY is not configured/);
 });
 
 test('encrypted gateway credentials round-trip and carry a rotatable key version', async () => {
@@ -156,8 +163,8 @@ test('recovery codes are unique, random-looking and can be normalized', async ()
 });
 
 test('login-failure counter resets only after successful MFA', async () => {
-  const testHashKey = 'mock-auth-hash-key';
-  const passwordHash = await hashPassword('mock-password-for-auth-test');
+  const testHashKey = 'mock-auth-hash-key-0123456789abcdef';
+  const passwordHash = await hashPassword({ HASH_KEY: testHashKey }, 'mock-password-for-auth-test');
   const totpSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
   const encryptedTotp = await encryptSecret(cryptoEnv, totpSecret);
   const queries = [];

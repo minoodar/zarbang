@@ -8,12 +8,16 @@ import {
 import worker from '../worker/src/index.js';
 
 const keyV1 = Buffer.alloc(32, 7).toString('base64');
-const cryptoEnv = { ENCRYPTION_KEY_VERSION: 'v1', CREDENTIAL_KEYS_JSON: JSON.stringify({ v1: keyV1 }) };
+const cryptoEnv = {
+  ENCRYPTION_KEY_VERSION: 'v1',
+  CREDENTIAL_KEYS_JSON: JSON.stringify({ v1: keyV1 }),
+  HASH_KEY: 'mock-admin-security-pepper-key-0123456789'
+};
 const totpSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 
 let passwordHashPromise;
 function testPasswordHash() {
-  if (!passwordHashPromise) passwordHashPromise = hashPassword('correct-horse-battery-staple');
+  if (!passwordHashPromise) passwordHashPromise = hashPassword(cryptoEnv, 'correct-horse-battery-staple');
   return passwordHashPromise;
 }
 
@@ -99,7 +103,6 @@ async function createAdminSecurityEnv() {
 
   const env = {
     ...cryptoEnv,
-    HASH_KEY: 'mock-admin-security-hash-key',
     DB: {
       prepare(sql) {
         return {

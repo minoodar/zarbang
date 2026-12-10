@@ -51,21 +51,70 @@ export async function keyedHash(key, value) {
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function hashPassword(password, iterations = 310000) {
-  const salt = randomBytes(16);
-  const material = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, material, 256);
-  return 'pbkdf2-sha256$' + iterations + '$' + toBase64Url(salt) + '$' + toBase64Url(new Uint8Array(bits));
+export const PASSWORD_HASH_ALGORITHM = 'pbkdf2-sha256-pepper-v1';
+// Cloudflare Workers rejects PBKDF2 iteration counts above 100000.
+export const PASSWORD_HASH_ITERATIONS = 100000;
+const PASSWORD_SALT_BYTES = 16;
+const PASSWORD_DERIVED_BYTES = 32;
+const PASSWORD_HASH_MAX_LENGTH = 128;
+const PASSWORD_PEPPER_CONTEXT = 'zarbang:admin-password-pepper:v1';
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+function decodeCanonicalBase64Url(value, byteLength) {
+  if (typeof value !== 'string' || !BASE64URL_PATTERN.test(value)) return null;
+  let decoded;
+  try { decoded = fromBase64Url(value); } catch (_) { return null; }
+  if (decoded.byteLength !== byteLength || toBase64Url(decoded) !== value) return null;
+  return decoded;
 }
 
-export async function verifyPassword(password, stored) {
-  const parts = String(stored || '').split('$');
-  if (parts.length !== 4 || parts[0] !== 'pbkdf2-sha256') return false;
-  const iterations = Number(parts[1]);
-  if (!Number.isInteger(iterations) || iterations < 100000 || iterations > 1000000) return false;
-  const material = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: fromBase64Url(parts[2]), iterations }, material, 256);
-  return constantTimeEqual(toBase64Url(new Uint8Array(bits)), parts[3]);
+function requirePasswordPepper(env) {
+  const hashKey = env && env.HASH_KEY;
+  if (typeof hashKey !== 'string' || hashKey.length < 32) throw new Error('HASH_KEY is not configured for password hashing');
+  return hashKey;
+}
+
+function passwordPepperKeyMaterial(env) {
+  return encoder.encode(requirePasswordPepper(env));
+}
+
+async function derivePasswordPepperKey(env) {
+  const baseKey = await crypto.subtle.importKey('raw', passwordPepperKeyMaterial(env), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const derived = new Uint8Array(await crypto.subtle.sign('HMAC', baseKey, encoder.encode(PASSWORD_PEPPER_CONTEXT)));
+  return crypto.subtle.importKey('raw', derived, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+}
+
+async function pepperPassword(pepperKey, password) {
+  return new Uint8Array(await crypto.subtle.sign('HMAC', pepperKey, encoder.encode(String(password))));
+}
+
+async function derivePasswordBits(material, salt, iterations) {
+  const key = await crypto.subtle.importKey('raw', material, 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, key, PASSWORD_DERIVED_BYTES * 8));
+}
+
+export async function hashPassword(env, password) {
+  const pepperKey = await derivePasswordPepperKey(env);
+  const material = await pepperPassword(pepperKey, password);
+  const salt = randomBytes(PASSWORD_SALT_BYTES);
+  const bits = await derivePasswordBits(material, salt, PASSWORD_HASH_ITERATIONS);
+  return PASSWORD_HASH_ALGORITHM + '$' + PASSWORD_HASH_ITERATIONS + '$' + toBase64Url(salt) + '$' + toBase64Url(bits);
+}
+
+export async function verifyPassword(env, password, stored) {
+  if (typeof stored !== 'string' || stored.length > PASSWORD_HASH_MAX_LENGTH) return false;
+  const parts = stored.split('$');
+  if (parts.length !== 4) return false;
+  const [algorithm, iterations, saltValue, hashValue] = parts;
+  if (algorithm !== PASSWORD_HASH_ALGORITHM) return false;
+  if (iterations !== String(PASSWORD_HASH_ITERATIONS)) return false;
+  const salt = decodeCanonicalBase64Url(saltValue, PASSWORD_SALT_BYTES);
+  const expectedHash = decodeCanonicalBase64Url(hashValue, PASSWORD_DERIVED_BYTES);
+  if (!salt || !expectedHash) return false;
+  const pepperKey = await derivePasswordPepperKey(env);
+  const material = await pepperPassword(pepperKey, password);
+  const bits = await derivePasswordBits(material, salt, PASSWORD_HASH_ITERATIONS);
+  return constantTimeEqual(toBase64Url(bits), hashValue);
 }
 
 function keyMap(env) {

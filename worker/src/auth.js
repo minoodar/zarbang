@@ -193,7 +193,7 @@ export async function startLogin(request, env, body) {
   const key = await assertLoginNotLocked(request, env);
   const account = await env.DB.prepare('SELECT id, password_hash FROM admins WHERE id = 1').first();
   const password = typeof body.password === 'string' ? body.password : '';
-  const valid = Boolean(account && await verifyPassword(password, account.password_hash));
+  const valid = Boolean(account && await verifyPassword(env, password, account.password_hash));
   if (!valid) {
     await recordLoginFailure(key, env);
     throw new HttpError(401, 'Credentials are invalid');
@@ -251,7 +251,7 @@ export async function createFirstAdmin(env, body, setupToken) {
   if (!/^[A-Z2-7]{24,40}$/.test(secret)) throw new HttpError(400, 'TOTP secret is invalid');
   const totpStep = await totpStepForCode(secret, body.totpCode);
   if (totpStep == null) throw new HttpError(400, 'Authenticator code is invalid');
-  const passwordHash = await hashPassword(password);
+  const passwordHash = await hashPassword(env, password);
   const encrypted = await encryptSecret(env, secret);
   const codes = recoveryCodes(10);
   const statements = [
@@ -297,10 +297,10 @@ export async function changePassword(env, body) {
   const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
   const newPassword = validatePassword(body.newPassword);
   const account = await env.DB.prepare('SELECT password_hash, totp_ciphertext, totp_key_version FROM admins WHERE id = 1').first();
-  if (!account || !await verifyPassword(currentPassword, account.password_hash)) throw new HttpError(401, 'Current password is incorrect');
+  if (!account || !await verifyPassword(env, currentPassword, account.password_hash)) throw new HttpError(401, 'Current password is incorrect');
   const secret = await decryptSecret(env, account.totp_key_version, account.totp_ciphertext);
   if (!await consumeTotpStep(env, secret, body.totpCode)) throw new HttpError(401, 'Authenticator code is invalid or already used');
-  const passwordHash = await hashPassword(newPassword);
+  const passwordHash = await hashPassword(env, newPassword);
   const now = Date.now();
   await env.DB.batch([
     env.DB.prepare('UPDATE admins SET password_hash = ?, updated_at = ? WHERE id = 1').bind(passwordHash, now),
