@@ -101,15 +101,13 @@ async function csrf(enviroment, requestOrigin = origin) {
   }), enviroment);
   assert.equal(response.status, 200);
   const body = await response.json();
-  const cookieHeader = response.headers.get('set-cookie') || '';
-  const match = cookieHeader.match(/(__Host-zarbang_csrf=[^;]+)/);
-  assert.ok(match, 'CSRF cookie is issued');
-  return { token: body.csrfToken, cookie: match[1] };
+  assert.equal(response.headers.get('set-cookie'), null, 'public CSRF must not set the admin CSRF cookie');
+  return { token: body.csrfToken };
 }
 
 async function heartbeat(enviroment, visitorCookie, userAgent = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36', ip = '203.0.113.25', requestOrigin = origin) {
   const csrfState = await csrf(enviroment, requestOrigin);
-  const cookies = [csrfState.cookie, visitorCookie].filter(Boolean).join('; ');
+  const cookies = [visitorCookie].filter(Boolean).join('; ');
   return worker.fetch(new Request(origin + '/api/public/visitor-stats', {
     method: 'POST',
     headers: {
@@ -305,6 +303,16 @@ test('public visitor response contains aggregates only and rejects invalid origi
     }), environment);
     assert.equal(missingCsrf.status, 403);
   });
+});
+
+test('public CSRF does not overwrite an existing admin CSRF cookie', async () => {
+  const response = await worker.fetch(new Request(origin + '/api/public/csrf', {
+    headers: { Origin: origin, Cookie: '__Host-zarbang_csrf=existing-admin-csrf-token' }
+  }), env());
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('set-cookie'), null);
+  const body = await response.json();
+  assert.equal(typeof body.csrfToken, 'string');
 });
 
 test('visitor statistics use only VISITOR_DB and never the store DB', async () => {

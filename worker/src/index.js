@@ -161,7 +161,7 @@ async function handlePublic(request, env, url) {
     if (!row) throw new HttpError(404, 'Page not found');
     return json({ key: row.page_key, title: row.title, markdown: row.markdown });
   }
-  if (request.method === 'GET' && path === '/api/public/csrf') return issueCsrf(request, env);
+  if (request.method === 'GET' && path === '/api/public/csrf') return issueCsrf(request, env, { setCookie: false });
   if (request.method === 'POST' && path === '/api/public/visitor-stats') return recordVisitorPresence(request, env);
   if (request.method === 'POST' && path === '/api/public/entries') return createPublicEntry(request, env);
   if (request.method === 'POST' && path === '/api/public/test-payments') return createTestPayment(request, env);

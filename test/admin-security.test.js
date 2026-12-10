@@ -8,12 +8,16 @@ import {
 import worker from '../worker/src/index.js';
 
 const keyV1 = Buffer.alloc(32, 7).toString('base64');
-const cryptoEnv = { ENCRYPTION_KEY_VERSION: 'v1', CREDENTIAL_KEYS_JSON: JSON.stringify({ v1: keyV1 }) };
+const cryptoEnv = {
+  ENCRYPTION_KEY_VERSION: 'v1',
+  CREDENTIAL_KEYS_JSON: JSON.stringify({ v1: keyV1 }),
+  HASH_KEY: 'mock-admin-security-pepper-key-0123456789'
+};
 const totpSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 
 let passwordHashPromise;
 function testPasswordHash() {
-  if (!passwordHashPromise) passwordHashPromise = hashPassword('correct-horse-battery-staple');
+  if (!passwordHashPromise) passwordHashPromise = hashPassword(cryptoEnv, 'correct-horse-battery-staple');
   return passwordHashPromise;
 }
 
@@ -99,7 +103,6 @@ async function createAdminSecurityEnv() {
 
   const env = {
     ...cryptoEnv,
-    HASH_KEY: 'mock-admin-security-hash-key',
     DB: {
       prepare(sql) {
         return {
@@ -323,6 +326,22 @@ test('password-change failures throttle after five attempts without revoking ses
   assert.equal(state.audit.filter((event) => event.action === 'admin.security.failed').length, 5);
   assert.equal(state.audit.filter((event) => event.action === 'admin.security.throttled').length, 1);
   assert.equal(state.audit.filter((event) => event.action === 'admin.password.change').length, 0);
+});
+
+test('admin CSRF endpoint still issues the double-submit cookie', async () => {
+  const response = await worker.fetch(new Request('https://zarbang.test/api/auth/csrf'), {
+    HASH_KEY: 'csrf-test-key-only'
+  });
+  assert.equal(response.status, 200);
+  const cookieHeader = response.headers.get('set-cookie') || '';
+  assert.match(cookieHeader, /__Host-zarbang_csrf=/);
+  assert.match(cookieHeader, /Path=\//);
+  assert.match(cookieHeader, /Max-Age=600/);
+  assert.match(cookieHeader, /Secure/);
+  assert.match(cookieHeader, /SameSite=Strict/);
+  const body = await response.json();
+  assert.equal(typeof body.csrfToken, 'string');
+  assert.ok(body.csrfToken.length > 0);
 });
 
 test('an authenticated visit to the login page redirects to the admin panel', async () => {
