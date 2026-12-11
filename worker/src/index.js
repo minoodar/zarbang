@@ -8,6 +8,7 @@ import {
   requireOrigin, requireSessionCsrf, startLogin, validateSetupToken, cookie
 } from './auth.js';
 import { getGatewayAdapter, listGatewayAdapters } from './gateways/registry.js';
+import { handleCustomer } from './customer-auth.js';
 import { simulatorAdapter } from './gateways/simulator.js';
 import { toPublicProduct } from './public-catalog.js';
 import { ZIBAL_DOCS_VERIFIED } from './gateways/zibal.js';
@@ -860,6 +861,7 @@ async function handleApi(request, env) {
   }
   const isPublic = path.startsWith('/api/public/');
   if (isPublic) return withCors(await handlePublic(request, env, url), request, env);
+  if (path.startsWith('/api/customer/')) return await handleCustomer(request, env, url);
   if (!path.startsWith('/api/')) return json({ error: 'Not found' }, 404);
   const session = await getAdminSession(request, env);
   if (path.startsWith('/api/auth/')) {
@@ -901,6 +903,20 @@ async function serveAssets(request, env) {
     if (path !== '/admin/' && !allowed.has(assetPath)) return json({ error: 'Not found' }, 404);
     const assetRequest = new Request(new URL(assetPath, request.url), request);
     const asset = await env.ASSETS.fetch(assetRequest);
+    const response = new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers: new Headers(asset.headers) });
+    response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    return response;
+  }
+  // Customer email-link surface (verification + password reset). Worker-hosted like the admin, never copied to
+  // Pages, and kept out of search indexes because its links carry single-use tokens in the URL fragment.
+  if (path === '/account/' || path.startsWith('/account/')) {
+    const assets = new Set(['/account/index.html', '/account/account.css', '/account/account.js']);
+    const views = new Set(['/account/', '/account/verify', '/account/reset']);
+    let assetPath = null;
+    if (views.has(path)) assetPath = '/account/index.html';
+    else if (assets.has(path)) assetPath = path;
+    if (!assetPath) return json({ error: 'Not found' }, 404);
+    const asset = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), request));
     const response = new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers: new Headers(asset.headers) });
     response.headers.set('X-Robots-Tag', 'noindex, nofollow');
     return response;

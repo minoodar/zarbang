@@ -13,7 +13,9 @@ const storeTables = [
   'admins', 'recovery_codes', 'sessions', 'login_limits', 'login_challenges',
   'totp_pending', 'public_entry_rate_limits', 'products', 'site_pages', 'site_settings',
   'gateways', 'entries', 'idempotency_keys', 'audit_log', 'gateway_payments',
-  'test_payment_orders', 'setup_token_consumptions', 'admin_operation_limits'
+  'test_payment_orders', 'setup_token_consumptions', 'admin_operation_limits',
+  'customers', 'customer_sessions', 'customer_rate_limits', 'customer_audit_logs',
+  'customer_email_tokens', 'customer_email_outbox'
 ];
 const visitorTables = ['public_visitors', 'public_visitor_rate_limits'];
 
@@ -60,7 +62,9 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0002_local_payment_simulator.sql',
     '0003_payment_workflow.sql',
     '0004_setup_token_consumption.sql',
-    '0006_admin_security.sql'
+    '0006_admin_security.sql',
+    '0007_customer_accounts.sql',
+    '0008_customer_email_auth.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {
@@ -75,6 +79,63 @@ test('fresh store migrations apply and create the expected schema', async () => 
       [...columnNames(db, 'admin_operation_limits')].sort(),
       ['failures', 'key_hash', 'locked_until', 'window_started_at']
     );
+
+    const customerColumns = columnNames(db, 'customers');
+    assert.deepEqual([...customerColumns].sort(), [
+      'created_at', 'email_normalized', 'email_verified_at', 'id', 'last_login_at', 'password_hash', 'status', 'updated_at'
+    ]);
+    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
+      VALUES ('customer-1', 'Alice@Example.test', 'hash', 'pending', 1, 2, NULL)`).run();
+    assert.throws(() => db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
+      VALUES ('customer-2', 'ALICE@example.test', 'other-hash', 'pending', 3, 4, NULL)`).run(), /UNIQUE constraint failed/i);
+    assert.equal(db.prepare("SELECT status FROM customers WHERE id = 'customer-1'").get().status, 'pending');
+
+    assert.deepEqual([...columnNames(db, 'customer_sessions')].sort(), [
+      'absolute_expires_at', 'created_at', 'customer_id', 'id', 'last_seen_at', 'revoked_at', 'token_hash'
+    ]);
+    assert.deepEqual([...columnNames(db, 'customer_rate_limits')].sort(), [
+      'expires_at', 'failures', 'key_hash', 'locked_until', 'window_started_at'
+    ]);
+    assert.deepEqual([...columnNames(db, 'customer_audit_logs')].sort(), ['action', 'created_at', 'entity_id', 'entity_type', 'id']);
+    for (const index of ['customers_email_case_insensitive', 'idx_customer_sessions_token_hash', 'idx_customer_sessions_customer']) {
+      assert.ok(indexNames(db).has(index), `0007 must create ${index}`);
+    }
+
+    assert.deepEqual([...columnNames(db, 'customer_email_tokens')].sort(), [
+      'consumed_at', 'consumed_by', 'created_at', 'customer_id', 'expires_at', 'id', 'purpose', 'token_hash'
+    ]);
+    assert.deepEqual([...columnNames(db, 'customer_email_outbox')].sort(), [
+      'accepted_at', 'attempt_count', 'created_at', 'customer_id', 'encrypted_payload', 'encryption_key_version',
+      'id', 'idempotency_key', 'lease_until', 'next_attempt_at', 'status', 'template'
+    ]);
+    for (const index of [
+      'idx_customer_email_tokens_hash', 'idx_customer_email_tokens_active', 'idx_customer_email_tokens_expiry',
+      'idx_customer_email_outbox_idempotency', 'idx_customer_email_outbox_due', 'idx_customer_email_outbox_customer'
+    ]) assert.ok(indexNames(db).has(index), `0008 must create ${index}`);
+
+    // 0008 must reuse the 0007 status domain (no new status column) and cascade-remove a customer's tokens and
+    // queued mail, keeping no orphaned token or payload behind.
+    assert.equal([...columnNames(db, 'customers')].includes('verification_status'), false, '0008 must not add a duplicate status column');
+    db.exec('PRAGMA foreign_keys = ON');
+    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
+      VALUES ('cascade-customer', 'cascade@example.test', 'hash', 'pending', 1, 2, NULL)`).run();
+    db.prepare('INSERT INTO customer_email_tokens(id, customer_id, purpose, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('cascade-token', 'cascade-customer', 'verify_email', 'a'.repeat(64), 10, 1);
+    db.prepare(`INSERT INTO customer_email_outbox(id, customer_id, template, encrypted_payload, encryption_key_version, status, attempt_count, next_attempt_at, idempotency_key, created_at)
+      VALUES (?, ?, 'verify_email', 'ct', 'v1', 'pending', 0, 10, ?, 1)`).run('cascade-out', 'cascade-customer', 'verify_email:cascade');
+    assert.throws(() => db.prepare('INSERT INTO customer_email_tokens(id, customer_id, purpose, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('bad-purpose', 'cascade-customer', 'session_reset', 'b'.repeat(64), 10, 1), /CHECK constraint failed/i);
+    assert.throws(() => db.prepare(`INSERT INTO customer_email_outbox(id, customer_id, template, encrypted_payload, encryption_key_version, status, attempt_count, next_attempt_at, idempotency_key, created_at)
+      VALUES (?, ?, 'verify_email', 'ct', 'v1', 'quasi', 0, 10, ?, 1)`).run('bad-status', 'cascade-customer', 'x:bad-status'), /CHECK constraint failed/i);
+    assert.throws(() => db.prepare('INSERT INTO customer_email_tokens(id, customer_id, purpose, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('orphan-token', 'no-such-customer', 'verify_email', 'c'.repeat(64), 10, 1), /FOREIGN KEY constraint failed/i);
+    db.prepare("DELETE FROM customers WHERE id = 'cascade-customer'").run();
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM customer_email_tokens WHERE customer_id = 'cascade-customer'").get().count, 0, 'tokens cascade with the customer');
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM customer_email_outbox WHERE customer_id = 'cascade-customer'").get().count, 0, 'outbox rows cascade with the customer');
+    const customerEntryColumns = columnNames(db, 'entries');
+    for (const forbidden of ['customer_id', 'email', 'email_hash']) {
+      assert.equal(customerEntryColumns.has(forbidden), false, `0007 must not add entries.${forbidden}`);
+    }
 
     const gatewayColumns = columnNames(db, 'gateways');
     assert.ok(gatewayColumns.has('live_approved_at'));
