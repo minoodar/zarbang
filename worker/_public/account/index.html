@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#101318">
+  <title>Zarbang account</title>
+  <link rel="stylesheet" href="/account/account.css">
+  <script src="/account/account.js" defer></script>
+</head>
+<body>
+  <main class="acct-shell">
+    <section class="acct-card" aria-labelledby="acct-title">
+      <p class="eyebrow">Private account step</p>
+      <h1 id="acct-title">Finish your Zarbang account</h1>
+      <p class="muted" id="acct-intro">Use the secure link from your email to continue. This page never loads or sends the link token until you press the button below.</p>
+
+      <form id="verify-form" hidden novalidate>
+        <p id="verify-detail" class="detail">Press <strong>Verify my account</strong> to activate your account. Email scanners do not press this button, so a stray click cannot activate it for you.</p>
+        <button class="button primary" id="verify-button" type="submit">Verify my account</button>
+      </form>
+
+      <form id="reset-form" hidden novalidate>
+        <p class="detail">Choose a new password for your account. It must be at least 14 characters. Signing in again will be required after the change.</p>
+        <label>New password<input id="new-password" type="password" required minlength="14" maxlength="128" autocomplete="new-password"></label>
+        <label>Repeat new password<input id="confirm-password" type="password" required minlength="14" maxlength="128" autocomplete="new-password"></label>
+        <button class="button primary" id="reset-button" type="submit">Save new password</button>
+      </form>
+
+      <div id="result" hidden>
+        <p class="success" id="result-message" role="status"></p>
+        <a class="button secondary" id="result-link" href="/account/" hidden>Back to Zarbang</a>
+      </div>
+
+      <p class="acct-error" id="form-error" role="alert" hidden></p>
+    </section>
+    <footer>Zarbang &middot; account verification and password recovery</footer>
+  </main>
+</body>
+</html>

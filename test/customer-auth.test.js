@@ -1,0 +1,1216 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { readFile, readdir } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import worker from '../worker/src/index.js';
+import { PASSWORD_HASH_ALGORITHM, hashPassword, keyedHash, sha256, verifyPassword } from '../worker/src/security.js';
+import {
+  CUSTOMER_CSRF_COOKIE, CUSTOMER_PASSWORD_ALGORITHM, CUSTOMER_SESSION_COOKIE,
+  customerLoginDelayMs, getCustomerSession, hashCustomerPassword, verifyCustomerPassword
+} from '../worker/src/customer-auth.js';
+import {
+  consumeEmailToken, decryptEmailPayload, emailTokenOwnerSql, hashEmailToken, issueEmailToken,
+  processCustomerEmailOutbox, queueCustomerEmail
+} from '../worker/src/customer-email.js';
+
+const root = 'https://zarbang.test';
+const hashKey = 'customer-test-hash-key-0123456789abcdef';
+const customerPepper = 'customer-test-only-pepper-0123456789abcdef';
+const adminPassword = 'a-strong-admin-only-password';
+const customerPassword = 'a-strong-customer-password';
+const storeMigrationUrl = new URL('../worker/migrations/store/', import.meta.url);
+const storeMigrationSql = await Promise.all((await readdir(storeMigrationUrl)).filter((name) => name.endsWith('.sql')).sort().map(async (name) => readFile(new URL(name, storeMigrationUrl), 'utf8')));
+
+class SqliteD1 {
+  constructor(db) { this.db = db; }
+  prepare(sql) {
+    const owner = this;
+    return {
+      sql,
+      bindings: [],
+      bind(...bindings) { this.bindings = bindings; return this; },
+      async first() { return owner._exec(sql, this.bindings, 'first'); },
+      async all() { return { results: owner._exec(sql, this.bindings, 'all') }; },
+      async run() { return owner._exec(sql, this.bindings, 'run'); }
+    };
+  }
+  _exec(sql, bindings, mode) {
+    const statement = this.db.prepare(sql);
+    if (mode === 'run') return { meta: { changes: Number(statement.run(...bindings).changes) } };
+    const rows = statement.all(...bindings);
+    return mode === 'first' ? (rows[0] || null) : rows;
+  }
+  // Runs the whole batch as one synchronous transaction so concurrent D1 callers serialise on it, matching how
+  // Cloudflare executes a batch. Batches here only ever hold run-type statements, as in the production code.
+  batch(statements) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const results = statements.map((statement) => this._exec(statement.sql, statement.bindings, 'run'));
+      this.db.exec('COMMIT');
+      return results;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch (_) { /* rollback is best effort */ }
+      throw error;
+    }
+  }
+}
+
+function createEnv({ environment = 'local', enabled = true, registration = true, email = true } = {}) {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  for (const sql of storeMigrationSql) db.exec(sql);
+  const delays = [];
+  const env = {
+    DB: new SqliteD1(db),
+    HASH_KEY: hashKey,
+    CUSTOMER_PASSWORD_PEPPER: customerPepper,
+    PUBLIC_ORIGIN: root,
+    ENVIRONMENT: environment,
+    CUSTOMER_LOGIN_WAIT: (ms) => { delays.push(ms); return Promise.resolve(); },
+    CREDENTIAL_KEYS_JSON: JSON.stringify({ v1: randomBytes(32).toString('base64') }),
+    ENCRYPTION_KEY_VERSION: 'v1',
+    CUSTOMER_EMAIL_TEST_SINK: []
+  };
+  if (enabled) env.CUSTOMER_AUTH_ENABLED = 'true';
+  if (enabled && registration) env.CUSTOMER_REGISTRATION_ENABLED = 'true';
+  if (enabled && email) env.CUSTOMER_EMAIL_ENABLED = 'true';
+  if (enabled) env.EMAIL_MODE = 'stub';
+  return { env, db, raw: db, delays };
+}
+
+function setCookies(response) {
+  const values = response.headers.getSetCookie ? response.headers.getSetCookie() : [response.headers.get('Set-Cookie')];
+  return values.filter(Boolean).map((value) => value.split(';')[0]);
+}
+
+function cookieAttributes(response, name) {
+  const values = response.headers.getSetCookie ? response.headers.getSetCookie() : [response.headers.get('Set-Cookie')];
+  const line = values.filter(Boolean).find((value) => value.startsWith(name + '='));
+  if (!line) throw new Error('missing cookie: ' + name);
+  return line.slice(name.length + 1);
+}
+
+function cookieValue(response, name) {
+  const match = setCookies(response).find((value) => value.startsWith(name + '='));
+  return match || '';
+}
+
+function combineCookies(...values) { return values.filter(Boolean).join('; '); }
+
+function customerRequest(path, { method = 'GET', body, origin = root, cookie, csrf, ip } = {}) {
+  const headers = {};
+  if (method !== 'GET') headers['Content-Type'] = 'application/json';
+  if (origin) headers.Origin = origin;
+  if (cookie) headers.Cookie = cookie;
+  if (csrf) headers['X-CSRF-Token'] = csrf;
+  if (ip) headers['CF-Connecting-IP'] = ip;
+  return new Request(root + path, { method, headers, body: body == null ? undefined : JSON.stringify(body) });
+}
+
+async function issueCsrf(env, ip = '198.51.100.10') {
+  const response = await worker.fetch(customerRequest('/api/customer/csrf', { ip }), env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  return {
+    token: body.csrfToken,
+    cookie: cookieValue(response, CUSTOMER_CSRF_COOKIE),
+    attributes: cookieAttributes(response, CUSTOMER_CSRF_COOKIE)
+  };
+}
+
+async function register(env, email, password, ip = '198.51.100.10') {
+  const csrf = await issueCsrf(env, ip);
+  const response = await worker.fetch(customerRequest('/api/customer/register', {
+    method: 'POST', body: { email, password }, ip, cookie: csrf.cookie, csrf: csrf.token
+  }), env);
+  return { csrf, response };
+}
+
+async function login(env, email, password, ip = '198.51.100.11') {
+  const csrf = await issueCsrf(env, ip);
+  const response = await worker.fetch(customerRequest('/api/customer/login', {
+    method: 'POST', body: { email, password }, ip, cookie: csrf.cookie, csrf: csrf.token
+  }), env);
+  const result = { csrf, response };
+  if (response.status === 200) {
+    const body = await response.json();
+    result.sessionCookie = cookieValue(response, '__Host-zarbang_customer_session');
+    result.csrfCookie = cookieValue(response, '__Host-zarbang_customer_csrf');
+    result.csrfToken = body.csrfToken;
+  }
+  return result;
+}
+
+function activate(db, email) {
+  const result = db.prepare("UPDATE customers SET status = 'active', updated_at = ? WHERE email_normalized = ?").run(Date.now(), email);
+  assert.equal(Number(result.changes), 1);
+}
+
+function insertAdmin(db) {
+  const now = Date.now();
+  db.prepare('INSERT INTO admins(id, password_hash, totp_ciphertext, totp_key_version, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)')
+    .run('not-a-real-hash', 'not-real-ciphertext', 'v1', now, now);
+}
+
+async function withClock(start, run) {
+  const original = Date.now;
+  let now = start;
+  Date.now = () => now;
+  try { return await run(); } finally { Date.now = original; }
+}
+
+test('customer routes fail closed outside local mode and when disabled', async () => {
+  for (const config of [{ environment: 'production' }, { environment: 'local', enabled: false }]) {
+    const { env, db } = createEnv(config);
+    for (const [method, path] of [['GET', '/api/customer/csrf'], ['POST', '/api/customer/register'], ['GET', '/api/customer/me']]) {
+      const response = await worker.fetch(customerRequest(path, { method, body: method === 'GET' ? undefined : {} }), env);
+      assert.equal(response.status, 404, `${config.environment}:${path}`);
+    }
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0);
+    db.close();
+  }
+});
+
+test('getCustomerSession enforces its own enablement and secret gate for future callers', async () => {
+  const { env, db } = createEnv();
+  const probe = customerRequest('/api/customer/me', { cookie: '__Host-zarbang_customer_session=never-issued-token' });
+  await assert.rejects(getCustomerSession(probe, { ...env, ENVIRONMENT: 'production' }), (error) => error.status === 404);
+  await assert.rejects(getCustomerSession(probe, { ...env, CUSTOMER_AUTH_ENABLED: undefined }), (error) => error.status === 404);
+  await assert.rejects(getCustomerSession(probe, { ...env, CUSTOMER_PASSWORD_PEPPER: undefined }), (error) => error.status === 500);
+  await assert.rejects(getCustomerSession(probe, { ...env, HASH_KEY: undefined }), (error) => error.status === 500);
+  assert.equal(await getCustomerSession(probe, env), null);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions').get().count, 0);
+  db.close();
+});
+
+test('registration normalizes case-insensitive emails and leaves every new customer pending', async () => {
+  const { env, db } = createEnv();
+  const first = await register(env, ' Alice@Example.test ', customerPassword);
+  assert.equal(first.response.status, 200);
+  const firstBody = await first.response.json();
+  assert.deepEqual(firstBody, { ok: true, status: 'pending' });
+
+  const second = await register(env, 'ALICE@example.test', 'a-different-strong-pass', '198.51.100.99');
+  assert.equal(second.response.status, 200);
+  assert.deepEqual(await second.response.json(), firstBody);
+
+  const rows = db.prepare('SELECT email_normalized, password_hash, status FROM customers').all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].email_normalized, 'alice@example.test');
+  assert.match(rows[0].password_hash, new RegExp('^' + CUSTOMER_PASSWORD_ALGORITHM.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\$100000\\$'));
+  assert.equal(rows[0].status, 'pending');
+  db.close();
+});
+
+test('customer password hashing is salted, peppered, and isolated from admin hashes', async () => {
+  const env = createEnv().env;
+  const customerFirst = await hashCustomerPassword(env, customerPassword);
+  const customerSecond = await hashCustomerPassword(env, customerPassword);
+  assert.notEqual(customerFirst, customerSecond);
+  assert.match(customerFirst, new RegExp('^' + CUSTOMER_PASSWORD_ALGORITHM.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\$100000\\$'));
+  assert.equal(await verifyCustomerPassword(env, customerPassword, customerFirst), true);
+  assert.equal(await verifyCustomerPassword(env, customerPassword + 'x', customerFirst), false);
+
+  const adminHash = await hashPassword(env, adminPassword);
+  assert.match(adminHash, new RegExp('^' + PASSWORD_HASH_ALGORITHM.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\$100000\\$'));
+  assert.notEqual(adminHash, customerFirst);
+  assert.equal(await verifyPassword(env, customerPassword, customerFirst), false, 'admin verifier must reject a customer hash');
+  assert.equal(await verifyCustomerPassword(env, adminPassword, adminHash), false, 'customer verifier must reject an admin hash');
+
+  await assert.rejects(hashCustomerPassword({ ...env, CUSTOMER_PASSWORD_PEPPER: 'too-short' }, customerPassword), /Customer authentication is unavailable/);
+  await assert.rejects(verifyCustomerPassword({ ...env, CUSTOMER_PASSWORD_PEPPER: undefined }, customerPassword, customerFirst), /Customer authentication is unavailable/);
+});
+
+test('pending, suspended, invalid, expired, idle, and revoked sessions cannot authenticate', async () => {
+  const { env, db } = createEnv();
+  const email = 'pending@example.test';
+  await register(env, email, customerPassword);
+
+  const pendingLogin = await login(env, email, customerPassword);
+  assert.equal(pendingLogin.response.status, 401);
+  assert.deepEqual(await pendingLogin.response.json(), { error: 'Invalid email or password' });
+
+  activate(db, email);
+  const session = await login(env, email, customerPassword);
+  assert.equal(session.response.status, 200);
+  const me = await worker.fetch(customerRequest('/api/customer/me', { cookie: session.sessionCookie }), env);
+  assert.equal(me.status, 200);
+  const profile = await me.json();
+  assert.equal(profile.email, email);
+  assert.equal(profile.status, 'active');
+
+  assert.match(cookieAttributes(session.response, CUSTOMER_SESSION_COOKIE), /^[^;]+; Path=\/; Max-Age=2592000; Secure; SameSite=Strict; HttpOnly$/);
+  assert.match(cookieAttributes(session.response, CUSTOMER_CSRF_COOKIE), /^[^;]+; Path=\/; Max-Age=600; Secure; SameSite=Strict; HttpOnly$/);
+  const touched = db.prepare('SELECT updated_at, last_login_at FROM customers WHERE email_normalized = ?').get(email);
+  assert.equal(touched.updated_at, touched.last_login_at, 'login must refresh updated_at');
+
+  db.prepare('UPDATE customers SET status = ? WHERE email_normalized = ?').run('suspended', email);
+  const suspended = await worker.fetch(customerRequest('/api/customer/me', { cookie: session.sessionCookie }), env);
+  assert.equal(suspended.status, 401);
+  assert.equal(db.prepare('SELECT revoked_at FROM customer_sessions').get().revoked_at != null, true);
+
+  db.prepare('UPDATE customers SET status = ? WHERE email_normalized = ?').run('active', email);
+  const activated = await login(env, email, customerPassword);
+  db.prepare('UPDATE customer_sessions SET absolute_expires_at = ? WHERE customer_id = (SELECT id FROM customers WHERE email_normalized = ?)')
+    .run(Date.now() - 1, email);
+  const expired = await worker.fetch(customerRequest('/api/customer/me', { cookie: activated.sessionCookie }), env);
+  assert.equal(expired.status, 401);
+
+  const idle = await login(env, email, customerPassword);
+  db.prepare('UPDATE customer_sessions SET last_seen_at = ? WHERE customer_id = (SELECT id FROM customers WHERE email_normalized = ?)')
+    .run(Date.now() - 8 * 24 * 60 * 60 * 1000, email);
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: idle.sessionCookie }), env)).status, 401);
+
+  const revoked = await login(env, email, customerPassword);
+  db.prepare('UPDATE customer_sessions SET revoked_at = ? WHERE customer_id = (SELECT id FROM customers WHERE email_normalized = ?)')
+    .run(Date.now(), email);
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: revoked.sessionCookie }), env)).status, 401);
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: '__Host-zarbang_customer_session=unknown-session-token' }), env)).status, 401);
+  db.close();
+});
+
+test('customer logout and logout-all revoke the matching local sessions', async () => {
+  const { env, db } = createEnv();
+  const email = 'logout@example.test';
+  await register(env, email, customerPassword);
+  activate(db, email);
+  const first = await login(env, email, customerPassword, '198.51.100.21');
+  const second = await login(env, email, customerPassword, '198.51.100.22');
+
+  const listed = await worker.fetch(customerRequest('/api/customer/sessions', { cookie: combineCookies(first.sessionCookie, first.csrfCookie) }), env);
+  assert.equal(listed.status, 200);
+  assert.equal((await listed.json()).sessions.length, 2);
+
+  const logout = await worker.fetch(customerRequest('/api/customer/logout', {
+    method: 'POST', cookie: combineCookies(first.sessionCookie, first.csrfCookie), csrf: first.csrfToken
+  }), env);
+  assert.equal(logout.status, 200);
+  assert.match(logout.headers.get('Set-Cookie'), /__Host-zarbang_customer_session=; Path=\/; Max-Age=0/);
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: first.sessionCookie }), env)).status, 401);
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: second.sessionCookie }), env)).status, 200);
+
+  const logoutAll = await worker.fetch(customerRequest('/api/customer/sessions/logout-all', {
+    method: 'POST', cookie: combineCookies(second.sessionCookie, second.csrfCookie), csrf: second.csrfToken
+  }), env);
+  assert.equal(logoutAll.status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions WHERE revoked_at IS NULL').get().count, 0);
+  db.close();
+});
+
+test('customer state changes require exact Origin and customer-scoped CSRF', async () => {
+  const { env, db } = createEnv();
+  const email = 'csrf@example.test';
+  const body = { email, password: customerPassword };
+  const csrf = await issueCsrf(env);
+  assert.match(csrf.attributes, /^[^;]+; Path=\/; Max-Age=600; Secure; SameSite=Strict; HttpOnly$/);
+
+  const noOrigin = await worker.fetch(customerRequest('/api/customer/register', { method: 'POST', origin: '', body, cookie: csrf.cookie, csrf: csrf.token }), env);
+  assert.equal(noOrigin.status, 403);
+  const wrongOrigin = await worker.fetch(customerRequest('/api/customer/register', { method: 'POST', origin: 'https://evil.example', body, cookie: csrf.cookie, csrf: csrf.token }), env);
+  assert.equal(wrongOrigin.status, 403);
+
+  const noCsrf = await worker.fetch(customerRequest('/api/customer/register', { method: 'POST', body, cookie: csrf.cookie }), env);
+  assert.equal(noCsrf.status, 403);
+  const missingCookie = await worker.fetch(customerRequest('/api/customer/register', { method: 'POST', body, csrf: csrf.token }), env);
+  assert.equal(missingCookie.status, 403);
+  const mismatched = await worker.fetch(customerRequest('/api/customer/register', { method: 'POST', body, cookie: csrf.cookie, csrf: csrf.token + 'tampered' }), env);
+  assert.equal(mismatched.status, 403);
+  const forged = await worker.fetch(customerRequest('/api/customer/register', { method: 'POST', body, cookie: 'name=value', csrf: 'name=value' }), env);
+  assert.equal(forged.status, 403);
+
+  const adminCsrf = await worker.fetch(new Request(root + '/api/auth/csrf', { headers: { Origin: root } }), env);
+  assert.equal(adminCsrf.status, 200);
+  const adminToken = (await adminCsrf.json()).csrfToken;
+  const adminCookie = cookieValue(adminCsrf, '__Host-zarbang_csrf');
+  assert.match(cookieAttributes(adminCsrf, '__Host-zarbang_csrf'), /^[^;]+; Path=\/; Max-Age=600; Secure; SameSite=Strict$/, 'admin CSRF cookie behavior must stay unchanged');
+  const crossSurface = await worker.fetch(customerRequest('/api/customer/register', { method: 'POST', body, cookie: adminCookie, csrf: adminToken }), env);
+  assert.equal(crossSurface.status, 403);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0);
+  db.close();
+});
+
+test('customer and admin sessions never authenticate each other', async () => {
+  const { env, db } = createEnv();
+  const email = 'isolated@example.test';
+  await register(env, email, customerPassword);
+  activate(db, email);
+  const customer = await login(env, email, customerPassword);
+
+  const customerCookieOnAdmin = await worker.fetch(customerRequest('/api/admin/summary', { cookie: combineCookies(customer.sessionCookie, customer.csrfCookie) }), env);
+  assert.equal(customerCookieOnAdmin.status, 401);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM sessions').get().count, 0);
+
+  insertAdmin(db);
+  const adminSessionToken = 'mock-admin-session-token';
+  const adminCsrfToken = 'mock-admin-csrf-token';
+  const now = Date.now();
+  db.prepare('INSERT INTO sessions(id, token_hash, csrf_hash, created_at, last_seen_at, absolute_expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL)')
+    .run('admin-isolation', await sha256(adminSessionToken), await sha256(adminCsrfToken), now, now, now + 60_000);
+  const adminCookieOnCustomer = await worker.fetch(customerRequest('/api/customer/me', {
+    cookie: `__Host-zarbang_session=${adminSessionToken}; __Host-zarbang_csrf=${adminCsrfToken}`
+  }), env);
+  assert.equal(adminCookieOnCustomer.status, 401);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions').get().count, 1);
+  db.close();
+});
+
+test('registration and login rate limit repeated failures without storing raw identity', async () => {
+  await withClock(1_800_000_000_000, async () => {
+    const { env, db } = createEnv();
+    const email = 'throttled@example.test';
+    await register(env, email, customerPassword);
+    activate(db, email);
+
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const response = (await login(env, email, 'wrong-password-attempt', '198.51.100.31')).response;
+      assert.equal(response.status, 401);
+      assert.deepEqual(await response.json(), { error: 'Invalid email or password' });
+    }
+    const lockedLogin = (await login(env, email, customerPassword, '198.51.100.31')).response;
+    assert.equal(lockedLogin.status, 429);
+
+    db.prepare('DELETE FROM customer_rate_limits').run();
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const response = (await register(env, 'throttled@example.test', 'another-strong-password', '198.51.100.32')).response;
+      assert.equal(response.status, 200);
+    }
+    const lockedRegister = (await register(env, 'other@example.test', customerPassword, '198.51.100.32')).response;
+    assert.equal(lockedRegister.status, 429);
+
+    const rateRows = db.prepare('SELECT key_hash FROM customer_rate_limits').all();
+    assert.ok(rateRows.length > 0);
+    for (const row of rateRows) assert.match(row.key_hash, /^[a-f0-9]{64}$/);
+    assert.equal(JSON.stringify(rateRows).includes(email), false);
+    assert.equal(JSON.stringify(rateRows).includes('198.51.100.31'), false);
+    db.close();
+  });
+});
+
+test('authentication errors are generic and audit records do not contain customer contact data', async () => {
+  const { env, db } = createEnv();
+  const email = 'private@example.test';
+  await register(env, email, customerPassword);
+  activate(db, email);
+  const unknown = (await login(env, 'absent@example.test', customerPassword)).response;
+  const wrong = (await login(env, email, 'wrong-password-value')).response;
+  assert.equal(unknown.status, wrong.status);
+  assert.deepEqual(await unknown.json(), await wrong.json());
+
+  const registerUnknown = (await register(env, 'new@example.test', customerPassword)).response;
+  const registerDuplicate = (await register(env, email, customerPassword, '198.51.100.41')).response;
+  assert.equal(registerUnknown.status, registerDuplicate.status);
+  assert.deepEqual(await registerUnknown.json(), await registerDuplicate.json());
+
+  const session = await login(env, email, customerPassword, '198.51.100.45');
+  assert.equal(session.response.status, 200);
+  assert.equal((await worker.fetch(customerRequest('/api/customer/logout', {
+    method: 'POST', cookie: combineCookies(session.sessionCookie, session.csrfCookie), csrf: session.csrfToken
+  }), env)).status, 200);
+
+  const other = await login(env, email, customerPassword, '198.51.100.46');
+  assert.equal(other.response.status, 200);
+  assert.equal((await worker.fetch(customerRequest('/api/customer/sessions/logout-all', {
+    method: 'POST', cookie: combineCookies(other.sessionCookie, other.csrfCookie), csrf: other.csrfToken
+  }), env)).status, 200);
+
+  const audits = db.prepare('SELECT action, entity_type, entity_id FROM customer_audit_logs').all();
+  assert.deepEqual([...new Set(audits.map((row) => row.action))].sort(), [
+    'customer.login', 'customer.login.failed', 'customer.logout', 'customer.register',
+    'customer.register.duplicate', 'customer.session.logout_all'
+  ]);
+  assert.equal(JSON.stringify(audits).includes(email), false);
+  assert.equal(JSON.stringify(audits).includes('example.test'), false);
+  db.close();
+});
+
+test('successful registrations are capped per source address', async () => {
+  const { env, db } = createEnv();
+  const ip = '198.51.100.51';
+  for (let index = 1; index <= 5; index += 1) {
+    const response = (await register(env, `signup-${index}@example.test`, customerPassword, ip)).response;
+    assert.equal(response.status, 200, `signup ${index}`);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 5);
+
+  const sixth = (await register(env, 'signup-6@example.test', customerPassword, ip)).response;
+  assert.equal(sixth.status, 429);
+  assert.deepEqual(await sixth.json(), { error: 'Too many attempts. Try again later.' });
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 5, 'the quota must stop the insert, not only the response');
+  assert.equal((await register(env, 'signup-6@example.test', customerPassword, '198.51.100.52')).response.status, 200);
+
+  for (const row of db.prepare('SELECT key_hash FROM customer_rate_limits').all()) {
+    assert.match(row.key_hash, /^[a-f0-9]{64}$/);
+    assert.equal(JSON.stringify(row).includes(ip), false);
+  }
+  db.close();
+});
+
+test('login throttling follows the account across addresses, delays before locking, and never confirms one', async () => {
+  const { env, db, delays } = createEnv();
+  const email = 'steved@example.test';
+  await register(env, email, customerPassword, '198.51.100.5');
+  activate(db, email);
+  const statuses = [];
+  for (let attempt = 1; attempt <= 24; attempt += 1) {
+    statuses.push((await login(env, email, 'wrong-password-value', `198.51.100.${100 + attempt}`)).response.status);
+  }
+  assert.deepEqual([...new Set(statuses)], [401], 'the raised threshold keeps early attempts a generic rejection');
+  assert.equal(delays.length, 24, 'every failed attempt applies one bounded delay');
+  assert.equal(Math.max(...delays), 2000, 'the delay saturates at the maximum, never higher');
+  assert.ok(delays.every((value) => value >= 250 && value <= 2000));
+  assert.equal((await login(env, email, 'wrong-password-value', '198.51.100.125')).response.status, 429, 'the 25th failure engages the short account lock');
+  assert.equal((await login(env, email, customerPassword, '198.51.100.126')).response.status, 429, 'even the correct password is refused once locked');
+
+  const otherEmail = 'unaffected@example.test';
+  await register(env, otherEmail, customerPassword, '198.51.100.130');
+  activate(db, otherEmail);
+  assert.equal((await login(env, otherEmail, customerPassword, '198.51.100.131')).response.status, 200, 'a different account is untouched by a locked one');
+
+  const unknownStatuses = [];
+  for (let attempt = 1; attempt <= 24; attempt += 1) {
+    unknownStatuses.push((await login(env, 'nobody-here@example.test', 'wrong-password-value', `198.51.100.${140 + attempt}`)).response.status);
+  }
+  assert.deepEqual([...new Set(unknownStatuses)], [401], 'unknown addresses look identical to known ones');
+  assert.equal((await login(env, 'nobody-here@example.test', 'wrong-password-value', '198.51.100.165')).response.status, 429, 'and they lock on the same 25th attempt');
+
+  const rows = db.prepare('SELECT key_hash FROM customer_rate_limits').all();
+  assert.ok(rows.length > 0);
+  assert.equal(JSON.stringify(rows).includes('example.test'), false);
+  assert.equal(JSON.stringify(rows).includes('198.51.100.101'), false);
+  db.close();
+});
+
+test('customer activity prunes stale sessions and rate rows while audit logs are preserved', async () => {
+  await withClock(1_800_000_000_000, async () => {
+    const { env, db } = createEnv();
+    const email = 'prune@example.test';
+    await register(env, email, customerPassword);
+    activate(db, email);
+    const customerId = db.prepare('SELECT id FROM customers WHERE email_normalized = ?').get(email).id;
+    const now = 1_800_000_000_000;
+    const day = 24 * 60 * 60 * 1000;
+    db.prepare('INSERT INTO customer_sessions(id, customer_id, token_hash, created_at, last_seen_at, absolute_expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run('stale-revoked', customerId, 'stale-token-hash', now - 40 * day, now - 40 * day, now - 10 * day, now - 10 * day);
+    db.prepare('INSERT INTO customer_sessions(id, customer_id, token_hash, created_at, last_seen_at, absolute_expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run('recent-revoked', customerId, 'recent-token-hash', now - 2 * day, now - day, now + day, now - 60 * 60 * 1000);
+    db.prepare('INSERT INTO customer_rate_limits(key_hash, failures, window_started_at, locked_until, expires_at) VALUES (?, ?, ?, NULL, ?)')
+      .run('e'.repeat(64), 3, now - 2 * day, now - 60 * 1000);
+    const auditCount = db.prepare('SELECT COUNT(*) AS count FROM customer_audit_logs').get().count;
+
+    assert.equal((await login(env, email, customerPassword, '198.51.100.101')).response.status, 200);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM customer_sessions WHERE id = 'stale-revoked'").get().count, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM customer_sessions WHERE id = 'recent-revoked'").get().count, 1, 'recent revocations stay for support review');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_rate_limits WHERE key_hash = ?').get('e'.repeat(64)).count, 0);
+    assert.ok(db.prepare('SELECT COUNT(*) AS count FROM customer_audit_logs').get().count > auditCount, 'audit logs must never be pruned automatically');
+    db.close();
+  });
+});
+
+test('customerLoginDelayMs doubles per attempt and saturates at two seconds', () => {
+  assert.equal(customerLoginDelayMs(0), 0);
+  assert.equal(customerLoginDelayMs(1), 250);
+  assert.equal(customerLoginDelayMs(2), 500);
+  assert.equal(customerLoginDelayMs(3), 1000);
+  assert.equal(customerLoginDelayMs(4), 2000);
+  assert.equal(customerLoginDelayMs(25), 2000);
+  assert.equal(customerLoginDelayMs(1000), 2000);
+});
+
+test('concurrent registrations cannot exceed the five-per-address daily sign-up quota', async () => {
+  const { env, db } = createEnv();
+  const ip = '198.51.100.160';
+  const results = await Promise.all(Array.from({ length: 20 }, (_, index) =>
+    register(env, `burst-${index}@example.test`, customerPassword, ip).then(({ response }) => response.status)
+  ));
+  assert.equal(results.filter((status) => status === 200).length, 5, 'exactly five reservations win under twenty-way concurrency');
+  assert.equal(results.filter((status) => status === 429).length, 15);
+  assert.equal(new Set(results).size, 2, 'only the success and generic rate-limit responses are returned');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 5, 'never more than five accounts are created');
+  db.close();
+});
+
+test('the account lock is short, releases for the real user, and stays capped at one hour', async () => {
+  const original = Date.now;
+  let clock = 1_800_000_000_000;
+  Date.now = () => clock;
+  try {
+    const { env, db, raw } = createEnv();
+    const email = 'escalate@example.test';
+    await register(env, email, customerPassword, '198.51.100.201');
+    activate(db, email);
+    const lockAhead = () => Math.max(0, ...raw.prepare('SELECT locked_until FROM customer_rate_limits WHERE locked_until IS NOT NULL').all().map((r) => r.locked_until - clock), 0);
+
+    for (let attempt = 1; attempt <= 24; attempt += 1) await login(env, email, 'wrong-password-value', `198.51.100.${210 + attempt}`);
+    assert.equal((await login(env, email, 'wrong-password-value', '198.51.100.235')).response.status, 429);
+    assert.ok(lockAhead() <= 15 * 60 * 1000 + 1000, 'the initial lock is about fifteen minutes');
+    assert.equal((await login(env, email, customerPassword, '198.51.100.236')).response.status, 429, 'a wrong-password burst blocks the right password while locked');
+
+    clock += 16 * 60 * 1000;
+    assert.equal((await login(env, email, customerPassword, '198.51.100.237')).response.status, 200, 'the lock is short, so the real customer gets back in');
+
+    for (let attempt = 1; attempt <= 25; attempt += 1) await login(env, email, 'wrong-password-value', `198.51.100.${240 + attempt}`);
+    assert.ok(lockAhead() <= 60 * 60 * 1000 + 1000, 'a repeated burst never escalates the lock past one hour');
+  } finally {
+    Date.now = original;
+  }
+});
+
+test('failed-login delays are identical for existing and absent emails', async () => {
+  const { env, db } = createEnv();
+  const email = 'known-delay@example.test';
+  await register(env, email, customerPassword, '198.51.100.20');
+  activate(db, email);
+  const known = [];
+  env.CUSTOMER_LOGIN_WAIT = (ms) => { known.push(ms); return Promise.resolve(); };
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
+    assert.equal((await login(env, email, 'wrong-password-value', `198.51.100.${30 + attempt}`)).response.status, 401);
+  }
+  const absent = [];
+  env.CUSTOMER_LOGIN_WAIT = (ms) => { absent.push(ms); return Promise.resolve(); };
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
+    assert.equal((await login(env, 'absent-delay@example.test', 'wrong-password-value', `198.51.100.${40 + attempt}`)).response.status, 401);
+  }
+  assert.deepEqual(known, [250, 500, 1000, 2000, 2000, 2000]);
+  assert.deepEqual(known, absent, 'the delay schedule must not distinguish the two emails');
+  db.close();
+});
+
+test('customer session cleanup uses the expires index instead of a full scan', () => {
+  const { raw, db } = createEnv();
+  const plan = (sql) => raw.prepare('EXPLAIN QUERY PLAN ' + sql).all().map((row) => row.detail).join(' ');
+  const revoked = plan('SELECT id FROM customer_sessions WHERE revoked_at IS NOT NULL AND revoked_at < 1 LIMIT 200');
+  const expired = plan('SELECT id FROM customer_sessions WHERE revoked_at IS NULL AND absolute_expires_at <= 1 LIMIT 200');
+  assert.match(revoked, /USING INDEX idx_customer_sessions_expires/i);
+  assert.match(expired, /USING INDEX idx_customer_sessions_expires/i);
+  assert.doesNotMatch(revoked, /SCAN customer_sessions/i);
+  assert.doesNotMatch(expired, /SCAN customer_sessions/i);
+  const combined = plan('SELECT id FROM customer_sessions WHERE (revoked_at IS NOT NULL AND revoked_at < 1) OR absolute_expires_at <= 1 LIMIT 200');
+  assert.match(combined, /SCAN customer_sessions/i, 'the pre-split predicate is what forced the full scan');
+  db.close();
+});
+
+test('a failed login prunes expired rate rows without touching sessions or accounts', async () => {
+  await withClock(1_800_000_000_000, async () => {
+    const { env, db } = createEnv();
+    const email = 'prunefail@example.test';
+    await register(env, email, customerPassword);
+    activate(db, email);
+    const now = 1_800_000_000_000;
+    const day = 24 * 60 * 60 * 1000;
+    const customerId = db.prepare('SELECT id FROM customers WHERE email_normalized = ?').get(email).id;
+    db.prepare('INSERT INTO customer_rate_limits(key_hash, failures, window_started_at, locked_until, expires_at) VALUES (?, ?, ?, NULL, ?)')
+      .run('f'.repeat(64), 1, now - 2 * day, now - 1000);
+    db.prepare('INSERT INTO customer_sessions(id, customer_id, token_hash, created_at, last_seen_at, absolute_expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL)')
+      .run('keep-session', customerId, 'keep-hash', now, now, now + day);
+    assert.equal((await login(env, email, 'wrong-password-value', '198.51.100.170')).response.status, 401);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_rate_limits WHERE key_hash = ?').get('f'.repeat(64)).count, 0, 'expired rate rows are pruned on the failure path');
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM customer_sessions WHERE id = 'keep-session'").get().count, 1, 'a failed login never prunes sessions');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 1, 'accounts are never pruned');
+    db.close();
+  });
+});
+
+// --- Task 2: email verification, account activation, password recovery, outbox + stub ---------------------
+// These tests exercise the local-only customer email lifecycle against the real in-memory SQLite/D1-compatible
+// harness (SqliteD1 over node:sqlite), including the atomic single-use token claim and the guarded outbox lease.
+// No real Cloudflare D1 was contacted by any test here; every assertion below is local-SQLite evidence only.
+
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+
+function tokenFromLink(link) {
+  const match = /[#&]token=([A-Za-z0-9_-]{20,})/.exec(link || '');
+  if (!match) throw new Error('no token found in link: ' + link);
+  return match[1];
+}
+
+function customerIdOf(db, email) {
+  const row = db.prepare('SELECT id FROM customers WHERE email_normalized = ?').get(email.toLowerCase());
+  if (!row) throw new Error('no customer: ' + email);
+  return row.id;
+}
+
+function openEmailTokens(db, { customerId, purpose }) {
+  return db.prepare(`SELECT id, consumed_at, consumed_by, token_hash FROM customer_email_tokens
+    WHERE consumed_at IS NULL${customerId ? ' AND customer_id = ?' : ''}${purpose ? ' AND purpose = ?' : ''}`)
+    .all(...[customerId, purpose].filter(Boolean));
+}
+
+function outboxRows(db, template) {
+  return template
+    ? db.prepare('SELECT * FROM customer_email_outbox WHERE template = ? ORDER BY created_at, rowid').all(template)
+    : db.prepare('SELECT * FROM customer_email_outbox ORDER BY created_at, rowid').all();
+}
+
+function auditCount(db, action) {
+  return db.prepare('SELECT COUNT(*) AS count FROM customer_audit_logs WHERE action = ?').get(action).count;
+}
+
+// Runs the local outbox worker once and returns the most recently delivered message of a template, so tests can
+// read the emailed link (and its fragment token) exactly as a recipient would.
+async function drain(env, template) {
+  await processCustomerEmailOutbox(env);
+  const delivered = env.CUSTOMER_EMAIL_TEST_SINK.filter((entry) => !template || entry.template === template);
+  if (!delivered.length) throw new Error('no delivered ' + (template || 'email') + ' message in the sink');
+  return delivered[delivered.length - 1];
+}
+
+async function verifyToken(env) {
+  return tokenFromLink((await drain(env, 'verify_email')).message.link);
+}
+
+async function confirmVerify(env, token, ip = '198.51.100.60') {
+  const csrf = await issueCsrf(env, ip);
+  return worker.fetch(customerRequest('/api/customer/verify-email/confirm', { method: 'POST', body: { token }, ip, cookie: csrf.cookie, csrf: csrf.token }), env);
+}
+
+async function resendVerify(env, email, ip = '198.51.100.61') {
+  const csrf = await issueCsrf(env, ip);
+  return worker.fetch(customerRequest('/api/customer/verify-email/request', { method: 'POST', body: { email }, ip, cookie: csrf.cookie, csrf: csrf.token }), env);
+}
+
+async function forgot(env, email, ip = '198.51.100.62') {
+  const csrf = await issueCsrf(env, ip);
+  return worker.fetch(customerRequest('/api/customer/password/forgot', { method: 'POST', body: { email }, ip, cookie: csrf.cookie, csrf: csrf.token }), env);
+}
+
+async function reset(env, token, password, ip = '198.51.100.63') {
+  const csrf = await issueCsrf(env, ip);
+  return worker.fetch(customerRequest('/api/customer/password/reset', { method: 'POST', body: { token, password }, ip, cookie: csrf.cookie, csrf: csrf.token }), env);
+}
+
+// Registers, drains the verification email, and confirms it, leaving the account active through the real path.
+async function activateViaEmail(env, email, password = customerPassword, ip = '198.51.100.64') {
+  const registered = await register(env, email, password, ip);
+  assert.equal(registered.response.status, 200);
+  const token = await verifyToken(env);
+  const confirmed = await confirmVerify(env, token, ip);
+  assert.equal(confirmed.status, 200, 'verification confirm must succeed for a fresh pending token');
+  return token;
+}
+
+async function resetTokenFor(env, email, ip = '198.51.100.65') {
+  assert.equal((await forgot(env, email, ip)).status, 200);
+  return tokenFromLink((await drain(env, 'password_reset')).message.link);
+}
+
+test('registration stores only a token hash and an encrypted outbox message, never the raw token or address', async () => {
+  const { env, db } = createEnv();
+  const email = 'at-rest@example.test';
+  await register(env, email, customerPassword);
+
+  const tokens = db.prepare("SELECT * FROM customer_email_tokens WHERE purpose = 'verify_email'").all();
+  assert.equal(tokens.length, 1);
+  const verify = tokens[0];
+  assert.equal(verify.consumed_at, null);
+  assert.equal(verify.token_hash.length, 64, 'only a SHA-256 hex hash is stored');
+
+  const rows = outboxRows(db, 'verify_email');
+  assert.equal(rows.length, 1, 'a fresh registration queues exactly one verification message');
+  assert.equal(rows[0].status, 'pending');
+  assert.ok(rows[0].encrypted_payload.length > 0);
+  assert.notEqual(rows[0].encryption_key_version, '');
+
+  const message = await decryptEmailPayload(env, rows[0]);
+  const rawToken = tokenFromLink(message.link);
+  assert.equal(await sha256(rawToken), verify.token_hash, 'the linked token hashes to the stored token hash');
+  const allBlobs = JSON.stringify(db.prepare('SELECT * FROM customer_email_tokens').all()) + JSON.stringify(outboxRows(db));
+  assert.equal(allBlobs.includes(rawToken), false, 'raw token must never be persisted');
+  assert.equal(allBlobs.includes(message.to), false, 'recipient must never be persisted in plaintext');
+  assert.equal(allBlobs.includes(email), false, 'address must never appear in plaintext in token or outbox tables');
+  db.close();
+});
+
+test('a valid verification token activates its own account and stamps email_verified_at', async () => {
+  const { env, db } = createEnv();
+  const email = 'confirm-ok@example.test';
+  await register(env, email, customerPassword);
+  const id = customerIdOf(db, email);
+  assert.equal(db.prepare('SELECT status FROM customers WHERE id = ?').get(id).status, 'pending');
+
+  const response = await confirmVerify(env, await verifyToken(env));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, status: 'active' });
+
+  const customer = db.prepare('SELECT status, email_verified_at FROM customers WHERE id = ?').get(id);
+  assert.equal(customer.status, 'active');
+  assert.notEqual(customer.email_verified_at, null, 'email_verified_at is stamped on activation');
+  assert.equal(auditCount(db, 'customer.verify_email'), 1);
+  db.close();
+});
+
+test('a pending customer cannot authenticate until its token is confirmed', async () => {
+  const { env, db } = createEnv();
+  const email = 'gate@example.test';
+  await register(env, email, customerPassword);
+  assert.equal((await login(env, email, customerPassword, '198.51.100.70')).response.status, 401);
+  await confirmVerify(env, await verifyToken(env));
+  assert.equal((await login(env, email, customerPassword, '198.51.100.71')).response.status, 200);
+  db.close();
+});
+
+test('expired and malformed verification tokens fail safely without consuming', async () => {
+  const { env, db } = createEnv();
+  const email = 'expired-token@example.test';
+  await register(env, email, customerPassword);
+  const id = customerIdOf(db, email);
+  const token = await verifyToken(env);
+  db.prepare('UPDATE customer_email_tokens SET expires_at = ?').run(Date.now() - MINUTE);
+
+  assert.equal((await confirmVerify(env, token)).status, 400);
+  assert.equal(db.prepare('SELECT status FROM customers WHERE id = ?').get(id).status, 'pending', 'an expired token never activates');
+  assert.equal(db.prepare('SELECT consumed_at FROM customer_email_tokens').get().consumed_at, null, 'an expired claim fails without consuming the token');
+  assert.equal(openEmailTokens(db, { customerId: id, purpose: 'verify_email' }).length, 1, 'the expired row is left unconsumed');
+
+  for (const bad of [undefined, '', 'short', 'x'.repeat(200), 'has spaces inside', 'bad!chars!here']) {
+    const response = await confirmVerify(env, bad);
+    assert.ok(response.status === 400 || response.status === 415 || response.status === 400, 'malformed tokens are refused');
+  }
+  db.close();
+});
+
+test('a verification token cannot be redeemed twice', async () => {
+  const { env, db } = createEnv();
+  const email = 'single-use@example.test';
+  await register(env, email, customerPassword);
+  const id = customerIdOf(db, email);
+  const token = await verifyToken(env);
+
+  assert.equal((await confirmVerify(env, token)).status, 200);
+  const first = db.prepare('SELECT consumed_at, consumed_by FROM customer_email_tokens').get();
+  assert.equal((await confirmVerify(env, token, '198.51.100.75')).status, 400, 'replay is refused');
+  const second = db.prepare('SELECT consumed_at, consumed_by FROM customer_email_tokens').get();
+  assert.equal(second.consumed_by, first.consumed_by, 'the second attempt must not restamp the token');
+  assert.equal(db.prepare('SELECT status FROM customers WHERE id = ?').get(id).status, 'active');
+  assert.equal(auditCount(db, 'customer.verify_email'), 1, 'a replay never audits a second activation');
+  db.close();
+});
+
+test('a token is bound to one purpose: verify and reset tokens are not interchangeable', async () => {
+  const { env, db } = createEnv();
+  const email = 'purpose@example.test';
+  await activateViaEmail(env, email);
+  const id = customerIdOf(db, email);
+  const newPass = 'a-brand-new-customer-pass';
+
+  const freshVerify = await issueEmailToken(env, { customerId: id, purpose: 'verify_email', ttlMs: 24 * HOUR });
+  const resetWithVerify = await reset(env, freshVerify.rawToken, newPass);
+  assert.equal(resetWithVerify.status, 400, 'a verify token cannot be spent on the reset endpoint');
+  assert.equal(await login(env, email, customerPassword, '198.51.100.80').then((r) => r.response.status), 200, 'the password is untouched');
+
+  const resetToken = await resetTokenFor(env, email);
+  const confirmWithReset = await confirmVerify(env, resetToken);
+  assert.equal(confirmWithReset.status, 400, 'a reset token cannot be spent on the confirm endpoint');
+  assert.equal(openEmailTokens(db, { customerId: id, purpose: 'password_reset' }).length, 1, 'the reset token survives the cross-purpose attempt');
+  assert.equal((await reset(env, resetToken, newPass)).status, 200);
+  db.close();
+});
+
+test('activating one customer never touches another and cannot downgrade an active account', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'own-a@example.test', customerPassword);
+  await register(env, 'own-b@example.test', customerPassword);
+  const idA = customerIdOf(db, 'own-a@example.test');
+  const idB = customerIdOf(db, 'own-b@example.test');
+  const sinkA = env.CUSTOMER_EMAIL_TEST_SINK;
+  await drain(env);
+  const tokenA = tokenFromLink(sinkA.find((entry) => entry.customerId === idA).message.link);
+
+  assert.equal((await confirmVerify(env, tokenA)).status, 200);
+  assert.equal(db.prepare('SELECT status FROM customers WHERE id = ?').get(idA).status, 'active');
+  assert.equal(db.prepare('SELECT status, email_verified_at FROM customers WHERE id = ?').get(idB).status, 'pending', 'the sibling account is untouched');
+
+  const stale = await issueEmailToken(env, { customerId: idB, purpose: 'verify_email', ttlMs: 24 * HOUR });
+  db.prepare("UPDATE customers SET status = 'active', email_verified_at = ? WHERE id = ?").run(1_234, idB);
+  assert.equal((await confirmVerify(env, stale.rawToken)).status, 200);
+  const b = db.prepare('SELECT status, email_verified_at FROM customers WHERE id = ?').get(idB);
+  assert.equal(b.status, 'active', 'a token never moves an already-active account back to pending');
+  assert.equal(b.email_verified_at, 1234, 'email_verified_at is not rewritten by a later activation');
+  db.close();
+});
+
+test('two concurrent confirmations for one token produce exactly one activation', async () => {
+  const { env, db } = createEnv();
+  const email = 'race-confirm@example.test';
+  await register(env, email, customerPassword);
+  const id = customerIdOf(db, email);
+  const token = await verifyToken(env);
+
+  const statuses = await Promise.all([confirmVerify(env, token, '198.51.100.90'), confirmVerify(env, token, '198.51.100.91')]);
+  const codes = statuses.map((r) => r.status).sort();
+  assert.deepEqual(codes, [200, 400], 'exactly one confirmation wins the single-use claim');
+  assert.equal(db.prepare('SELECT status FROM customers WHERE id = ?').get(id).status, 'active');
+  assert.equal(auditCount(db, 'customer.verify_email'), 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_email_tokens WHERE consumed_at IS NOT NULL').get().count, 1);
+  db.close();
+});
+
+test('a GET request never consumes a verification token', async () => {
+  const { env, db } = createEnv();
+  const email = 'get-safe@example.test';
+  await register(env, email, customerPassword);
+  const id = customerIdOf(db, email);
+  const token = await verifyToken(env);
+
+  for (const path of ['/api/customer/verify-email/confirm', '/api/customer/verify-email/confirm?token=' + token]) {
+    const response = await worker.fetch(new Request(root + path, { method: 'GET', headers: { Origin: root } }), env);
+    assert.equal(response.status, 404, 'the confirm endpoint is POST-only');
+  }
+  assert.equal(openEmailTokens(db, { customerId: id, purpose: 'verify_email' }).length, 1, 'a GET leaves the token live');
+  assert.equal(db.prepare('SELECT status FROM customers WHERE id = ?').get(id).status, 'pending');
+  assert.equal((await confirmVerify(env, token)).status, 200, 'the token is still redeemable by POST after a GET');
+  db.close();
+});
+
+test('resend issues a fresh single token, invalidates the previous one, and throttles abuse', async () => {
+  const { env, db } = createEnv();
+  const email = 'resend@example.test';
+  await register(env, email, customerPassword);
+  const id = customerIdOf(db, email);
+  const first = await verifyToken(env);
+
+  assert.equal((await resendVerify(env, email)).status, 200);
+  assert.equal(openEmailTokens(db, { customerId: id, purpose: 'verify_email' }).length, 1, 'resend supersedes the prior token');
+  assert.equal((await confirmVerify(env, first)).status, 400, 'the superseded link no longer works');
+  const total = db.prepare("SELECT COUNT(*) AS count FROM customer_email_tokens WHERE purpose = 'verify_email'").get().count;
+  assert.equal(total, 2, 'register + resend minted two rows, only the newest live');
+
+  const statuses = [];
+  for (let i = 0; i < 9; i += 1) statuses.push((await resendVerify(env, email, '198.51.100.95')).status);
+  assert.equal(statuses.filter((s) => s === 200).length, 8, 'resend throttles the ninth attempt from one address');
+  assert.equal(statuses[8], 429);
+  assert.equal((await resendVerify(env, email, '198.51.100.96')).status, 200, 'throttling is scoped per address');
+
+  const second = tokenFromLink((await drain(env, 'verify_email')).message.link);
+  assert.equal((await confirmVerify(env, second)).status, 200);
+  db.close();
+});
+
+test('forgot returns one uniform response and only queues recovery for active accounts', async () => {
+  const { env, db } = createEnv();
+  await activateViaEmail(env, 'active-forgot@example.test');
+  await register(env, 'pending-forgot@example.test', customerPassword);
+
+  const bodies = {};
+  for (const [label, email] of [['active', 'active-forgot@example.test'], ['pending', 'pending-forgot@example.test'], ['unknown', 'ghost-forgot@example.test']]) {
+    const response = await forgot(env, email, '198.51.100.110');
+    assert.equal(response.status, 200, label + ' forgot status');
+    bodies[label] = await response.json();
+  }
+  assert.deepEqual(bodies.active, bodies.pending);
+  assert.deepEqual(bodies.pending, bodies.unknown, 'the response must not reveal account existence or state');
+
+  assert.equal(outboxRows(db, 'password_reset').length, 1, 'only the active account received a recovery message');
+  assert.equal(outboxRows(db, 'password_reset')[0].customer_id, customerIdOf(db, 'active-forgot@example.test'));
+  assert.equal(openEmailTokens(db, { customerId: customerIdOf(db, 'pending-forgot@example.test'), purpose: 'password_reset' }).length, 0);
+  db.close();
+});
+
+test('recovery floods never lock an account and never write the login-account namespace', async () => {
+  const { env, db } = createEnv();
+  const email = 'recovery-lock@example.test';
+  await activateViaEmail(env, email);
+
+  const statuses = [];
+  for (let i = 0; i < 15; i += 1) statuses.push((await forgot(env, email, '198.51.100.115')).status);
+  assert.deepEqual([...new Set(statuses)], [200], 'recovery never returns a lockout status');
+
+  const accountKey = await keyedHash(hashKey, 'customer-rate:login-account:' + email);
+  assert.equal(db.prepare('SELECT 1 AS hit FROM customer_rate_limits WHERE key_hash = ?').get(accountKey), undefined, 'recovery must not touch the login lock key');
+  assert.equal(db.prepare('SELECT status FROM customers WHERE email_normalized = ?').get(email).status, 'active');
+  assert.equal((await login(env, email, customerPassword, '198.51.100.116')).response.status, 200, 'the customer can still sign in after a recovery flood');
+  db.close();
+});
+
+test('a reset consumes once, re-hashes the password, revokes all sessions, and never auto-signs-in', async () => {
+  const { env, db } = createEnv();
+  const email = 'reset-flow@example.test';
+  await activateViaEmail(env, email);
+  const id = customerIdOf(db, email);
+  const session = await login(env, email, customerPassword, '198.51.100.120');
+  assert.equal(session.response.status, 200);
+
+  const token = await resetTokenFor(env, email);
+  const newPass = 'a-brand-new-customer-pass';
+  const response = await reset(env, token, newPass);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.equal(setCookies(response).some((c) => c.startsWith(CUSTOMER_SESSION_COOKIE + '=')), false, 'reset must not mint a session');
+
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: session.sessionCookie }), env)).status, 401, 'the pre-reset session is revoked');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions WHERE customer_id = ? AND revoked_at IS NULL').get(id).count, 0);
+  assert.equal((await login(env, email, customerPassword, '198.51.100.121')).response.status, 401, 'the old password stops working');
+  assert.equal((await login(env, email, newPass, '198.51.100.122')).response.status, 200, 'the new password works');
+
+  assert.equal(auditCount(db, 'customer.password.reset'), 1);
+  assert.equal(outboxRows(db, 'password_changed').length, 1, 'a change notice is queued for the owner');
+  assert.equal((await reset(env, token, 'yet-another-strong-pass', '198.51.100.123')).status, 400, 'the spent token is rejected on replay');
+  assert.equal((await login(env, email, newPass, '198.51.100.124')).response.status, 200, 'a replay does not change the password again');
+  db.close();
+});
+
+test('re-hashing uses the customer pepper and writes a peppered customer hash', async () => {
+  const { env, db } = createEnv();
+  const email = 'reset-hash@example.test';
+  await activateViaEmail(env, email);
+  const before = db.prepare('SELECT password_hash FROM customers WHERE email_normalized = ?').get(email).password_hash;
+  const token = await resetTokenFor(env, email);
+  assert.equal((await reset(env, token, 'a-brand-new-customer-pass')).status, 200);
+  const after = db.prepare('SELECT password_hash FROM customers WHERE email_normalized = ?').get(email).password_hash;
+  assert.notEqual(after, before);
+  assert.match(after, new RegExp('^' + CUSTOMER_PASSWORD_ALGORITHM.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\$100000\\$'), 'reset reuses the peppered customer hash format');
+  db.close();
+});
+
+test('a new recovery request invalidates the previous recovery token', async () => {
+  const { env, db } = createEnv();
+  const email = 'reset-supersede@example.test';
+  await activateViaEmail(env, email);
+  const id = customerIdOf(db, email);
+
+  const first = await resetTokenFor(env, email, '198.51.100.130');
+  const second = await resetTokenFor(env, email, '198.51.100.131');
+  assert.equal((await reset(env, first, 'a-superseded-old-pass', '198.51.100.132')).status, 400, 'the superseded token no longer works');
+  assert.equal((await reset(env, second, 'a-superseded-new-pass', '198.51.100.133')).status, 200);
+  assert.equal(await login(env, email, 'a-superseded-new-pass', '198.51.100.134').then((r) => r.response.status), 200);
+  assert.equal(openEmailTokens(db, { customerId: id, purpose: 'password_reset' }).length, 0, 'both reset rows end consumed');
+  db.close();
+});
+
+test('two concurrent resets for one token apply the password change exactly once', async () => {
+  const { env, db } = createEnv();
+  const email = 'race-reset@example.test';
+  await activateViaEmail(env, email);
+  const token = await resetTokenFor(env, email);
+
+  const results = await Promise.all([
+    reset(env, token, 'concurrent-reset-pass-one', '198.51.100.140'),
+    reset(env, token, 'concurrent-reset-pass-two', '198.51.100.141')
+  ]);
+  const codes = results.map((r) => r.status).sort();
+  assert.deepEqual(codes, [200, 400], 'exactly one reset wins the single-use claim');
+  assert.equal(auditCount(db, 'customer.password.reset'), 1);
+  assert.equal(outboxRows(db, 'password_changed').length, 1);
+
+  const winner = await Promise.all([
+    login(env, email, 'concurrent-reset-pass-one', '198.51.100.142').then((r) => r.response.status),
+    login(env, email, 'concurrent-reset-pass-two', '198.51.100.143').then((r) => r.response.status)
+  ]);
+  assert.equal(winner.filter((s) => s === 200).length, 1, 'only the winning password is active');
+  db.close();
+});
+
+test('the stub delivers with zero network I/O and the module carries no provider transport', async () => {
+  const source = await readFile(new URL('../worker/src/customer-email.js', import.meta.url), 'utf8');
+  // Concrete transport constructs, not prose words (the module comments legitimately say "resend").
+  for (const forbidden of [/\bfetch\s*\(/, /XMLHttpRequest/, /\brequire\s*\(/, /new\s+Request\s*\(/,
+    /createTransport/, /sendMail/, /\.mail\.send/, /ses\.sendEmail/, /new\s+(?:Resend|SendGrid|Mailgun|SES|NodeMailer)\b/,
+    /import\s+[^\n]*from\s+['"](?:resend|nodemailer|@sendgrid|@sendgrid\/mail|mailgun|aws-sdk|@aws-sdk)/i]) {
+    assert.equal(forbidden.test(source), false, 'email module must contain no transport call matching ' + forbidden);
+  }
+  assert.equal(/EMAIL_MODE\s*!==\s*'stub'/.test(source), true, 'delivery is gated to stub mode');
+
+  const originalFetch = globalThis.fetch;
+  let networkCalls = 0;
+  globalThis.fetch = () => { networkCalls += 1; throw new Error('network must not be used'); };
+  try {
+    const { env, db } = createEnv();
+    const email = 'stub-no-net@example.test';
+    await register(env, email, customerPassword);
+    const message = await drain(env, 'verify_email');
+    assert.equal(message.template, 'verify_email');
+    assert.ok(message.message.link.includes('#token='));
+    assert.equal(networkCalls, 0, 'the whole verification path must not touch fetch');
+    db.close();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('email subsystem fails closed when disabled and rejects any non-stub delivery mode', async () => {
+  const { env, db } = createEnv({ email: false });
+  assert.equal(env.CUSTOMER_EMAIL_ENABLED, undefined);
+  await register(env, 'email-off@example.test', customerPassword);
+  assert.equal(outboxRows(db).length, 0, 'a disabled subsystem queues nothing');
+  assert.equal(openEmailTokens(db, { purpose: 'verify_email' }).length, 1, 'the token still exists for a later activation stage');
+  for (const [path, body] of [['/api/customer/verify-email/request', { email: 'email-off@example.test' }],
+    ['/api/customer/verify-email/confirm', { token: 'x'.repeat(40) }],
+    ['/api/customer/password/forgot', { email: 'email-off@example.test' }],
+    ['/api/customer/password/reset', { token: 'x'.repeat(40), password: customerPassword }]]) {
+    const csrf = await issueCsrf(env);
+    const response = await worker.fetch(customerRequest(path, { method: 'POST', body, cookie: csrf.cookie, csrf: csrf.token }), env);
+    assert.equal(response.status, 404, path + ' must be closed when email is disabled');
+  }
+
+  await assert.rejects(processCustomerEmailOutbox({ ...env, EMAIL_MODE: 'resend' }), (error) => error.status === 500);
+  await assert.rejects(queueCustomerEmail({ ...env, EMAIL_MODE: 'smtp' }, { customerId: 'x', template: 'verify_email', idempotencyKey: 'k', message: { to: 'a@b.test' } }), (error) => error.status === 500);
+  await assert.rejects(processCustomerEmailOutbox({ ...env, ENCRYPTION_KEY_VERSION: undefined }), (error) => error.status === 500);
+  db.close();
+});
+
+test('a delivery retry reuses the same message and idempotency key without minting a new token', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'retry@example.test', customerPassword);
+  const row = outboxRows(db, 'verify_email')[0];
+  const idempotency = row.idempotency_key;
+  const beforeTokens = db.prepare("SELECT COUNT(*) AS count FROM customer_email_tokens WHERE purpose = 'verify_email'").get().count;
+
+  db.prepare("UPDATE customer_email_outbox SET status = 'processing', attempt_count = 1, lease_until = ? WHERE id = ?").run(Date.now() - 1000, row.id);
+  const result = await processCustomerEmailOutbox(env);
+  assert.equal(result.delivered, 1);
+  const after = outboxRows(db, 'verify_email')[0];
+  assert.equal(after.idempotency_key, idempotency);
+  assert.equal(after.status, 'accepted');
+  assert.equal(after.attempt_count, 2, 'the lease-expired row counts a second attempt');
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM customer_email_tokens WHERE purpose = 'verify_email'").get().count, beforeTokens, 'a retry never issues a new token');
+  db.close();
+});
+
+test('concurrent outbox workers cannot both claim the same message', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'double-claim@example.test', customerPassword);
+  const before = env.CUSTOMER_EMAIL_TEST_SINK.length;
+  await Promise.all([processCustomerEmailOutbox(env), processCustomerEmailOutbox(env)]);
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length - before, 1, 'exactly one worker delivers');
+  const after = outboxRows(db, 'verify_email')[0];
+  assert.equal(after.status, 'accepted');
+  assert.equal(after.attempt_count, 1);
+  db.close();
+});
+
+test('a transient delivery fault reuses the row, backs off, and retires past the attempt budget', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'transient@example.test', customerPassword);
+  const row = outboxRows(db, 'verify_email')[0];
+  env.CUSTOMER_EMAIL_STUB_HOOK = () => { throw new Error('transient delivery fault'); };
+  const before = env.CUSTOMER_EMAIL_TEST_SINK.length;
+
+  for (let attempt = 1; attempt <= 8; attempt += 1) {
+    db.prepare("UPDATE customer_email_outbox SET status = 'pending', next_attempt_at = ? WHERE id = ?").run(Date.now() - 1, row.id);
+    await processCustomerEmailOutbox(env);
+    const current = db.prepare('SELECT status, encrypted_payload FROM customer_email_outbox WHERE id = ?').get(row.id);
+    if (attempt < 8) {
+      assert.equal(current.status, 'pending', 'an early fault keeps the message retryable');
+      assert.ok(current.encrypted_payload.length > 0, 'the payload survives for the next attempt');
+    } else {
+      assert.equal(current.status, 'failed', 'the message retires once the budget is exhausted');
+      assert.equal(current.encrypted_payload, '', 'retirement erases the ciphertext');
+    }
+  }
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, before, 'a faulting stub never records a delivery');
+  db.close();
+});
+
+test('accepted and expired messages erase the ciphertext and keep only sanitized metadata', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'erase@example.test', customerPassword);
+  const row = outboxRows(db, 'verify_email')[0];
+  const id = customerIdOf(db, 'erase@example.test');
+  const staleNow = Date.now() - 25 * HOUR;
+  await queueCustomerEmail(env, { customerId: id, template: 'password_reset', idempotencyKey: 'password_reset:stale', message: { to: 'erase@example.test', subject: 's', body: 'b', link: root + '#token=stale' }, now: staleNow });
+
+  await processCustomerEmailOutbox(env);
+  const accepted = db.prepare('SELECT status, encrypted_payload, accepted_at, attempt_count FROM customer_email_outbox WHERE id = ?').get(row.id);
+  assert.equal(accepted.status, 'accepted');
+  assert.equal(accepted.encrypted_payload, '', 'the payload is erased after acceptance');
+  assert.notEqual(accepted.accepted_at, null);
+  await assert.rejects(decryptEmailPayload(env, { encrypted_payload: accepted.encrypted_payload, encryption_key_version: 'v1' }), (error) => error.status === 500);
+
+  const expired = db.prepare("SELECT status, encrypted_payload FROM customer_email_outbox WHERE idempotency_key = 'password_reset:stale'").get();
+  assert.equal(expired.status, 'expired', 'a stale undelivered message expires');
+  assert.equal(expired.encrypted_payload, '', 'expiry also erases the ciphertext');
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.filter((entry) => entry.template === 'password_reset').length, 0, 'the expired message was never delivered');
+  db.close();
+});
+
+test('raw tokens and addresses never leak into responses, audits, or the rate-limit table', async () => {
+  const { env, db } = createEnv();
+  const email = 'leak-check@example.test';
+  const verifyTokenValue = await activateViaEmail(env, email);
+  const id = customerIdOf(db, email);
+  const resetTokenValue = await resetTokenFor(env, email);
+  const resetResponse = await reset(env, resetTokenValue, 'a-brand-new-customer-pass');
+  assert.deepEqual(await resetResponse.json(), { ok: true });
+
+  const dump = ['customers', 'customer_sessions', 'customer_email_tokens', 'customer_email_outbox', 'customer_audit_logs', 'customer_rate_limits']
+    .map((table) => JSON.stringify(db.prepare('SELECT * FROM ' + table).all())).join('');
+  assert.equal(dump.includes(verifyTokenValue), false, 'raw verify token must not be stored');
+  assert.equal(dump.includes(resetTokenValue), false, 'raw reset token must not be stored');
+  assert.equal(JSON.stringify(db.prepare('SELECT * FROM customer_audit_logs').all()).includes('@'), false, 'audits carry no email addresses');
+  assert.equal(JSON.stringify(await confirmVerify(env, 'x'.repeat(40)).then((r) => r.json())).includes(verifyTokenValue), false);
+  assert.equal(id.length >= 16, true);
+  db.close();
+});
+
+test('email endpoints enforce the customer CSRF and Origin checks like the rest of the surface', async () => {
+  const { env, db } = createEnv();
+  const email = 'email-csrf@example.test';
+  await register(env, email, customerPassword);
+  const id = customerIdOf(db, email);
+  const token = await verifyToken(env);
+  const csrf = await issueCsrf(env);
+
+  const noCsrf = await worker.fetch(customerRequest('/api/customer/verify-email/confirm', { method: 'POST', body: { token }, ip: '198.51.100.150' }), env);
+  assert.equal(noCsrf.status, 403);
+  const wrongOrigin = await worker.fetch(customerRequest('/api/customer/verify-email/confirm', { method: 'POST', body: { token }, origin: 'https://evil.example', cookie: csrf.cookie, csrf: csrf.token, ip: '198.51.100.150' }), env);
+  assert.equal(wrongOrigin.status, 403);
+  assert.equal(openEmailTokens(db, { customerId: id, purpose: 'verify_email' }).length, 1, 'a refused request leaves the token unconsumed');
+
+  const adminCsrf = await worker.fetch(new Request(root + '/api/auth/csrf', { headers: { Origin: root } }), env);
+  const adminToken = (await adminCsrf.json()).csrfToken;
+  const adminCookie = cookieValue(adminCsrf, '__Host-zarbang_csrf');
+  const crossSurface = await worker.fetch(customerRequest('/api/customer/verify-email/confirm', { method: 'POST', body: { token }, cookie: adminCookie, csrf: adminToken, ip: '198.51.100.151' }), env);
+  assert.equal(crossSurface.status, 403, 'an admin CSRF token must not authorize a customer email endpoint');
+  assert.equal(adminCookie.split('=')[0], '__Host-zarbang_csrf', 'the admin cookie namespace is unchanged');
+  db.close();
+});
+
+function stubAssets() {
+  return { ASSETS: { fetch: async (request) => new Response('served:' + new URL(request.url).pathname, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }) } };
+}
+
+test('the /account/ email-link surface is worker-hosted, noindex, and never consumes a token on GET', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'account-page@example.test', customerPassword);
+  const serveEnv = { ...env, ...stubAssets() };
+  for (const path of ['/account/', '/account/verify', '/account/reset', '/account/account.js', '/account/account.css']) {
+    const response = await worker.fetch(new Request(root + path), serveEnv);
+    assert.equal(response.status, 200, path);
+    assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, nofollow', path + ' must stay out of search');
+    assert.match(response.headers.get('Content-Security-Policy') || '', /script-src 'self'/, path + ' needs the restrictive CSP');
+  }
+  assert.equal((await worker.fetch(new Request(root + '/account/secret'), serveEnv)).status, 404);
+  assert.equal((await worker.fetch(new Request(root + '/account/admin'), serveEnv)).status, 404, 'the allowlist must not expose arbitrary account paths');
+  assert.equal(openEmailTokens(db, { purpose: 'verify_email' }).length, 1, 'serving the page never consumes the token');
+  assert.equal(db.prepare('SELECT status FROM customers').get().status, 'pending', 'a page load never activates an account');
+  db.close();
+});
+
+test('account page assets are CSP-safe, token-in-fragment only, and never submit on load', async () => {
+  const dir = new URL('../worker/_public/account/', import.meta.url);
+  const html = await readFile(new URL('index.html', dir), 'utf8');
+  const js = await readFile(new URL('account.js', dir), 'utf8');
+  const css = await readFile(new URL('account.css', dir), 'utf8');
+  for (const [name, text] of [['index.html', html], ['account.js', js], ['account.css', css]]) {
+    assert.notEqual(text.charCodeAt(0), 0xFEFF, name + ' must be UTF-8 without BOM');
+    assert.ok(text.length > 0, name + ' must not be empty');
+  }
+  assert.equal(/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i.test(html), false, 'no inline scripts');
+  assert.equal(/\son[a-z]+\s*=/i.test(html), false, 'no inline event handlers');
+  assert.equal(/javascript:/i.test(html), false, 'no javascript: URLs');
+  assert.match(html, /<link[^>]+href="\/account\/account\.css"/);
+  assert.match(html, /<script[^>]+src="\/account\/account\.js"[^>]*defer/i);
+  assert.match(html, /<meta[^>]+name="robots"[^>]+content="noindex, nofollow"/i);
+  assert.match(html, /<form id="verify-form" hidden/, 'the verify form must start hidden so nothing posts until JS + a click');
+  assert.match(html, /<form id="reset-form" hidden/);
+
+  assert.ok((js.match(/method:\s*'POST'/g) || []).length >= 1, 'the token submission must use POST');
+  assert.ok((js.match(/\bpost\(/g) || []).length >= 2, 'both the confirm and reset flows go through the POST helper');
+  assert.match(js, /history\.replaceState/, 'the fragment token is stripped from the URL');
+  assert.match(js, /verify-email\/confirm/);
+  assert.match(js, /password\/reset/);
+  assert.equal(/innerHTML/.test(js), false, 'the page must not use innerHTML');
+  assert.equal(/fetch\([^)]*[?#][^)]*token/i.test(js), false, 'the token must never be placed in a GET/query URL');
+  assert.match(css, /\.acct-card/);
+});
