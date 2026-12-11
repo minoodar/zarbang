@@ -910,6 +910,12 @@ async function serveAssets(request, env) {
   // Customer email-link surface (verification + password reset). Worker-hosted like the admin, never copied to
   // Pages, and kept out of search indexes because its links carry single-use tokens in the URL fragment.
   if (path === '/account/' || path.startsWith('/account/')) {
+    // Serve the account page only when the customer surface is actually live (local environment with customer auth
+    // and email enabled). The three flags stay independent for the APIs; this view needs auth+email because every
+    // action on it calls those endpoints. When the service is disabled the page is a plain 404 rather than a form
+    // that can only fail, so a visible page always means an enabled service.
+    const customerLive = env.ENVIRONMENT === 'local' && env.CUSTOMER_AUTH_ENABLED === 'true' && env.CUSTOMER_EMAIL_ENABLED === 'true';
+    if (!customerLive) return json({ error: 'Not found' }, 404);
     const assets = new Set(['/account/index.html', '/account/account.css', '/account/account.js']);
     const views = new Set(['/account/', '/account/verify', '/account/reset']);
     let assetPath = null;

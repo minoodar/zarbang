@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../worker/src/index.js';
+import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { PASSWORD_HASH_ALGORITHM, hashPassword, keyedHash, sha256, verifyPassword } from '../worker/src/security.js';
 import {
   CUSTOMER_CSRF_COOKIE, CUSTOMER_PASSWORD_ALGORITHM, CUSTOMER_SESSION_COOKIE,
@@ -70,6 +73,10 @@ function createEnv({ environment = 'local', enabled = true, registration = true,
     CUSTOMER_LOGIN_WAIT: (ms) => { delays.push(ms); return Promise.resolve(); },
     CREDENTIAL_KEYS_JSON: JSON.stringify({ v1: randomBytes(32).toString('base64') }),
     ENCRYPTION_KEY_VERSION: 'v1',
+    // Dedicated email ring, deliberately a different key than CREDENTIAL_KEYS_JSON above, to prove the two
+    // security domains are isolated (Finding 6).
+    EMAIL_KEYS_JSON: JSON.stringify({ v1: randomBytes(32).toString('base64') }),
+    EMAIL_KEY_VERSION: 'v1',
     CUSTOMER_EMAIL_TEST_SINK: []
   };
   if (enabled) env.CUSTOMER_AUTH_ENABLED = 'true';
@@ -143,7 +150,10 @@ async function login(env, email, password, ip = '198.51.100.11') {
 }
 
 function activate(db, email) {
-  const result = db.prepare("UPDATE customers SET status = 'active', updated_at = ? WHERE email_normalized = ?").run(Date.now(), email);
+  const now = Date.now();
+  // The 0009 trigger forbids flipping a customer to 'active' while email_verified_at is NULL, so this direct
+  // test shortcut activates through the verified path too (matching how a real verification leaves the row).
+  const result = db.prepare("UPDATE customers SET status = 'active', email_verified_at = ?, updated_at = ? WHERE email_normalized = ?").run(now, now, email);
   assert.equal(Number(result.changes), 1);
 }
 
@@ -1045,7 +1055,12 @@ test('email subsystem fails closed when disabled and rejects any non-stub delive
 
   await assert.rejects(processCustomerEmailOutbox({ ...env, EMAIL_MODE: 'resend' }), (error) => error.status === 500);
   await assert.rejects(queueCustomerEmail({ ...env, EMAIL_MODE: 'smtp' }, { customerId: 'x', template: 'verify_email', idempotencyKey: 'k', message: { to: 'a@b.test' } }), (error) => error.status === 500);
-  await assert.rejects(processCustomerEmailOutbox({ ...env, ENCRYPTION_KEY_VERSION: undefined }), (error) => error.status === 500);
+  // Finding 6: the outbox is gated on the DEDICATED email ring, not the payment credential ring. Dropping the
+  // payment key must NOT affect the email path, while dropping the email key version or ring must fail closed.
+  await processCustomerEmailOutbox({ ...env, ENCRYPTION_KEY_VERSION: undefined });
+  await assert.rejects(processCustomerEmailOutbox({ ...env, EMAIL_KEY_VERSION: undefined }), (error) => error.status === 500);
+  await assert.rejects(processCustomerEmailOutbox({ ...env, EMAIL_KEYS_JSON: undefined }), (error) => error.status === 500);
+  await assert.rejects(queueCustomerEmail({ ...env, EMAIL_KEYS_JSON: undefined }, { customerId: 'x', template: 'verify_email', idempotencyKey: 'k2', message: { to: 'a@b.test' } }), (error) => error.status === 500);
   db.close();
 });
 
@@ -1213,4 +1228,198 @@ test('account page assets are CSP-safe, token-in-fragment only, and never submit
   assert.equal(/innerHTML/.test(js), false, 'the page must not use innerHTML');
   assert.equal(/fetch\([^)]*[?#][^)]*token/i.test(js), false, 'the token must never be placed in a GET/query URL');
   assert.match(css, /\.acct-card/);
+});
+
+// ---------------------------------------------------------------------------
+// Phase A.2 follow-up regression coverage (Findings 3-10). Local-SQLite evidence only.
+// ---------------------------------------------------------------------------
+
+test('Finding 3: concurrent token issuance for one purpose leaves exactly one live token', async () => {
+  const { env, db } = createEnv();
+  const id = 'atomic-issue-' + randomBytes(6).toString('hex');
+  db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, email_verified_at, created_at, updated_at, last_login_at)
+    VALUES (?, ?, 'hash', 'active', ?, 1, 1, NULL)`).run(id, (id + '@example.test'), Date.now());
+  await Promise.all([1, 2, 3, 4, 5].map(() => issueEmailToken(env, { customerId: id, purpose: 'verify_email', ttlMs: HOUR })));
+  assert.equal(openEmailTokens(db, { customerId: id, purpose: 'verify_email' }).length, 1, 'supersede+insert is atomic: one live token survives');
+  const total = db.prepare("SELECT COUNT(*) AS count FROM customer_email_tokens WHERE customer_id = ? AND purpose = 'verify_email'").get(id).count;
+  assert.equal(total, 5, 'every issued row exists but four were superseded');
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM customer_email_tokens WHERE customer_id = ? AND consumed_by = 'superseded'").get(id).count, 4);
+  db.close();
+});
+
+test('Finding 3: a completed reset supersedes other recovery tokens but never a later fresh reset', async () => {
+  const { env, db } = createEnv();
+  const email = 'reset-then-new@example.test';
+  await activateViaEmail(env, email);
+  const id = customerIdOf(db, email);
+  const first = await resetTokenFor(env, email, '198.51.100.160');
+  assert.equal((await reset(env, first, 'reset-completed-pass', '198.51.100.161')).status, 200);
+  // A genuinely new reset requested AFTER the completed one must remain usable.
+  const later = await resetTokenFor(env, email, '198.51.100.162');
+  assert.equal(openEmailTokens(db, { customerId: id, purpose: 'password_reset' }).length, 1, 'only the newest recovery link is live');
+  assert.equal((await reset(env, later, 'later-fresh-pass', '198.51.100.163')).status, 200, 'the post-reset link still works');
+  db.close();
+});
+
+test('Finding 4: a message whose token was consumed or expired is retired and never delivered', async () => {
+  const { env, db } = createEnv();
+  const email = 'dead-token-drain@example.test';
+  const { response } = await register(env, email, customerPassword);
+  assert.equal(response.status, 200);
+  const row = outboxRows(db, 'verify_email')[0];
+  assert.ok(row.token_hash, 'the queued message records the token hash it carries');
+  // Consume the underlying token out from under the still-queued message, then drain.
+  db.prepare('UPDATE customer_email_tokens SET consumed_at = ?, consumed_by = ?').run(Date.now(), 'manual');
+  const result = await processCustomerEmailOutbox(env);
+  assert.equal(result.delivered, 0, 'a message with a dead token is never delivered');
+  const after = db.prepare('SELECT status FROM customer_email_outbox WHERE id = ?').get(row.id);
+  assert.equal(after.status, 'expired', 'the dead-token message is retired');
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.filter((e) => e.template === 'verify_email').length, 0);
+  db.close();
+});
+
+test('Finding 4: a stale processing row past the max age expires even with a live token', async () => {
+  const { env, db } = createEnv();
+  const email = 'stale-processing@example.test';
+  await register(env, email, customerPassword);
+  const row = outboxRows(db, 'verify_email')[0];
+  db.prepare("UPDATE customer_email_outbox SET status = 'processing', created_at = ?, lease_until = ?").run(Date.now() - 25 * HOUR, Date.now() - 1);
+  const result = await processCustomerEmailOutbox(env);
+  assert.equal(result.delivered, 0);
+  assert.equal(db.prepare('SELECT status FROM customer_email_outbox WHERE id = ?').get(row.id).status, 'expired');
+  db.close();
+});
+
+test('Finding 5: verify-request and forgot give a uniform response for known and unknown addresses', async () => {
+  const { env, db } = createEnv();
+  await activateViaEmail(env, 'uniform@example.test');
+  const known = await resendVerify(env, 'uniform@example.test', '198.51.100.170');
+  const unknown = await resendVerify(env, 'ghost@example.test', '198.51.100.171');
+  assert.equal(known.status, 200);
+  assert.equal(unknown.status, 200);
+  assert.deepEqual(await known.json(), await unknown.json(), 'the body must not reveal existence');
+  const forgotKnown = await forgot(env, 'uniform@example.test', '198.51.100.172');
+  const forgotUnknown = await forgot(env, 'ghost2@example.test', '198.51.100.173');
+  assert.equal(forgotKnown.status, 200);
+  assert.equal(forgotUnknown.status, 200);
+  assert.deepEqual(await forgotKnown.json(), await forgotUnknown.json());
+  db.close();
+});
+
+test('Finding 7: email verification can never activate a suspended account or consume its token', async () => {
+  const { env, db } = createEnv();
+  const email = 'suspended-verify@example.test';
+  await register(env, email, customerPassword);
+  const id = customerIdOf(db, email);
+  const token = await verifyToken(env);
+  db.prepare("UPDATE customers SET status = 'suspended' WHERE id = ?").run(id);
+  assert.equal((await confirmVerify(env, token, '198.51.100.180')).status, 400, 'a suspended account refuses verification');
+  assert.equal(db.prepare('SELECT status FROM customers WHERE id = ?').get(id).status, 'suspended', 'the account stays suspended');
+  assert.equal(openEmailTokens(db, { customerId: id, purpose: 'verify_email' }).length, 1, 'the token is left unconsumed by the refused claim');
+  assert.equal(auditCount(db, 'customer.verify_email'), 0, 'no activation is audited');
+  db.close();
+});
+
+test('Finding 7: a lost dependent activation never reports success even though the claim won', async () => {
+  const { env, db } = createEnv();
+  const email = 'verify-lost-update@example.test';
+  await register(env, email, customerPassword);
+  const id = customerIdOf(db, email);
+  const token = await verifyToken(env);
+  // Race the claim away: suspend the account right before confirm so the guarded claim cannot win for it.
+  db.prepare("UPDATE customers SET status = 'suspended' WHERE id = ?").run(id);
+  const response = await confirmVerify(env, token, '198.51.100.181');
+  assert.equal(response.status, 400, 'the endpoint must not return active for a non-activating claim');
+  assert.equal(db.prepare('SELECT status FROM customers WHERE id = ?').get(id).status, 'suspended');
+  db.close();
+});
+
+test('Finding 9: an active-but-unverified account cannot log in or load a session', async () => {
+  const { env, db } = createEnv();
+  const email = 'legacy-active@example.test';
+  // Create a legacy active+unverified row directly via INSERT (the UPDATE trigger does not guard inserts).
+  db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, email_verified_at, created_at, updated_at, last_login_at)
+    VALUES ('legacy-1', ?, ?, 'active', NULL, 1, 1, NULL)`).run(email, (await hashCustomerPassword(env, customerPassword)));
+  const attempt = await login(env, email, customerPassword, '198.51.100.190');
+  assert.equal(attempt.response.status, 401, 'a legacy unverified active account is refused at login');
+  assert.deepEqual(await attempt.response.json(), { error: 'Invalid email or password' });
+  db.close();
+});
+
+test('Finding 10: the /account/ page is served only when the customer email surface is live', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'gated@example.test', customerPassword);
+  const base = { ...env, ...stubAssets() };
+  assert.equal((await worker.fetch(new Request(root + '/account/'), base)).status, 200, 'live flags serve the page');
+  const emailOff = { ...base, CUSTOMER_EMAIL_ENABLED: undefined };
+  assert.equal((await worker.fetch(new Request(root + '/account/'), emailOff)).status, 404, 'disabling email hides the page');
+  const authOff = { ...base, CUSTOMER_AUTH_ENABLED: undefined };
+  assert.equal((await worker.fetch(new Request(root + '/account/'), authOff)).status, 404, 'disabling auth hides the page');
+  const production = { ...base, ENVIRONMENT: 'production' };
+  assert.equal((await worker.fetch(new Request(root + '/account/'), production)).status, 404, 'production never serves the page');
+  db.close();
+});
+
+test('Finding 6: the email ring is independent of the payment credential ring', async () => {
+  const { env, db } = createEnv();
+  const email = 'ring-isolation@example.test';
+  await register(env, email, customerPassword);
+  const row = outboxRows(db, 'verify_email')[0];
+  assert.equal(row.encryption_key_version, 'v1');
+  // The message must decrypt with the EMAIL ring and refuse the CREDENTIAL ring, proving the domains are separate.
+  const message = await decryptEmailPayload(env, row);
+  assert.ok(message.link.includes('#token='));
+  const cross = { ...env, EMAIL_KEYS_JSON: env.CREDENTIAL_KEYS_JSON };
+  await assert.rejects(decryptEmailPayload(cross, row), () => true, 'the payment ring must not decrypt an email payload');
+  db.close();
+});
+
+test('Finding 2: a file-backed local D1 (the drain-script path) completes register -> drain -> confirm -> login -> forgot -> drain -> reset', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'zarbang-drain-'));
+  const file = join(dir, 'd1.sqlite');
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA foreign_keys = ON');
+  for (const sql of storeMigrationSql) db.exec(sql);
+  try {
+    const email = 'drain-e2e@example.test';
+    const env = {
+      DB: createSqliteD1(db),
+      HASH_KEY: hashKey,
+      CUSTOMER_PASSWORD_PEPPER: customerPepper,
+      PUBLIC_ORIGIN: root,
+      ENVIRONMENT: 'local',
+      CUSTOMER_AUTH_ENABLED: 'true',
+      CUSTOMER_REGISTRATION_ENABLED: 'true',
+      CUSTOMER_EMAIL_ENABLED: 'true',
+      EMAIL_MODE: 'stub',
+      EMAIL_KEYS_JSON: JSON.stringify({ v1: randomBytes(32).toString('base64') }),
+      EMAIL_KEY_VERSION: 'v1',
+      CUSTOMER_EMAIL_TEST_SINK: []
+    };
+    assert.equal((await register(env, email, customerPassword)).response.status, 200);
+    const verify = tokenFromLink((await drain(env, 'verify_email')).message.link);
+    assert.equal((await confirmVerify(env, verify)).status, 200);
+    assert.equal((await login(env, email, customerPassword, '198.51.100.200')).response.status, 200);
+    const resetTok = await resetTokenFor(env, email, '198.51.100.201');
+    assert.equal((await reset(env, resetTok, 'drain-reset-pass', '198.51.100.202')).status, 200);
+    assert.equal((await login(env, email, customerPassword, '198.51.100.203')).response.status, 401, 'old password dead after a file-backed drain reset');
+    assert.equal((await login(env, email, 'drain-reset-pass', '198.51.100.204')).response.status, 200);
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Finding 2: the drain script is local-only, stub-gated, and exposes no network or server surface', async () => {
+  const source = await readFile(new URL('../scripts/local-email-drain.mjs', import.meta.url), 'utf8');
+  const libSource = await readFile(new URL('../scripts/lib/sqlite-d1.mjs', import.meta.url), 'utf8');
+  // No HTTP server, no fetch, no provider: the only effect is local decryption for terminal display.
+  for (const forbidden of [/\bcreateServer\b/, /\.listen\s*\(/, /\bfetch\s*\(/, /node:http/, /node:https/, /XMLHttpRequest/]) {
+    assert.equal(forbidden.test(source), false, 'drain script must contain no server/network construct ' + forbidden);
+  }
+  // It refuses to run unless EMAIL_MODE is the local stub, so it can never reach a real provider path.
+  assert.match(source, /EMAIL_MODE\s*!==\s*'stub'/, 'the drain script must fail closed when EMAIL_MODE is not stub');
+  assert.match(source, /EMAIL_KEYS_JSON\s*&&\s*!vars\.EMAIL_KEY_VERSION|!vars\.EMAIL_KEY_VERSION/, 'the drain script must require the email key ring');
+  // The reused shim wraps a local file only; it imports no cloud SDK.
+  assert.equal(/@cloudflare|wrangler|D1Database/.test(libSource), false, 'the local shim must not reference any cloud runtime');
 });

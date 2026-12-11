@@ -43,6 +43,21 @@ test('local customer setup appends every key once without touching existing sett
   assert.equal(emailMode[1], 'stub', 'local delivery must be pinned to the stub');
   assert.equal((afterFirst.match(/EMAIL_MODE/g) || []).length, 1);
 
+  // Finding 6: the setup script must provision a DEDICATED email key ring (version + JSON ring), distinct from the
+  // payment CREDENTIAL_KEYS_JSON ring already present, and pin the version so decrypt stays version-aware.
+  const emailVersion = afterFirst.match(/^EMAIL_KEY_VERSION=(.+)$/m);
+  assert.ok(emailVersion, 'EMAIL_KEY_VERSION must be appended');
+  assert.equal(emailVersion[1], 'v1');
+  const emailRing = afterFirst.match(/^EMAIL_KEYS_JSON=(.+)$/m);
+  assert.ok(emailRing, 'EMAIL_KEYS_JSON must be appended');
+  assert.equal(first.stdout.includes(emailRing[1]), false, 'the email key must never be printed');
+  const ring = JSON.parse(emailRing[1]);
+  assert.equal(Object.keys(ring).length, 1, 'a single local email key is generated');
+  assert.match(ring.v1, /^[A-Za-z0-9+/]{43,}={0,2}$/, 'the email key must be a base64 32-byte value');
+  assert.notEqual(emailRing[1], 'existing-ring', 'the email ring must differ from the payment credential ring');
+  assert.equal((afterFirst.match(/EMAIL_KEYS_JSON/g) || []).length, 1);
+  assert.equal((afterFirst.match(/EMAIL_KEY_VERSION/g) || []).length, 1);
+
   const second = runSetup(file);
   assert.equal(second.status, 0, second.stderr);
   assert.equal(await readFile(file, 'utf8'), afterFirst, 'a second run must be idempotent');

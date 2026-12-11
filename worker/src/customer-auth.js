@@ -416,7 +416,7 @@ async function issueVerificationToken(env, { customerId, email, origin, now = Da
   const { rawToken, tokenHash } = await issueEmailToken(env, { customerId, purpose: 'verify_email', ttlMs: CUSTOMER_VERIFY_TTL_MS, now });
   if (env.CUSTOMER_EMAIL_ENABLED !== 'true') return;
   const message = renderEmailMessage(env, { purpose: 'verify_email', email, rawToken, origin });
-  await queueCustomerEmail(env, { customerId, template: 'verify_email', idempotencyKey: 'verify_email:' + tokenHash, message, now });
+  await queueCustomerEmail(env, { customerId, template: 'verify_email', idempotencyKey: 'verify_email:' + tokenHash, tokenHash, message, now });
 }
 
 async function loginCustomer(request, env) {
@@ -429,11 +429,13 @@ async function loginCustomer(request, env) {
   const accountKey = await customerRateKey(env, 'login-account', email);
   await assertCustomerRateNotLocked(env, accountKey);
   const password = validatePassword(body.password);
-  const row = await env.DB.prepare(`SELECT id, password_hash, status, created_at, updated_at, last_login_at
+  const row = await env.DB.prepare(`SELECT id, password_hash, status, email_verified_at, created_at, updated_at, last_login_at
     FROM customers WHERE email_normalized = ? LIMIT 1`).bind(email).first();
   const verified = await verifyCustomerPassword(env, password, row ? row.password_hash : DUMMY_PASSWORD_HASH);
 
-  if (!verified || !row || row.status !== 'active') {
+  // An account is only usable when it is both active AND has completed email verification; this also covers any
+  // legacy active row that predates email_verified_at, which can never sign in until it re-verifies.
+  if (!verified || !row || row.status !== 'active' || row.email_verified_at == null) {
     const now = Date.now();
     await recordCustomerLoginIpFailure(env, ipKey);
     await auditCustomer(env, 'customer.login.failed', row ? row.id : null);
@@ -484,7 +486,7 @@ export async function getCustomerSession(request, env) {
   if (!token || token.length > 120) return null;
   const tokenHash = await keyedHash(env.HASH_KEY, CUSTOMER_SESSION_NAMESPACE + token);
   const row = await env.DB.prepare(`SELECT s.id, s.customer_id, s.created_at, s.last_seen_at, s.absolute_expires_at, s.revoked_at,
-      c.email_normalized, c.status, c.created_at AS customer_created_at, c.last_login_at
+      c.email_normalized, c.status, c.email_verified_at, c.created_at AS customer_created_at, c.last_login_at
     FROM customer_sessions AS s
     JOIN customers AS c ON c.id = s.customer_id
     WHERE s.token_hash = ? LIMIT 1`).bind(tokenHash).first();
@@ -493,7 +495,9 @@ export async function getCustomerSession(request, env) {
     if (row && !row.revoked_at) await revokeCustomerSession(env, row.id, now);
     return null;
   }
-  if (row.status !== 'active') {
+  // Defense in depth: a session only authenticates while the account is both active and email-verified, so an
+  // account un-verified or suspended after the session was minted loses access immediately.
+  if (row.status !== 'active' || row.email_verified_at == null) {
     await revokeCustomerSession(env, row.id, now);
     return null;
   }
@@ -594,7 +598,7 @@ async function requestCustomerVerification(request, env) {
   if (row && row.status === 'pending') {
     const { rawToken, tokenHash } = await issueEmailToken(env, { customerId: row.id, purpose: 'verify_email', ttlMs: CUSTOMER_VERIFY_TTL_MS, now });
     const message = renderEmailMessage(env, { purpose: 'verify_email', email, rawToken, origin: new URL(request.url).origin });
-    await queueCustomerEmail(env, { customerId: row.id, template: 'verify_email', idempotencyKey: 'verify_email:' + tokenHash, message, now });
+    await queueCustomerEmail(env, { customerId: row.id, template: 'verify_email', idempotencyKey: 'verify_email:' + tokenHash, tokenHash, message, now });
     await auditCustomer(env, 'customer.verify_email.request', row.id);
   }
   await pruneCustomerRateLimits(env, now);
@@ -610,13 +614,28 @@ async function confirmCustomerVerification(request, env) {
   const now = Date.now();
   const opId = randomToken(12);
   // Activation lives in the same batch as the guarded token claim and keys off this operation's consumed_by id,
-  // so exactly one of any racing confirmations flips the account and a stale token cannot downgrade an active one.
+  // so exactly one of any racing confirmations flips the account. email_verified_at is stamped only when it is
+  // still NULL, so a stale token can never downgrade an active account or rewrite an existing verification time.
   const dependent = [
-    env.DB.prepare(`UPDATE customers SET status = 'active', email_verified_at = ?, updated_at = ? WHERE id = ${emailTokenOwnerSql()} AND status = 'pending'`)
+    env.DB.prepare(`UPDATE customers SET status = 'active', email_verified_at = COALESCE(email_verified_at, ?), updated_at = ?
+      WHERE id = ${emailTokenOwnerSql()} AND status IN ('pending', 'active') AND (status = 'pending' OR email_verified_at IS NULL)`)
       .bind(now, now, tokenHash, opId)
   ];
-  const { claimed, customerId } = await consumeEmailToken(env, { tokenHash, purpose: 'verify_email', opId, now, dependent });
+  // The claim itself is guarded by account state: a suspended, missing or otherwise non-qualifying account never
+  // wins the claim, so email verification can never bypass a suspended account or consume its token.
+  const { claimed, customerId } = await consumeEmailToken(env, {
+    tokenHash,
+    purpose: 'verify_email',
+    opId,
+    now,
+    claimGuardSql: ` AND (SELECT c.status FROM customers c WHERE c.id = customer_email_tokens.customer_id) IN ('pending', 'active')`,
+    dependent
+  });
   if (!claimed) throw new HttpError(400, 'Verification link is invalid or expired');
+  // Return an active result only when the dependent update genuinely left the account active AND verified; a
+  // consumed token whose activation did not take effect never reports success.
+  const state = await env.DB.prepare('SELECT status, email_verified_at FROM customers WHERE id = ?').bind(customerId).first();
+  if (!state || state.status !== 'active' || state.email_verified_at == null) throw new HttpError(400, 'Verification link is invalid or expired');
   await auditCustomer(env, 'customer.verify_email', customerId);
   return json({ ok: true, status: 'active' });
 }
@@ -637,7 +656,7 @@ async function forgotCustomerPassword(request, env) {
     if (row && row.status === 'active') {
       const { rawToken, tokenHash } = await issueEmailToken(env, { customerId: row.id, purpose: 'password_reset', ttlMs: CUSTOMER_RESET_TTL_MS, now });
       const message = renderEmailMessage(env, { purpose: 'password_reset', email, rawToken, origin: new URL(request.url).origin });
-      await queueCustomerEmail(env, { customerId: row.id, template: 'password_reset', idempotencyKey: 'password_reset:' + tokenHash, message, now });
+      await queueCustomerEmail(env, { customerId: row.id, template: 'password_reset', idempotencyKey: 'password_reset:' + tokenHash, tokenHash, message, now });
       await auditCustomer(env, 'customer.password.forgot', row.id);
     }
   }
@@ -663,19 +682,42 @@ async function resetCustomerPassword(request, env) {
   if (!live) throw new HttpError(400, 'Reset link is invalid or expired');
   const passwordHash = await hashCustomerPassword(env, password);
   const opId = randomToken(12);
-  // Password change, full session revocation and the token claim share one atomic batch, all keyed to consumed_by.
+  // Everything that must succeed together runs in the one atomic batch that also claims the token: change the
+  // password, revoke every session, supersede the customer's other still-open recovery tokens, and record the
+  // durable audit row. The claim guard restricts to an active account, so a suspended account's token is never
+  // consumed and its password is never changed. Each dependent write is keyed to this operation's consumed_by id,
+  // so a lost race applies zero rows. The supersede runs after the winning token is already marked consumed, so
+  // it retires the older links but can never touch the winning token or a genuinely new reset issued afterwards.
+  const owner = emailTokenOwnerSql();
   const dependent = [
-    env.DB.prepare(`UPDATE customers SET password_hash = ?, updated_at = ? WHERE id = ${emailTokenOwnerSql()}`).bind(passwordHash, now, tokenHash, opId),
-    env.DB.prepare(`UPDATE customer_sessions SET revoked_at = ? WHERE customer_id = ${emailTokenOwnerSql()} AND revoked_at IS NULL`).bind(now, tokenHash, opId)
+    env.DB.prepare(`UPDATE customers SET password_hash = ?, updated_at = ? WHERE id = ${owner}`).bind(passwordHash, now, tokenHash, opId),
+    env.DB.prepare(`UPDATE customer_sessions SET revoked_at = ? WHERE customer_id = ${owner} AND revoked_at IS NULL`).bind(now, tokenHash, opId),
+    env.DB.prepare(`UPDATE customer_email_tokens SET consumed_at = ?, consumed_by = 'reset_completed' WHERE customer_id = ${owner} AND purpose = 'password_reset' AND consumed_at IS NULL`).bind(now, tokenHash, opId),
+    env.DB.prepare(`INSERT INTO customer_audit_logs(action, entity_type, entity_id, created_at)
+      SELECT 'customer.password.reset', 'customer', ${owner}, ? WHERE ${owner} IS NOT NULL`).bind(tokenHash, opId, now, tokenHash, opId)
   ];
-  const { claimed, customerId } = await consumeEmailToken(env, { tokenHash, purpose: 'password_reset', opId, now, dependent });
+  const { claimed, customerId } = await consumeEmailToken(env, {
+    tokenHash,
+    purpose: 'password_reset',
+    opId,
+    now,
+    claimGuardSql: ` AND (SELECT c.status FROM customers c WHERE c.id = customer_email_tokens.customer_id) = 'active'`,
+    dependent
+  });
   if (!claimed) throw new HttpError(400, 'Reset link is invalid or expired');
-  await auditCustomer(env, 'customer.password.reset', customerId);
-  // Notify the owner of the change. No token, no new session: the customer must sign in with the new password.
-  const account = await env.DB.prepare('SELECT email_normalized FROM customers WHERE id = ? LIMIT 1').bind(customerId).first();
-  if (account && env.CUSTOMER_EMAIL_ENABLED === 'true') {
-    const message = renderPasswordChangedMessage(env, { email: account.email_normalized, origin: new URL(request.url).origin });
-    await queueCustomerEmail(env, { customerId, template: 'password_changed', idempotencyKey: 'password_changed:' + opId, message, now });
+  // The password change is committed and cannot be rolled back here, so the owner notice is intentionally
+  // best-effort: a queueing fault is logged without any secret or personal data and never turns a successful
+  // reset into an error. No token is minted and no session is created; the customer must sign in anew.
+  if (env.CUSTOMER_EMAIL_ENABLED === 'true') {
+    try {
+      const account = await env.DB.prepare('SELECT email_normalized FROM customers WHERE id = ? LIMIT 1').bind(customerId).first();
+      if (account) {
+        const message = renderPasswordChangedMessage(env, { email: account.email_normalized, origin: new URL(request.url).origin });
+        await queueCustomerEmail(env, { customerId, template: 'password_changed', idempotencyKey: 'password_changed:' + opId, message, now });
+      }
+    } catch (_) {
+      console.error('zarbang: password-changed notification could not be queued (reset already committed)');
+    }
   }
   return json({ ok: true });
 }
