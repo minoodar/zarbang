@@ -64,7 +64,8 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0004_setup_token_consumption.sql',
     '0006_admin_security.sql',
     '0007_customer_accounts.sql',
-    '0008_customer_email_auth.sql'
+    '0008_customer_email_auth.sql',
+    '0009_customer_email_hardening.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {
@@ -106,12 +107,13 @@ test('fresh store migrations apply and create the expected schema', async () => 
     ]);
     assert.deepEqual([...columnNames(db, 'customer_email_outbox')].sort(), [
       'accepted_at', 'attempt_count', 'created_at', 'customer_id', 'encrypted_payload', 'encryption_key_version',
-      'id', 'idempotency_key', 'lease_until', 'next_attempt_at', 'status', 'template'
+      'id', 'idempotency_key', 'lease_until', 'next_attempt_at', 'status', 'template', 'token_hash'
     ]);
     for (const index of [
       'idx_customer_email_tokens_hash', 'idx_customer_email_tokens_active', 'idx_customer_email_tokens_expiry',
-      'idx_customer_email_outbox_idempotency', 'idx_customer_email_outbox_due', 'idx_customer_email_outbox_customer'
-    ]) assert.ok(indexNames(db).has(index), `0008 must create ${index}`);
+      'idx_customer_email_outbox_idempotency', 'idx_customer_email_outbox_due', 'idx_customer_email_outbox_customer',
+      'idx_customer_email_outbox_token'
+    ]) assert.ok(indexNames(db).has(index), `email migrations must create ${index}`);
 
     // 0008 must reuse the 0007 status domain (no new status column) and cascade-remove a customer's tokens and
     // queued mail, keeping no orphaned token or payload behind.
@@ -151,6 +153,19 @@ test('fresh store migrations apply and create the expected schema', async () => 
     assert.ok(indexNames(db).has('gateway_payments_callback_key_hash'));
     const trigger = db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'entries_paid_requires_verified_payment'").get();
     assert.equal(trigger && trigger.name, 'entries_paid_requires_verified_payment');
+
+    // 0009: the outbox records which token a message carries (nullable, so tokenless notices are allowed), and a
+    // trigger forbids flipping a customer to 'active' while email_verified_at is NULL. A legacy active+unverified
+    // row is still creatable via INSERT (the trigger guards UPDATE only), and verification stamps email_verified_at
+    // in the same statement that sets status, so the legal transition is never blocked.
+    assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'customers_active_requires_email_verified_update'").get(),
+      '0009 must create the verified-active trigger');
+    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
+      VALUES ('trig-customer', 'trig@example.test', 'hash', 'pending', 1, 2, NULL)`).run();
+    assert.throws(() => db.prepare("UPDATE customers SET status = 'active' WHERE id = 'trig-customer'").run(),
+      /an active customer must have a verified email address/i);
+    db.prepare("UPDATE customers SET status = 'active', email_verified_at = 5 WHERE id = 'trig-customer'").run();
+    assert.equal(db.prepare("SELECT status, email_verified_at FROM customers WHERE id = 'trig-customer'").get().status, 'active');
   } finally {
     db.close();
   }

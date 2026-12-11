@@ -117,19 +117,24 @@ export async function verifyPassword(env, password, stored) {
   return constantTimeEqual(toBase64Url(bits), hashValue);
 }
 
-function keyMap(env) {
+function parseKeyRing(env, field) {
   let keys;
-  try { keys = JSON.parse(env.CREDENTIAL_KEYS_JSON || '{}'); } catch (_) { throw new Error('CREDENTIAL_KEYS_JSON is invalid'); }
+  try { keys = JSON.parse(env[field] || '{}'); } catch (_) { throw new Error(field + ' is invalid'); }
+  if (!keys || typeof keys !== 'object' || Array.isArray(keys)) throw new Error(field + ' is invalid');
   return keys;
 }
 
-async function aesKey(env, version, usage) {
-  const value = keyMap(env)[version];
-  if (typeof value !== 'string') throw new Error('Credential encryption key version is unavailable');
+function keyMap(env) { return parseKeyRing(env, 'CREDENTIAL_KEYS_JSON'); }
+
+async function aesKeyFromMap(map, version, usage) {
+  const value = map[version];
+  if (typeof value !== 'string') throw new Error('Encryption key version is unavailable');
   const raw = fromBase64(value);
-  if (raw.byteLength !== 32) throw new Error('Credential encryption key must contain 32 bytes');
+  if (raw.byteLength !== 32) throw new Error('Encryption key must contain 32 bytes');
   return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, usage);
 }
+
+async function aesKey(env, version, usage) { return aesKeyFromMap(keyMap(env), version, usage); }
 
 export async function encryptSecret(env, plaintext) {
   const version = env.ENCRYPTION_KEY_VERSION;
@@ -144,6 +149,29 @@ export async function decryptSecret(env, version, ciphertext) {
   const parts = String(ciphertext || '').split('.');
   if (parts.length !== 2) throw new Error('Encrypted credential payload is malformed');
   const key = await aesKey(env, version, ['decrypt']);
+  const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64Url(parts[0]) }, key, fromBase64Url(parts[1]));
+  return decoder.decode(plaintext);
+}
+
+// Dedicated email Outbox key ring. Payment gateway credentials and email token/payload encryption live in
+// separate security domains so compromising one key set never exposes the other. Rotation stays version-aware
+// (encrypt with EMAIL_KEY_VERSION, decrypt with each stored row's own version). This ring is local-only; no
+// production secret is created for it and any non-stub transport path fails closed before it is ever used.
+export async function encryptEmailPayload(env, plaintext) {
+  const version = env.EMAIL_KEY_VERSION;
+  if (!version) throw new Error('EMAIL_KEY_VERSION is not configured');
+  const map = parseKeyRing(env, 'EMAIL_KEYS_JSON');
+  const iv = randomBytes(12);
+  const key = await aesKeyFromMap(map, version, ['encrypt']);
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoder.encode(plaintext));
+  return { keyVersion: version, ciphertext: toBase64Url(iv) + '.' + toBase64Url(new Uint8Array(ciphertext)) };
+}
+
+export async function decryptEmailSecret(env, version, ciphertext) {
+  const map = parseKeyRing(env, 'EMAIL_KEYS_JSON');
+  const parts = String(ciphertext || '').split('.');
+  if (parts.length !== 2) throw new Error('Encrypted email payload is malformed');
+  const key = await aesKeyFromMap(map, version, ['decrypt']);
   const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64Url(parts[0]) }, key, fromBase64Url(parts[1]));
   return decoder.decode(plaintext);
 }

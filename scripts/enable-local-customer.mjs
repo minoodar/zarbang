@@ -12,7 +12,7 @@ if (fileIndex !== -1 && !args[fileIndex + 1]) {
 const target = fileIndex === -1
   ? new URL('../worker/.dev.vars', import.meta.url)
   : pathToFileURL(resolve(args[fileIndex + 1]));
-const KEYS = ['CUSTOMER_PASSWORD_PEPPER', 'CUSTOMER_AUTH_ENABLED', 'CUSTOMER_REGISTRATION_ENABLED', 'CUSTOMER_EMAIL_ENABLED', 'EMAIL_MODE'];
+const KEYS = ['CUSTOMER_PASSWORD_PEPPER', 'CUSTOMER_AUTH_ENABLED', 'CUSTOMER_REGISTRATION_ENABLED', 'CUSTOMER_EMAIL_ENABLED', 'EMAIL_MODE', 'EMAIL_KEY_VERSION', 'EMAIL_KEYS_JSON'];
 
 let current = '';
 try {
@@ -28,9 +28,13 @@ if (!present.has('CUSTOMER_PASSWORD_PEPPER')) additions.push('CUSTOMER_PASSWORD_
 if (!present.has('CUSTOMER_AUTH_ENABLED')) additions.push('CUSTOMER_AUTH_ENABLED=true');
 if (!present.has('CUSTOMER_REGISTRATION_ENABLED')) additions.push('CUSTOMER_REGISTRATION_ENABLED=true');
 if (!present.has('CUSTOMER_EMAIL_ENABLED')) additions.push('CUSTOMER_EMAIL_ENABLED=true');
-// EMAIL_MODE is pinned to the local stub so no real provider is ever contacted; the outbox payload is encrypted
-// with the CREDENTIAL_KEYS_JSON ring that scripts/init-local.mjs already provisions.
+// EMAIL_MODE is pinned to the local stub so no real provider is ever contacted. The outbox payload and email
+// tokens are encrypted with a DEDICATED key ring (EMAIL_KEYS_JSON / EMAIL_KEY_VERSION) that is separate from the
+// payment CREDENTIAL_KEYS_JSON ring, so compromising one security domain never exposes the other. A fresh local
+// key is generated here; rotation stays version-aware because decrypt uses each row's stored key version.
 if (!present.has('EMAIL_MODE')) additions.push('EMAIL_MODE=stub');
+if (!present.has('EMAIL_KEY_VERSION')) additions.push('EMAIL_KEY_VERSION=v1');
+if (!present.has('EMAIL_KEYS_JSON')) additions.push('EMAIL_KEYS_JSON={"v1":"' + randomBytes(32).toString('base64') + '"}');
 
 if (additions.length) {
   const separator = current === '' || current.endsWith('\n') ? '' : '\n';
