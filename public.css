@@ -429,6 +429,15 @@ a:hover {
 .site-footer nav a:hover {
   color:var(--paper)
 }
+/* The footer is otherwise Latin set in Helvetica; Persian needs the Tahoma stack the account surface uses, or the
+   glyphs render small and uneven beside the English labels. */
+.site-footer nav a[lang="fa"] {
+  font-family:Tahoma,"Segoe UI",Arial,sans-serif;
+  font-size:12.5px
+}
+.site-footer nav a[lang="fa"]:hover {
+  color:var(--silver)
+}
 .footer-note {
   flex-basis:100%;
   margin:0;
