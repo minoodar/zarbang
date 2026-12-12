@@ -12,6 +12,13 @@ Zarbang is a quiet, galaxy-themed home for a small collection of special 3D-prin
 
 GitHub Pages is not enabled or configured by this B3 work. The proposed future Pages source is the repository's `/docs` folder on `main`, after visual review and separate owner confirmation.
 
+### Cloudflare Pages output
+
+- The Cloudflare Pages project `zarbang` is Git-connected with `main` as its production branch and custom domain `zarbang.ir`.
+- Its build output directory must be `dist/pages`, produced by the build command `node scripts/build-pages.mjs` (`npm run build:pages`). Never point the output directory at the repository root: that publishes every committed path, including `worker/`, `test/`, `docs/`, migrations and Wrangler configuration.
+- `scripts/build-pages.mjs` holds the allowlist, which is the runtime closure measured from the live page: `index.html`, the four stylesheets and the three scripts. Anything not listed there is not published, so new repository files stay private by default.
+- `test/pages-output.test.js` enforces both directions of that contract: every local reference in `index.html` must exist in the bundle, and no internal path may appear in it.
+
 ### Adding an auction item
 
 - [ ] For a static preview, add one object to the `auctions` array in `docs/auctions.json`, with a unique `id`, name, description, `sample` flag, status, `basePriceToman`, `entryFeeToman`, `opensAt`, `closesAt`, specifications and artwork key. Keep fictional examples marked `sample: true` and `status: "not-open"`.
