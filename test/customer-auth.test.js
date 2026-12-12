@@ -1185,20 +1185,141 @@ function stubAssets() {
   return { ASSETS: { fetch: async (request) => new Response('served:' + new URL(request.url).pathname, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }) } };
 }
 
-test('the /account/ email-link surface is worker-hosted, noindex, and never consumes a token on GET', async () => {
+// Static Assets answers a request for a .html file with a 307 to its clean URL and serves the clean URL itself with
+// 200 (both wrangler configs leave html_handling at its default). The optimistic stub above never emits that 307, so
+// a route table that asks for .html names passes there and is unreachable on a real asset layer.
+// Every file the real asset layer serves carries this revalidating header (seen on wrangler dev responses), so the
+// stub carries it too: only then does the test show that the Worker overrides documents and leaves assets alone.
+const ASSET_CACHE = 'public, max-age=0, must-revalidate';
+
+function stubCleanUrlAssets() {
+  const documents = new Map([
+    ['/account/auth', '/account/auth.html'], ['/account/dashboard', '/account/dashboard.html'],
+    ['/account/', '/account/index.html'], ['/login/', '/login/index.html'], ['/admin/', '/admin/index.html']
+  ]);
+  const files = new Set(['/account/account.css', '/account/account.js', '/account/auth.js', '/account/dashboard.js',
+    '/login/login.css', '/login/login.js', '/admin/admin.css', '/admin/admin.js']);
+  const cleanUrls = new Map([...documents].map(([clean, file]) => [file, clean]));
+  return { ASSETS: { fetch: async (request) => {
+    const path = new URL(request.url).pathname;
+    if (cleanUrls.has(path)) return new Response(null, { status: 307, headers: { Location: cleanUrls.get(path) } });
+    if (documents.has(path)) return new Response('html:' + documents.get(path), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': ASSET_CACHE } });
+    if (files.has(path)) return new Response('asset:' + path, { status: 200, headers: { 'Content-Type': 'text/plain', 'Cache-Control': ASSET_CACHE } });
+    return new Response('{"error":"Not found"}', { status: 404 });
+  } } };
+}
+
+// Walks the hops a browser would take so a forwarded 307 cannot slip through: it reports the terminal status and
+// body plus every path visited, and flags a path it would have to revisit as a loop.
+async function walk(path, env, maxHops = 4) {
+  const visited = [];
+  let url = root + path;
+  let response;
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const pathname = new URL(url).pathname;
+    if (visited.includes(pathname)) return { visited, loop: pathname, status: response.status, body: '', headers: response.headers };
+    visited.push(pathname);
+    response = await worker.fetch(new Request(url), env);
+    if (response.status < 300 || response.status > 399) return { visited, status: response.status, body: await response.text(), headers: response.headers };
+    url = new URL(response.headers.get('Location'), url).href;
+  }
+  return { visited, loop: 'hop limit', status: response.status, body: '', headers: response.headers };
+}
+
+// The account scripts document the mechanisms they forbid in their header comments, so the negative UI scans below
+// must run on comment-stripped code or they would fail on their own explanations.
+function stripJs(text) { return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''); }
+
+const ACCOUNT_VIEWS = ['/account/', '/account/login', '/account/register', '/account/forgot', '/account/pending',
+  '/account/verify', '/account/reset', '/account/dashboard'];
+const ACCOUNT_ASSETS = ['/account/index.html', '/account/auth.html', '/account/dashboard.html',
+  '/account/account.css', '/account/account.js', '/account/auth.js', '/account/dashboard.js'];
+
+test('the /account/ surface is worker-hosted, noindex, and never consumes a token on GET', async () => {
   const { env, db } = createEnv();
   await register(env, 'account-page@example.test', customerPassword);
-  const serveEnv = { ...env, ...stubAssets() };
-  for (const path of ['/account/', '/account/verify', '/account/reset', '/account/account.js', '/account/account.css']) {
-    const response = await worker.fetch(new Request(root + path), serveEnv);
-    assert.equal(response.status, 200, path);
-    assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, nofollow', path + ' must stay out of search');
-    assert.match(response.headers.get('Content-Security-Policy') || '', /script-src 'self'/, path + ' needs the restrictive CSP');
+  const serveEnv = { ...env, ...stubCleanUrlAssets() };
+  // Each URL renders exactly one document at its own address, so a token-bearing link can only ever reach the script
+  // that consumes it and no screen depends on a redirect hop that could dead-end or repeat.
+  const documents = new Map([
+    ['/account/', '/account/auth.html'], ['/account/auth', '/account/auth.html'], ['/account/login', '/account/auth.html'],
+    ['/account/register', '/account/auth.html'], ['/account/forgot', '/account/auth.html'], ['/account/pending', '/account/auth.html'],
+    ['/account/verify', '/account/index.html'], ['/account/reset', '/account/index.html'],
+    ['/account/dashboard', '/account/dashboard.html'], ['/account/auth.html', '/account/auth.html'],
+    ['/account/index.html', '/account/index.html'], ['/account/dashboard.html', '/account/dashboard.html']
+  ]);
+  for (const path of ACCOUNT_VIEWS) assert.ok(documents.has(path), path + ' must stay covered by the clean-URL routing check');
+  for (const [path, served] of documents) {
+    const page = await walk(path, serveEnv);
+    assert.equal(page.loop, undefined, path + ' must be reachable without a redirect, saw ' + JSON.stringify(page.visited));
+    assert.deepEqual(page.visited, [path], path + ' must answer at its own URL');
+    assert.equal(page.status, 200, path);
+    assert.equal(page.body, 'html:' + served, path + ' renders ' + served);
+    assert.equal(page.headers.get('X-Robots-Tag'), 'noindex, nofollow', path + ' must stay out of search');
+    assert.match(page.headers.get('Content-Security-Policy') || '', /script-src 'self'/, path + ' needs the restrictive CSP');
   }
+  for (const file of ['/account/account.css', '/account/account.js', '/account/auth.js', '/account/dashboard.js']) {
+    const asset = await walk(file, serveEnv);
+    assert.equal(asset.status, 200, file + ' must load for the account pages');
+    assert.equal(asset.body, 'asset:' + file, file + ' must not be shadowed by the route table');
+  }
+  // The admin block asks the asset layer for directory URLs, which already answer 200, so the account fix must leave
+  // it untouched. No session cookie here, so /admin/ still sends an anonymous visitor to the sign-in page.
+  const login = await walk('/login/', serveEnv);
+  assert.deepEqual(login.visited, ['/login/'], '/login/ must keep serving the sign-in page at its own URL');
+  assert.equal(login.status, 200, '/login/ must stay reachable');
+  assert.equal(login.body, 'html:/login/index.html');
+  assert.equal(login.headers.get('X-Robots-Tag'), 'noindex, nofollow', 'the admin sign-in page stays out of search');
+  const admin = await worker.fetch(new Request(root + '/admin/'), serveEnv);
+  assert.equal(admin.status, 302, 'an anonymous visitor is still sent to the sign-in page');
+  assert.equal(new URL(admin.headers.get('Location'), root).pathname, '/login/');
+  assert.equal((await walk('/admin/admin.css', serveEnv)).status, 200, 'admin assets are unaffected');
   assert.equal((await worker.fetch(new Request(root + '/account/secret'), serveEnv)).status, 404);
   assert.equal((await worker.fetch(new Request(root + '/account/admin'), serveEnv)).status, 404, 'the allowlist must not expose arbitrary account paths');
-  assert.equal(openEmailTokens(db, { purpose: 'verify_email' }).length, 1, 'serving the page never consumes the token');
+  assert.equal((await worker.fetch(new Request(root + '/account/%2e%2e/src/index.js'), serveEnv)).status, 404, 'no traversal past the allowlist');
+  assert.equal((await worker.fetch(new Request(root + '/account/login.css'), serveEnv)).status, 404, 'unlisted files stay unreachable');
+  assert.equal(openEmailTokens(db, { purpose: 'verify_email' }).length, 1, 'serving the pages never consumes the token');
   assert.equal(db.prepare('SELECT status FROM customers').get().status, 'pending', 'a page load never activates an account');
+  db.close();
+});
+
+// The account pages are routed through the asset layer, whose revalidating header would let a gated entry document
+// outlive the gate or a session change. Only those documents are switched to no-store; the CSS and JS that the same
+// block serves, and every non-account response, must keep exactly the header they had before.
+test('account documents are no-store while assets and every other surface keep their caching', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'account-cache@example.test', customerPassword);
+  const serveEnv = { ...env, ...stubCleanUrlAssets() };
+
+  for (const path of ['/account/', '/account/auth', '/account/login', '/account/register', '/account/forgot',
+    '/account/pending', '/account/verify', '/account/reset', '/account/dashboard',
+    '/account/auth.html', '/account/index.html', '/account/dashboard.html']) {
+    const page = await walk(path, serveEnv);
+    assert.equal(page.status, 200, path);
+    assert.equal(page.headers.get('Cache-Control'), 'no-store', path + ' must not be cacheable');
+    assert.equal(page.headers.get('X-Robots-Tag'), 'noindex, nofollow', path + ' keeps the indexing guard');
+    assert.match(page.headers.get('Content-Security-Policy') || '', /script-src 'self'/, path + ' keeps the CSP');
+  }
+
+  for (const file of ACCOUNT_ASSETS.filter((name) => !name.endsWith('.html'))) {
+    const asset = await walk(file, serveEnv);
+    assert.equal(asset.status, 200, file);
+    assert.equal(asset.headers.get('Cache-Control'), ASSET_CACHE, file + ' must keep the asset layer caching');
+    assert.notEqual(asset.headers.get('Cache-Control'), 'no-store', file + ' must not inherit the document override');
+  }
+
+  const loginPage = await walk('/login/', serveEnv);
+  assert.equal(loginPage.headers.get('Cache-Control'), ASSET_CACHE, 'the admin sign-in page keeps its caching');
+  assert.equal((await walk('/login/login.css', serveEnv)).headers.get('Cache-Control'), ASSET_CACHE, 'admin assets keep their caching');
+  const admin = await worker.fetch(new Request(root + '/admin/'), serveEnv);
+  assert.equal(admin.status, 302, 'an anonymous admin visit still goes to the sign-in page');
+  assert.equal(admin.headers.get('Cache-Control'), null, 'the admin redirect is untouched by the document override');
+
+  const missing = await worker.fetch(new Request(root + '/account/secret'), serveEnv);
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get('Cache-Control'), 'no-store', 'the JSON 404 behaviour is unchanged');
+  const api = await worker.fetch(customerRequest('/api/customer/me', { ip: '198.51.100.70' }), serveEnv);
+  assert.equal(api.headers.get('Cache-Control'), 'no-store', 'the customer API keeps no-store');
   db.close();
 });
 
@@ -1228,6 +1349,230 @@ test('account page assets are CSP-safe, token-in-fragment only, and never submit
   assert.equal(/innerHTML/.test(js), false, 'the page must not use innerHTML');
   assert.equal(/fetch\([^)]*[?#][^)]*token/i.test(js), false, 'the token must never be placed in a GET/query URL');
   assert.match(css, /\.acct-card/);
+});
+
+test('every account document is RTL Persian, CSP-safe, and free of browser-side token or credential storage', async () => {
+  const dir = new URL('../worker/_public/account/', import.meta.url);
+  const files = {};
+  for (const name of ['index.html', 'auth.html', 'dashboard.html', 'account.js', 'auth.js', 'dashboard.js', 'account.css']) {
+    const raw = await readFile(new URL(name, dir));
+    assert.notEqual(raw[0] === 0xEF && raw[1] === 0xBB && raw[2] === 0xBF, true, name + ' must be UTF-8 without BOM');
+    assert.ok(raw.length > 0, name + ' must not be empty');
+    files[name] = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+  }
+
+  for (const [name, html] of Object.entries(files)) {
+    if (!name.endsWith('.html')) continue;
+    assert.match(html, /<html lang="fa" dir="rtl">/, name + ' is the Persian RTL customer surface');
+    assert.match(html, /<meta charset="utf-8">/);
+    assert.match(html, /<meta[^>]+name="robots"[^>]+content="noindex, nofollow"/i, name + ' must stay out of search');
+    assert.match(html, /<meta[^>]+name="referrer"[^>]+content="no-referrer"/i, name + ' must not leak the URL to third parties');
+    assert.match(html, /<a class="skip-link"/, name + ' needs a keyboard skip target');
+    assert.match(html, /class="brand"/, name + ' carries Zarbang branding');
+    assert.match(html, /https:\/\/zarbang\.ir\//, name + ' navigates back to the public site');
+    if (/<input/.test(html)) {
+      assert.match(html, /<label>/, name + ' wraps every field in a real label');
+      assert.equal((html.match(/<input/g) || []).length, (html.match(/<label>/g) || []).length,
+        name + ' has one label per field');
+    }
+    assert.equal(/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i.test(html), false, name + ' must have no inline scripts');
+    assert.equal(/<style[\s>]/i.test(html), false, name + ' must have no inline styles');
+    assert.equal(/\son[a-z]+\s*=/i.test(html), false, name + ' must have no inline event handlers');
+    assert.equal(/javascript:/i.test(html), false, name + ' must have no javascript: URLs');
+    assert.equal(/style\s*=\s*"/i.test(html), false, name + ' must keep presentation in the stylesheet for the strict CSP');
+    assert.match(html, /<link rel="stylesheet" href="\/account\/account\.css">/);
+    assert.equal((html.match(/<script src="\/account\/[a-z]+\.js" defer><\/script>/g) || []).length, 1, name + ' loads exactly one deferred script');
+  }
+
+  for (const [name, source] of Object.entries(files)) {
+    if (!name.endsWith('.js')) continue;
+    // The header comments deliberately name the mechanisms the code forbids, so the negative scans run on code.
+    const js = stripJs(source);
+    assert.equal(/innerHTML|outerHTML|document\.write/.test(js), false, name + ' must never parse markup');
+    assert.equal(/localStorage|sessionStorage|indexedDB/.test(js), false, name + ' must not store anything client-side');
+    assert.equal(/document\.cookie/.test(js), false, name + ' must not read or write cookies from script');
+    assert.equal(/eval\(|new Function\(/.test(js), false, name + ' must not evaluate strings');
+    assert.match(js, /credentials:\s*'same-origin'/);
+    assert.match(js, /'X-CSRF-Token'/, name + ' echoes the CSRF token on every state change');
+    assert.equal(/fetch\([^)]*[?#]/.test(js), false, name + ' must never put a query or fragment in a fetch URL');
+    assert.equal(/method:\s*'GET'[^}]*body/i.test(js), false, name + ' must not send a body on GET');
+    assert.equal(/\bfetch\(\s*'\/api\/customer\/(register|login|logout|password|sessions|verify-email)/.test(js), false,
+      name + ' must route every state change through the CSRF-carrying POST helper');
+  }
+
+  // Only the token document may touch the fragment; the entry and dashboard never see a one-time code.
+  assert.match(files['account.js'], /location\.hash/);
+  for (const name of ['auth.js', 'dashboard.js']) {
+    assert.equal(/location\.hash|#token|fragment/.test(stripJs(files[name])), false, name + ' must never handle a link token');
+  }
+  assert.match(files['auth.js'], /\/api\/customer\/register/);
+  assert.match(files['auth.js'], /\/api\/customer\/login/);
+  assert.match(files['auth.js'], /verify-email\/request/);
+  assert.match(files['auth.js'], /password\/forgot/);
+  assert.match(files['dashboard.js'], /\/api\/customer\/me/);
+  assert.match(files['dashboard.js'], /\/api\/customer\/sessions/);
+  assert.match(files['dashboard.js'], /sessions\/revoke/);
+  assert.match(files['dashboard.js'], /logout-all/);
+  // Server wording is never surfaced: each script maps a status to its own Persian text.
+  for (const name of ['auth.js', 'dashboard.js', 'account.js']) {
+    assert.match(files[name], /\b40[13]\b:/, name + ' localizes by status instead of echoing the API error');
+    assert.equal(/textContent\s*=\s*(error|e)\.message/.test(files[name]), false, name + ' must not render raw error messages');
+  }
+  for (const name of ['index.html', 'auth.html', 'dashboard.html']) {
+    assert.equal(/[A-Za-z]{3}( [A-Za-z]{3,}){4,}/.test(files[name].replace(/<[^>]+>|https:\/\/[^"'\s]+|\/account\/[a-z.]+/g, ' ')), false,
+      name + ' must not contain an English sentence');
+  }
+
+  assert.match(files['account.css'], /\.acct-card/);
+  assert.match(files['account.css'], /--night:\s*#101318/, 'the account design reuses the public Zarbang palette');
+  assert.equal(/@import|https?:\/\/fonts|url\((?!data:)/.test(files['account.css']), false, 'no remote fonts or CSS imports under the strict CSP');
+  // Field-level validity is announced, and every rule the stylesheet styles is something the scripts actually set.
+  assert.match(files['auth.js'], /setAttribute\('aria-invalid'/);
+  assert.match(files['account.js'], /setAttribute\('aria-invalid'/);
+  assert.match(files['account.css'], /input\[aria-invalid="true"\]/);
+  for (const name of ['account.css', 'account.js', 'auth.js', 'dashboard.js']) {
+    for (const selector of ['.field-head', '.field-label', '.reveal', '.notice-ok']) {
+      assert.equal(new RegExp(selector.replace(/[.\\]/g, '\\$&') + '\\b').test(files[name]), false,
+        name + ' must not keep the unused ' + selector + ' design surface');
+    }
+  }
+});
+
+test('one device session can be ended without signing the current device out', async () => {
+  const { env, db } = createEnv();
+  const email = 'revoke@example.test';
+  await register(env, email, customerPassword);
+  activate(db, email);
+  const mine = await login(env, email, customerPassword, '198.51.100.31');
+  const other = await login(env, email, customerPassword, '198.51.100.32');
+  const mineCookies = combineCookies(mine.sessionCookie, mine.csrfCookie);
+  const listed = await worker.fetch(customerRequest('/api/customer/sessions', { cookie: mineCookies }), env);
+  const foreign = (await listed.json()).sessions.find((row) => row.current === false);
+  assert.ok(foreign, 'the second device appears as another session');
+
+  const before = auditCount(db, 'customer.session.revoke');
+  const revoked = await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
+    method: 'POST', body: { sessionId: foreign.id }, cookie: mineCookies, csrf: mine.csrfToken
+  }), env);
+  assert.equal(revoked.status, 200);
+  assert.equal(auditCount(db, 'customer.session.revoke'), before + 1, 'the action is audited without personal data');
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: other.sessionCookie }), env)).status, 401,
+    'the targeted device is signed out');
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: mine.sessionCookie }), env)).status, 200,
+    'the caller stays signed in and keeps its own session row');
+  const remaining = (await (await worker.fetch(customerRequest('/api/customer/sessions', { cookie: mineCookies }), env)).json()).sessions;
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].current, true);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions WHERE revoked_at IS NOT NULL').get().count, 1);
+
+  // Ending the session in use is refused: only /logout clears the cookie, and a self-revoke would leave a live
+  // cookie pointing at a revoked row.
+  const self = await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
+    method: 'POST', body: { sessionId: remaining[0].id }, cookie: mineCookies, csrf: mine.csrfToken
+  }), env);
+  assert.equal(self.status, 400);
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: mine.sessionCookie }), env)).status, 200);
+
+  for (const body of [{ sessionId: 'no-such-session' }, { sessionId: '' }, { sessionId: 'a'.repeat(200) }, {}, { sessionId: 42 }, { sessionId: { nested: true } }]) {
+    const response = await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
+      method: 'POST', body, cookie: mineCookies, csrf: mine.csrfToken
+    }), env);
+    assert.ok(response.status === 400 || response.status === 404, JSON.stringify(body) + ' returned ' + response.status);
+    assert.notEqual(response.status, 500);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions WHERE revoked_at IS NOT NULL').get().count, 1,
+    'no rejected attempt touched a session row');
+
+  const noCsrf = await worker.fetch(customerRequest('/api/customer/sessions/revoke', { method: 'POST', body: { sessionId: foreign.id }, cookie: mineCookies }), env);
+  assert.equal(noCsrf.status, 403, 'a state change without the CSRF header is refused');
+  const wrongOrigin = await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
+    method: 'POST', origin: 'https://evil.example', body: { sessionId: foreign.id }, cookie: mineCookies, csrf: mine.csrfToken
+  }), env);
+  assert.equal(wrongOrigin.status, 403, 'an off-site Origin is refused before any lookup');
+  const anonymous = await worker.fetch(customerRequest('/api/customer/sessions/revoke', { method: 'POST', body: { sessionId: foreign.id }, cookie: mine.csrfCookie, csrf: mine.csrfToken }), env);
+  assert.equal(anonymous.status, 401, 'a valid CSRF pair with no session cookie still cannot revoke anything');
+  const viaGet = await worker.fetch(customerRequest('/api/customer/sessions/revoke', { cookie: mineCookies }), env);
+  assert.equal(viaGet.status, 404, 'the revocation is POST-only');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions WHERE revoked_at IS NOT NULL').get().count, 1);
+  db.close();
+});
+
+test('one customer can never end another customer’s session', async () => {
+  const { env, db } = createEnv();
+  const addresses = ['owner-a@example.test', 'owner-b@example.test'];
+  for (const address of addresses) {
+    await register(env, address, customerPassword);
+    activate(db, address);
+  }
+  const a = await login(env, addresses[0], customerPassword, '198.51.100.41');
+  const aOther = await login(env, addresses[0], customerPassword, '198.51.100.42');
+  const b = await login(env, addresses[1], customerPassword, '198.51.100.43');
+  const bCookies = combineCookies(b.sessionCookie, b.csrfCookie);
+  const bSession = (await (await worker.fetch(customerRequest('/api/customer/sessions', { cookie: bCookies }), env)).json()).sessions[0];
+  assert.ok(bSession.current, 'customer B is looking at its own current session');
+
+  const aCookies = combineCookies(a.sessionCookie, a.csrfCookie);
+  const attack = await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
+    method: 'POST', body: { sessionId: bSession.id }, cookie: aCookies, csrf: a.csrfToken
+  }), env);
+  assert.equal(attack.status, 404, 'a foreign session id is indistinguishable from a missing one');
+  assert.equal((await attack.json()).error, 'Session not found');
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: b.sessionCookie }), env)).status, 200,
+    'customer B stays signed in');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions WHERE revoked_at IS NOT NULL').get().count, 0);
+  assert.equal(auditCount(db, 'customer.session.revoke'), 0, 'a failed revoke writes no audit entry');
+
+  // The customer-scoped path still works for the owner of the other device.
+  const listed = await worker.fetch(customerRequest('/api/customer/sessions', { cookie: aCookies }), env);
+  const ownForeign = (await listed.json()).sessions.find((row) => row.current === false);
+  assert.ok(ownForeign, 'A sees its own second device');
+  assert.equal((await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
+    method: 'POST', body: { sessionId: ownForeign.id }, cookie: aCookies, csrf: a.csrfToken
+  }), env)).status, 200);
+  assert.equal(auditCount(db, 'customer.session.revoke'), 1);
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: aOther.sessionCookie }), env)).status, 401);
+  assert.equal((await worker.fetch(customerRequest('/api/customer/me', { cookie: b.sessionCookie }), env)).status, 200,
+    'revoking one of A’s devices never reaches B');
+  db.close();
+});
+
+test('the session revoke route stays behind every customer feature gate', async () => {
+  for (const config of [{ environment: 'production' }, { environment: 'local', enabled: false }]) {
+    const { env, db } = createEnv(config);
+    const response = await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
+      method: 'POST', body: { sessionId: 'anything' }, origin: root
+    }), env);
+    assert.equal(response.status, 404, `${config.environment}:${config.enabled === false ? 'disabled' : 'non-local'}`);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions').get().count, 0);
+    db.close();
+  }
+});
+
+test('each account script only touches ids its own document defines, and no id is duplicated', async () => {
+  const dir = new URL('../worker/_public/account/', import.meta.url);
+  const pairs = [['index.html', 'account.js'], ['auth.html', 'auth.js'], ['dashboard.html', 'dashboard.js']];
+  for (const [docName, jsName] of pairs) {
+    const html = await readFile(new URL(docName, dir), 'utf8');
+    const js = stripJs(await readFile(new URL(jsName, dir), 'utf8'));
+    const ids = (html.match(/\bid="[^"]+"/g) || []).map((m) => m.slice(4, -1));
+    const dupes = ids.filter((id, index) => ids.indexOf(id) !== index);
+    assert.deepEqual(dupes, [], docName + ' must not repeat an id');
+    assert.ok(ids.length > 0, docName + ' must carry the hooks its script needs');
+    const used = new Set();
+    for (const re of [/\$\('([^']+)'\)/g, /getElementById\('([^']+)'\)/g]) {
+      for (const m of js.matchAll(re)) used.add(m[1]);
+    }
+    const missing = Array.from(used).filter((id) => !ids.includes(id));
+    assert.deepEqual(missing, [], jsName + ' looks up ids absent from ' + docName);
+    // Regions are named, and every reference points at an id the document actually has.
+    assert.ok((html.match(/aria-labelledby="[^"]+"/g) || []).length > 0, docName + ' must label its regions');
+    for (const ref of html.match(/aria-labelledby="[^"]+"/g) || []) {
+      assert.ok(ids.includes(ref.slice(17, -1)), docName + ' references an unknown aria-labelledby target');
+    }
+    for (const ref of html.match(/href="#[^"]+"/g) || []) {
+      assert.ok(ids.includes(ref.slice(7, -1)), docName + ' has a fragment link to a missing id');
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1357,6 +1702,14 @@ test('Finding 10: the /account/ page is served only when the customer email surf
   assert.equal((await worker.fetch(new Request(root + '/account/'), authOff)).status, 404, 'disabling auth hides the page');
   const production = { ...base, ENVIRONMENT: 'production' };
   assert.equal((await worker.fetch(new Request(root + '/account/'), production)).status, 404, 'production never serves the page');
+  // Every added route and asset obeys the same three-flag gate, so no new screen can appear without a live service.
+  const all = ACCOUNT_VIEWS.concat(ACCOUNT_ASSETS);
+  const probe = async (path, cfg) => (await worker.fetch(new Request(root + path), cfg)).status;
+  for (const [label, cfg] of [['email-off', { ...base, CUSTOMER_EMAIL_ENABLED: undefined }],
+    ['auth-off', { ...base, CUSTOMER_AUTH_ENABLED: undefined }], ['production', production]]) {
+    for (const path of all) assert.equal(await probe(path, cfg), 404, `${label} must hide ${path}`);
+  }
+  for (const path of all) assert.equal(await probe(path, base), 200, 'live flags serve ' + path);
   db.close();
 });
 

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#101318">
+  <title>داشبورد حساب کاربری · زربانگ</title>
+  <link rel="stylesheet" href="/account/account.css">
+  <script src="/account/dashboard.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#acct-main">پرش به محتوا</a>
+  <main class="acct-shell wide" id="acct-main">
+    <header class="masthead">
+      <a class="brand" href="/account/dashboard" aria-label="زربانگ">
+        <span class="brand-mark" aria-hidden="true">ز</span>
+        <span class="brand-text"><strong>زربانگ</strong><small>داشبورد حساب</small></span>
+      </a>
+      <nav class="acct-nav" aria-label="بخش‌های حساب">
+        <a href="/account/dashboard" aria-current="page">داشبورد</a>
+        <a href="https://zarbang.ir/" rel="noopener">پایگاه زربانگ</a>
+      </nav>
+    </header>
+
+    <section class="panel" id="gate-view" hidden aria-labelledby="gate-title">
+      <h2 id="gate-title">برای دیدن این صفحه وارد شوید</h2>
+      <p class="sub">نشست فعالی پیدا نشد یا سرویس حساب کاربری در این محیط فعال نیست.</p>
+      <p class="row-actions"><a class="button primary narrow" href="/account/login">ورود به حساب</a></p>
+    </section>
+
+    <div class="acct-grid" id="dash-view" hidden>
+      <p class="notice-error" id="dash-error" role="alert" hidden></p>
+
+      <section class="panel" aria-labelledby="account-title">
+        <h2 id="account-title">حساب کاربری شما</h2>
+        <p class="sub">اطلاعات پایهٔ حساب و وضعیت نشست جاری.</p>
+        <dl class="facts">
+          <div><dt>رایانامه</dt><dd class="mono" id="fact-email">—</dd></div>
+          <div><dt>وضعیت</dt><dd id="fact-status">—</dd></div>
+          <div><dt>تاریخ ساخت</dt><dd class="mono" id="fact-created">—</dd></div>
+          <div><dt>آخرین ورود</dt><dd class="mono" id="fact-last-login">—</dd></div>
+          <div><dt>انقضای این نشست</dt><dd class="mono" id="fact-expires">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="panel" aria-labelledby="sessions-title">
+        <h2 id="sessions-title">نشست‌های فعال</h2>
+        <p class="sub">هر دستگاهی که با آن وارد شده‌اید اینجا فهرست می‌شود. با «خروج» می‌توانید یک نشست را ببندید.</p>
+        <ul class="sessions" id="sessions-list"></ul>
+        <p class="empty" id="sessions-empty" hidden>نشست فعال دیگری ثبت نشده است.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="actions-title">
+        <h2 id="actions-title">مدیریت دسترسی</h2>
+        <p class="sub">خروج، کوکی نشست را بازنشسته می‌کند. در صورت نیاز می‌توانید همهٔ دستگاه‌ها را خارج کنید.</p>
+        <div class="row-actions">
+          <button class="button" id="logout-current" type="button">خروج از این دستگاه</button>
+          <button class="button danger" id="logout-all" type="button">خروج از همهٔ نشست‌ها</button>
+        </div>
+        <p class="notice-info" id="confirm-all" hidden>همهٔ نشست‌ها، از جمله همین دستگاه، بسته می‌شوند. برای ادامه تأیید کنید.</p>
+        <div class="row-actions" id="confirm-actions" hidden>
+          <button class="button danger" id="confirm-yes" type="button">تأیید خروج از همه</button>
+          <button class="button quiet" id="confirm-no" type="button">لغو</button>
+        </div>
+      </section>
+    </div>
+
+    <footer>زربانگ · داشبورد حساب کاربری — <a href="https://zarbang.ir/" rel="noopener">پایگاه زربانگ</a></footer>
+  </main>
+</body>
+</html>

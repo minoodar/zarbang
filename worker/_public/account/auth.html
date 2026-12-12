@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#101318">
+  <title>حساب کاربری زربانگ</title>
+  <link rel="stylesheet" href="/account/account.css">
+  <script src="/account/auth.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#acct-main">پرش به محتوا</a>
+  <main class="acct-shell" id="acct-main">
+    <header class="masthead">
+      <a class="brand" href="/account/" aria-label="زربانگ">
+        <span class="brand-mark" aria-hidden="true">ز</span>
+        <span class="brand-text"><strong>زربانگ</strong><small>حساب کاربری</small></span>
+      </a>
+      <nav class="acct-nav" aria-label="بخش‌های حساب">
+        <a id="nav-signin" href="/account/login">ورود</a>
+        <a id="nav-register" href="/account/register">ثبت‌نام</a>
+        <a href="https://zarbang.ir/" rel="noopener">پایگاه زربانگ</a>
+      </nav>
+    </header>
+
+    <section class="acct-card" aria-labelledby="auth-title">
+      <div class="acct-orbit" aria-hidden="true">◎</div>
+      <p class="eyebrow">فضای خصوصی</p>
+      <h1 id="auth-title">ورود به حساب کاربری</h1>
+      <p class="muted" id="auth-intro">با رایانامه و گذرواژهٔ خود وارد شوید.</p>
+
+      <nav class="acct-tabs" id="auth-tabs" aria-label="ورود یا ثبت‌نام" hidden>
+        <a id="tab-login" href="/account/login">ورود</a>
+        <a id="tab-register" href="/account/register">ثبت‌نام</a>
+      </nav>
+
+      <p class="notice-info" id="auth-notice" hidden></p>
+
+      <form id="login-view" hidden novalidate>
+        <label>رایانامه<input id="login-email" type="email" required dir="ltr" autocomplete="email" spellcheck="false" maxlength="254"></label>
+        <label>گذرواژه<input id="login-password" type="password" required dir="ltr" autocomplete="current-password" maxlength="128"></label>
+        <p class="acct-error" id="login-error" role="alert" hidden></p>
+        <button class="button primary" type="submit">ورود</button>
+        <p class="acct-foot-links">
+          <a href="/account/forgot">گذرواژه را فراموش کرده‌اید؟</a>
+          <a href="/account/register">حساب ندارید؟ ثبت‌نام</a>
+        </p>
+      </form>
+
+      <form id="register-view" hidden novalidate>
+        <label>رایانامه<input id="register-email" type="email" required dir="ltr" autocomplete="email" spellcheck="false" maxlength="254"></label>
+        <label>گذرواژه<input id="register-password" type="password" required minlength="14" maxlength="128" dir="ltr" autocomplete="new-password"></label>
+        <p class="hint">گذرواژه باید دست‌کم ۱۴ و دست‌بیش ۱۲۸ نویسه باشد.</p>
+        <label>تکرار گذرواژه<input id="register-confirm" type="password" required minlength="14" maxlength="128" dir="ltr" autocomplete="new-password"></label>
+        <p class="acct-error" id="register-error" role="alert" hidden></p>
+        <button class="button primary" type="submit">ساخت حساب</button>
+        <p class="acct-foot-links"><a href="/account/login">قبلاً ثبت‌نام کرده‌اید؟ وارد شوید</a></p>
+      </form>
+
+      <section id="pending-view" hidden>
+        <p class="detail">پیوند تأیید برای شما ارسال شد. برای فعال شدن حساب، آن پیوند را باز کنید و روی <strong>تأیید حساب من</strong> بزنید. این پیوند ۲۴ ساعت معتبر است و هر پیام جدید، پیام پیشین را بازنشسته می‌کند.</p>
+        <form id="resend-form" novalidate>
+          <label>رایانامهٔ حساب<input id="resend-email" type="email" required dir="ltr" autocomplete="email" spellcheck="false" maxlength="254"></label>
+          <p class="acct-error" id="resend-error" role="alert" hidden></p>
+          <button class="button" id="resend-button" type="submit">ارسال دوبارهٔ پیام تأیید</button>
+        </form>
+        <p class="acct-foot-links"><a href="/account/login">به صفحهٔ ورود بازگردم</a></p>
+      </section>
+
+      <form id="forgot-view" hidden novalidate>
+        <p class="detail">نشانی رایانامهٔ حساب خود را وارد کنید تا در صورت وجود حساب، پیوند ساخت گذرواژهٔ تازه برایتان ارسال شود.</p>
+        <label>رایانامه<input id="forgot-email" type="email" required dir="ltr" autocomplete="email" spellcheck="false" maxlength="254"></label>
+        <p class="acct-error" id="forgot-error" role="alert" hidden></p>
+        <p class="success" id="forgot-done" role="status" hidden>اگر حسابی با این نشانی وجود داشته باشد، پیوند بازیابی برای شما ارسال می‌شود. این پیوند ۳۰ دقیقه معتبر است.</p>
+        <button class="button primary" type="submit">ارسال پیوند بازیابی</button>
+        <p class="acct-foot-links"><a href="/account/login">بازگشت به ورود</a></p>
+      </form>
+    </section>
+
+    <footer>زربانگ · حساب کاربری — <a href="https://zarbang.ir/" rel="noopener">پایگاه زربانگ</a></footer>
+  </main>
+</body>
+</html>

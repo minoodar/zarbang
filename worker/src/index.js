@@ -916,15 +916,36 @@ async function serveAssets(request, env) {
     // that can only fail, so a visible page always means an enabled service.
     const customerLive = env.ENVIRONMENT === 'local' && env.CUSTOMER_AUTH_ENABLED === 'true' && env.CUSTOMER_EMAIL_ENABLED === 'true';
     if (!customerLive) return json({ error: 'Not found' }, 404);
-    const assets = new Set(['/account/index.html', '/account/account.css', '/account/account.js']);
-    const views = new Set(['/account/', '/account/verify', '/account/reset']);
-    let assetPath = null;
-    if (views.has(path)) assetPath = '/account/index.html';
-    else if (assets.has(path)) assetPath = path;
+    // Route table maps each account URL to the single document that renders it. The token-bearing views stay on
+    // their own document so a one-time link token can only ever reach the script that consumes it, and the entry
+    // and dashboard documents never see a token in the URL at all. Every value is the clean URL the asset layer
+    // answers with 200 (/account/auth = auth.html, /account/ = index.html, /account/dashboard = dashboard.html):
+    // asking that layer for a .html name returns a 307, and this block copies asset.status verbatim, so a .html
+    // value would send the browser to a URL the route table owns instead of serving the page.
+    const pages = new Map([
+      ['/account/', '/account/auth'],
+      ['/account/auth', '/account/auth'],
+      ['/account/login', '/account/auth'],
+      ['/account/register', '/account/auth'],
+      ['/account/forgot', '/account/auth'],
+      ['/account/pending', '/account/auth'],
+      ['/account/verify', '/account/'],
+      ['/account/reset', '/account/'],
+      ['/account/dashboard', '/account/dashboard'],
+      ['/account/auth.html', '/account/auth'],
+      ['/account/index.html', '/account/'],
+      ['/account/dashboard.html', '/account/dashboard']
+    ]);
+    const assets = new Set(['/account/index.html', '/account/auth.html', '/account/dashboard.html', '/account/account.css', '/account/account.js', '/account/auth.js', '/account/dashboard.js']);
+    const pagePath = pages.get(path);
+    const assetPath = pagePath || (assets.has(path) ? path : null);
     if (!assetPath) return json({ error: 'Not found' }, 404);
     const asset = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), request));
     const response = new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers: new Headers(asset.headers) });
     response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    // The asset layer answers with its revalidating cache header. These are gated entry documents, so a stored copy
+    // must not outlive the feature gate or a session change; the CSS and JS served from this block keep it.
+    if (pagePath) response.headers.set('Cache-Control', 'no-store');
     return response;
   }
   return json({ error: 'Not found' }, 404);

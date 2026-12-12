@@ -57,11 +57,13 @@ const CUSTOMER_RESET_WINDOW_MS = 15 * 60 * 1000;
 const CUSTOMER_RESET_LIMIT = 12;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 const EMAIL_PATTERN = /^[a-z0-9](?:[a-z0-9._%+-]*[a-z0-9])?@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
+// Session ids are opaque random tokens; the pattern only bounds the shape before the customer-scoped lookup.
+const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 const DUMMY_PASSWORD_HASH = CUSTOMER_PASSWORD_ALGORITHM + '$' + CUSTOMER_PASSWORD_ITERATIONS +
   '$' + 'A'.repeat(22) + '$' + 'A'.repeat(43);
 const CUSTOMER_AUDIT_ACTIONS = new Set([
   'customer.register', 'customer.register.duplicate', 'customer.login', 'customer.login.failed',
-  'customer.logout', 'customer.session.logout_all', 'customer.verify_email.request',
+  'customer.logout', 'customer.session.logout_all', 'customer.session.revoke', 'customer.verify_email.request',
   'customer.verify_email', 'customer.password.forgot', 'customer.password.reset'
 ]);
 
@@ -566,6 +568,24 @@ async function customerLogoutAll(request, env) {
   return response;
 }
 
+// Ends one other session of the authenticated customer. The UPDATE is scoped by customer_id, so an id belonging
+// to another account matches zero rows and is refused; revoking the session in use is deliberately rejected here
+// because only /logout clears the session cookie, and an action that silently invalidated its own caller would
+// leave a live cookie pointing at a revoked row.
+async function customerSessionRevoke(request, env) {
+  await requireCustomerStateChange(request, env);
+  const session = await requireCustomerSession(request, env);
+  const body = await readCustomerJson(request);
+  const sessionId = typeof body.sessionId === 'string' && SESSION_ID_PATTERN.test(body.sessionId) ? body.sessionId : null;
+  if (!sessionId) throw new HttpError(400, 'Session id is invalid');
+  if (sessionId === session.id) throw new HttpError(400, 'Sign out to end this device session');
+  const result = await env.DB.prepare('UPDATE customer_sessions SET revoked_at = ? WHERE id = ? AND customer_id = ? AND revoked_at IS NULL')
+    .bind(Date.now(), sessionId, session.customer_id).run();
+  if (!result || !result.meta || Number(result.meta.changes) !== 1) throw new HttpError(404, 'Session not found');
+  await auditCustomer(env, 'customer.session.revoke', session.customer_id);
+  return json({ ok: true });
+}
+
 function requireCustomerToken(value) {
   if (typeof value !== 'string' || !BASE64URL_PATTERN.test(value) || value.length < 32 || value.length > 128) {
     throw new HttpError(400, 'Token is invalid');
@@ -737,5 +757,6 @@ export async function handleCustomer(request, env, url) {
   if (method === 'POST' && path === '/api/customer/logout') return customerLogout(request, env);
   if (method === 'GET' && path === '/api/customer/sessions') return customerSessions(request, env);
   if (method === 'POST' && path === '/api/customer/sessions/logout-all') return customerLogoutAll(request, env);
+  if (method === 'POST' && path === '/api/customer/sessions/revoke') return customerSessionRevoke(request, env);
   throw new HttpError(404, 'Not found');
 }
