@@ -12,14 +12,14 @@
 //
 // Usage:
 //   node scripts/local-email-drain.mjs            # auto-locate the local D1 file, drain due messages
-//   node scripts/local-email-drain.mjs --limit 50 # raise the per-run batch cap
+//   node scripts/local-email-drain.mjs --limit 10 # choose the per-run batch size (1..25)
 //   node scripts/local-email-drain.mjs --db <path># point at a specific .sqlite file
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createSqliteD1 } from './lib/sqlite-d1.mjs';
-import { processCustomerEmailOutbox } from '../worker/src/customer-email.js';
+import { EMAIL_OUTBOX_POLICY, processCustomerEmailOutbox } from '../worker/src/customer-email.js';
 
 const BANNER = 'LOCAL ONLY — this tool never sends real email. Never enable it in a deployed environment.';
 const args = process.argv.slice(2);
@@ -29,8 +29,8 @@ const argValue = (flag) => {
 };
 const dbOverride = argValue('--db');
 const limit = Number(argValue('--limit') || 25);
-if (!Number.isSafeInteger(limit) || limit <= 0) {
-  console.error('--limit must be a positive integer.');
+if (!Number.isSafeInteger(limit) || limit < 1 || limit > EMAIL_OUTBOX_POLICY.batch) {
+  console.error('--limit must be an integer between 1 and ' + EMAIL_OUTBOX_POLICY.batch + '.');
   process.exit(1);
 }
 
@@ -96,6 +96,8 @@ const db = new DatabaseSync(dbPath);
 const sink = [];
 const env = {
   DB: createSqliteD1(db),
+  ENVIRONMENT: 'local',
+  CUSTOMER_EMAIL_ENABLED: 'true',
   EMAIL_MODE: 'stub',
   EMAIL_KEYS_JSON: vars.EMAIL_KEYS_JSON,
   EMAIL_KEY_VERSION: vars.EMAIL_KEY_VERSION,
@@ -124,5 +126,5 @@ if (sink.length === 0) {
     console.log('link:  ' + (item.message.link || '(none)'));
   }
 }
-console.log('\nOutbox summary: delivered=' + summary.delivered + ' failed=' + summary.failed);
+console.log('\nOutbox summary: delivered=' + summary.delivered + ' retried=' + summary.retried + ' failed=' + summary.failed);
 db.close();

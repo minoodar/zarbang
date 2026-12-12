@@ -1,8 +1,12 @@
 import { cookie, expiredCookie, readCookies } from './auth.js';
 import {
   consumeEmailToken, CUSTOMER_RESET_TTL_MS, CUSTOMER_VERIFY_TTL_MS, emailTokenOwnerSql,
-  hashEmailToken, issueEmailToken, queueCustomerEmail, renderEmailMessage, renderPasswordChangedMessage
+  hashEmailToken, issueEmailToken, queueCustomerEmail, renderEmailMessage, renderPasswordChangedMessage,
+  requireCustomerEmailDelivery
 } from './customer-email.js';
+import {
+  customerAuthEnabled, customerEmailEnabled, customerRegistrationEnabled
+} from './customer-flags.js';
 import {
   constantTimeEqual, fromBase64Url, keyedHash, randomBytes, randomToken, toBase64Url
 } from './security.js';
@@ -43,6 +47,10 @@ const CUSTOMER_LOGIN_DELAY_MAX_EXPONENT = 5;
 const CUSTOMER_LOCK_ESCALATION_MAX_STEPS = 2;
 const CUSTOMER_SIGNUP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const CUSTOMER_SIGNUP_LIMIT = 5;
+// Upper bound for an operator-raised sign-up cap. Some mobile networks hand many subscribers one shared
+// exit address, so the per-address daily quota needs tuning without a code deploy; the ceiling keeps a typo
+// from quietly removing the anti-abuse limit altogether.
+const CUSTOMER_SIGNUP_LIMIT_MAX = 50;
 const CUSTOMER_SIGNUP_LOCK_MS = 24 * 60 * 60 * 1000;
 const CUSTOMER_PRUNE_BATCH = 200;
 const CUSTOMER_PRUNE_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -79,21 +87,26 @@ function requireCustomerSecrets(env) {
   if (typeof env.CUSTOMER_PASSWORD_PEPPER !== 'string' || env.CUSTOMER_PASSWORD_PEPPER.length < 32) throw new HttpError(500, 'Customer authentication is unavailable');
 }
 
+// The gate predicates themselves live in customer-flags.js (shared with customer-email.js, which must not import
+// this module). They are re-exported here so every customer-facing consumer reads the flags from one place.
+export {
+  customerAuthEnabled, customerEmailEnabled, customerRegistrationEnabled, customerSurfaceLive, flagOn
+} from './customer-flags.js';
+
 function requireCustomerEnabled(env) {
-  if (env.ENVIRONMENT !== 'local' || env.CUSTOMER_AUTH_ENABLED !== 'true') throw new HttpError(404, 'Not found');
+  if (!customerAuthEnabled(env)) throw new HttpError(404, 'Not found');
   requireCustomerSecrets(env);
 }
 
-// Independent gate for account creation. Registration is off unless this flag is explicitly local-true,
-// even when customer authentication itself is enabled.
+// Independent gate for account creation, layered on the auth and email requirements above.
 function requireCustomerRegistrationEnabled(env) {
-  if (env.CUSTOMER_REGISTRATION_ENABLED !== 'true') throw new HttpError(404, 'Not found');
+  if (!customerRegistrationEnabled(env)) throw new HttpError(404, 'Not found');
 }
 
 // Independent gate for the email lifecycle (verification and recovery). Disabled fails closed as a 404 so no
-// token can be requested or consumed; the stub-mode and encryption-key checks live in customer-email.js.
+// token can be requested or consumed; the adapter and encryption-key checks live in customer-email.js.
 function requireCustomerEmailEnabled(env) {
-  if (env.CUSTOMER_EMAIL_ENABLED !== 'true') throw new HttpError(404, 'Not found');
+  if (!customerEmailEnabled(env)) throw new HttpError(404, 'Not found');
 }
 
 function decodeCanonicalBase64Url(value, byteLength) {
@@ -202,8 +215,15 @@ async function requireCustomerStateChange(request, env) {
   await requireCustomerCsrf(request, env);
 }
 
-function customerIp(request) {
-  return request.headers.get('CF-Connecting-IP') || 'local-development';
+// Every customer throttle and the sign-up quota are keyed on the client address. Through the Cloudflare edge
+// CF-Connecting-IP is always present, so only local development may synthesize a stand-in bucket: outside local,
+// a missing header would collapse every real client into one shared key and turn the per-address limits into an
+// account-wide denial of service, so the request is refused instead of silently mis-bucketed.
+function customerIp(request, env) {
+  const ip = request.headers.get('CF-Connecting-IP');
+  if (ip) return ip;
+  if (env && env.ENVIRONMENT === 'local') return 'local-development';
+  throw new HttpError(503, 'Client address is unavailable');
 }
 
 async function customerRateKey(env, kind, value) {
@@ -285,11 +305,25 @@ async function recordCustomerRegisterFailure(env, key) {
   await recordCustomerRateAttempt(env, key, { windowMs: CUSTOMER_LOGIN_IP_WINDOW_MS, limit: CUSTOMER_LOGIN_IP_FAILURE_LIMIT, lockMs: CUSTOMER_LOGIN_IP_LOCK_MS });
 }
 
-// Reserves one of the five per-address daily sign-up slots in a single statement. The `<= ?` guard makes the
+// The daily per-address sign-up cap. Customisation exists for mobile-operator NAT, where one exit address
+// legitimately serves many customers. It is fail-safe in both directions: only a string (the shape every Worker
+// environment variable actually arrives in) holding a whole number between 1 and the ceiling is honoured, and
+// anything else falls back to the conservative default. A typo therefore cannot widen the cap, and it certainly
+// cannot remove it.
+function customerSignupLimit(env) {
+  const raw = env.CUSTOMER_SIGNUP_LIMIT;
+  if (typeof raw !== 'string') return CUSTOMER_SIGNUP_LIMIT;
+  const configured = Number(raw);
+  if (!Number.isSafeInteger(configured) || configured < 1 || configured > CUSTOMER_SIGNUP_LIMIT_MAX) return CUSTOMER_SIGNUP_LIMIT;
+  return configured;
+}
+
+// Reserves the per-address daily sign-up slots in a single statement. The `<= ?` guard makes the
 // update do nothing once the cap is reached, so concurrent requests cannot each pass a separate check; a
 // `changes === 1` result is the only proof a slot was taken. Reserving before any insert keeps this fail-closed:
 // a wasted slot is preferred to an over-quota account. No new table or column is needed (uses `failures`).
 async function reserveCustomerSignupQuota(env, key, now = Date.now()) {
+  const limit = customerSignupLimit(env);
   const resetAt = now - CUSTOMER_SIGNUP_WINDOW_MS;
   const lockUntil = now + CUSTOMER_SIGNUP_LOCK_MS;
   const expiresAt = lockUntil + CUSTOMER_SIGNUP_WINDOW_MS;
@@ -301,7 +335,7 @@ async function reserveCustomerSignupQuota(env, key, now = Date.now()) {
       locked_until = CASE WHEN (CASE WHEN customer_rate_limits.window_started_at < ? THEN 1 ELSE customer_rate_limits.failures + 1 END) >= ? THEN ? ELSE customer_rate_limits.locked_until END,
       expires_at = excluded.expires_at
     WHERE (CASE WHEN customer_rate_limits.window_started_at < ? THEN 1 ELSE customer_rate_limits.failures + 1 END) <= ?`)
-    .bind(key, now, expiresAt, resetAt, resetAt, now, resetAt, CUSTOMER_SIGNUP_LIMIT, lockUntil, resetAt, CUSTOMER_SIGNUP_LIMIT).run();
+    .bind(key, now, expiresAt, resetAt, resetAt, now, resetAt, limit, lockUntil, resetAt, limit).run();
   if (!result || !result.meta || Number(result.meta.changes) !== 1) throw new HttpError(429, 'Too many attempts. Try again later.');
 }
 
@@ -372,7 +406,12 @@ async function registerCustomer(request, env) {
   requireCustomerRegistrationEnabled(env);
   await requireCustomerStateChange(request, env);
   const body = await readCustomerJson(request);
-  const ip = customerIp(request);
+  const ip = customerIp(request, env);
+  // Fail before the first write when the email transport, key ring or link origin is not deliverable. Without
+  // this, a configuration error surfaced only after the customer row and signup quota were committed, leaving a
+  // pending account whose verification message could never be queued. The client address is resolved first so a
+  // missing address still reports its own fail-closed 503 rather than being masked by a transport error.
+  requireCustomerEmailDelivery(env);
   const rateKey = await customerRateKey(env, 'register-ip', ip);
   const signupKey = await customerRateKey(env, 'signup-quota', ip);
   await assertCustomerRateNotLocked(env, rateKey);
@@ -406,25 +445,26 @@ async function registerCustomer(request, env) {
   }
   await clearCustomerRateFailures(env, rateKey);
   await auditCustomer(env, 'customer.register', id);
-  await issueVerificationToken(env, { customerId: id, email, origin: new URL(request.url).origin, now });
+  await issueVerificationToken(env, { customerId: id, email, now });
   await pruneCustomerState(env, now);
   return json({ ok: true, status: 'pending' });
 }
 
 // Creates the 24-hour verification token for a freshly registered customer and, when the email subsystem is
-// enabled, queues the encrypted delivery message. Registration stays valid when email is disabled: the token
-// exists but nothing is queued, so a later stage (or a resend) can still activate the account.
-async function issueVerificationToken(env, { customerId, email, origin, now = Date.now() }) {
+// enabled, queues the encrypted delivery message. Registration is only reachable with email enabled (see
+// customerRegistrationEnabled), so the token and the queued message are always minted together; the guard stays
+// as defense in depth so a future caller cannot strand an unverified account with no delivery record.
+async function issueVerificationToken(env, { customerId, email, now = Date.now() }) {
   const { rawToken, tokenHash } = await issueEmailToken(env, { customerId, purpose: 'verify_email', ttlMs: CUSTOMER_VERIFY_TTL_MS, now });
-  if (env.CUSTOMER_EMAIL_ENABLED !== 'true') return;
-  const message = renderEmailMessage(env, { purpose: 'verify_email', email, rawToken, origin });
+  if (!customerEmailEnabled(env)) return;
+  const message = renderEmailMessage(env, { purpose: 'verify_email', email, rawToken });
   await queueCustomerEmail(env, { customerId, template: 'verify_email', idempotencyKey: 'verify_email:' + tokenHash, tokenHash, message, now });
 }
 
 async function loginCustomer(request, env) {
   await requireCustomerStateChange(request, env);
   const body = await readCustomerJson(request);
-  const ipKey = await customerRateKey(env, 'login-ip', customerIp(request));
+  const ipKey = await customerRateKey(env, 'login-ip', customerIp(request, env));
   await assertCustomerRateNotLocked(env, ipKey);
   const email = normalizeCustomerEmail(body.email);
   // The account key is derived from the submitted address whether or not it exists, so a lock never confirms an account.
@@ -606,7 +646,7 @@ async function requestCustomerVerification(request, env) {
   requireCustomerEmailEnabled(env);
   await requireCustomerStateChange(request, env);
   const body = await readCustomerJson(request);
-  const ip = customerIp(request);
+  const ip = customerIp(request, env);
   const rateKey = await customerRateKey(env, 'verify-request-ip', ip);
   await assertCustomerRateNotLocked(env, rateKey);
   const email = normalizeCustomerEmail(body.email);
@@ -617,7 +657,7 @@ async function requestCustomerVerification(request, env) {
   const row = await env.DB.prepare('SELECT id, status FROM customers WHERE email_normalized = ? LIMIT 1').bind(email).first();
   if (row && row.status === 'pending') {
     const { rawToken, tokenHash } = await issueEmailToken(env, { customerId: row.id, purpose: 'verify_email', ttlMs: CUSTOMER_VERIFY_TTL_MS, now });
-    const message = renderEmailMessage(env, { purpose: 'verify_email', email, rawToken, origin: new URL(request.url).origin });
+    const message = renderEmailMessage(env, { purpose: 'verify_email', email, rawToken });
     await queueCustomerEmail(env, { customerId: row.id, template: 'verify_email', idempotencyKey: 'verify_email:' + tokenHash, tokenHash, message, now });
     await auditCustomer(env, 'customer.verify_email.request', row.id);
   }
@@ -664,7 +704,7 @@ async function forgotCustomerPassword(request, env) {
   requireCustomerEmailEnabled(env);
   await requireCustomerStateChange(request, env);
   const body = await readCustomerJson(request);
-  const ip = customerIp(request);
+  const ip = customerIp(request, env);
   const email = normalizeCustomerEmail(body.email);
   const rateKey = await customerRateKey(env, 'forgot-ip', ip);
   const now = Date.now();
@@ -675,7 +715,7 @@ async function forgotCustomerPassword(request, env) {
     const row = await env.DB.prepare('SELECT id, status FROM customers WHERE email_normalized = ? LIMIT 1').bind(email).first();
     if (row && row.status === 'active') {
       const { rawToken, tokenHash } = await issueEmailToken(env, { customerId: row.id, purpose: 'password_reset', ttlMs: CUSTOMER_RESET_TTL_MS, now });
-      const message = renderEmailMessage(env, { purpose: 'password_reset', email, rawToken, origin: new URL(request.url).origin });
+      const message = renderEmailMessage(env, { purpose: 'password_reset', email, rawToken });
       await queueCustomerEmail(env, { customerId: row.id, template: 'password_reset', idempotencyKey: 'password_reset:' + tokenHash, tokenHash, message, now });
       await auditCustomer(env, 'customer.password.forgot', row.id);
     }
@@ -688,7 +728,7 @@ async function resetCustomerPassword(request, env) {
   requireCustomerEmailEnabled(env);
   await requireCustomerStateChange(request, env);
   const body = await readCustomerJson(request);
-  const ip = customerIp(request);
+  const ip = customerIp(request, env);
   const rateKey = await customerRateKey(env, 'reset-ip', ip);
   await assertCustomerRateNotLocked(env, rateKey);
   const rawToken = requireCustomerToken(body.token);
@@ -728,11 +768,11 @@ async function resetCustomerPassword(request, env) {
   // The password change is committed and cannot be rolled back here, so the owner notice is intentionally
   // best-effort: a queueing fault is logged without any secret or personal data and never turns a successful
   // reset into an error. No token is minted and no session is created; the customer must sign in anew.
-  if (env.CUSTOMER_EMAIL_ENABLED === 'true') {
+  if (customerEmailEnabled(env)) {
     try {
       const account = await env.DB.prepare('SELECT email_normalized FROM customers WHERE id = ? LIMIT 1').bind(customerId).first();
       if (account) {
-        const message = renderPasswordChangedMessage(env, { email: account.email_normalized, origin: new URL(request.url).origin });
+        const message = renderPasswordChangedMessage(env, { email: account.email_normalized });
         await queueCustomerEmail(env, { customerId, template: 'password_changed', idempotencyKey: 'password_changed:' + opId, message, now });
       }
     } catch (_) {

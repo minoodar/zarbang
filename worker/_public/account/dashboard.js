@@ -48,6 +48,10 @@
     button.textContent = value ? busyLabel : label;
     if (value) button.setAttribute('aria-busy', 'true'); else button.removeAttribute('aria-busy');
   }
+  function enable(id, value) {
+    var node = $(id);
+    if (node) node.disabled = !value;
+  }
 
   function request(path, options) {
     return fetch(path, options).then(function (response) {
@@ -71,12 +75,28 @@
       body: JSON.stringify(body || {})
     });
   }
-  function mutate(path, body, done) {
-    if (busy) return;
+  // One mutation at a time is the point of the shared `busy` flag, but the flag alone is what used to strand a
+  // button: a click marked itself busy first, then mutate() refused the work and never unwound it. Now the caller
+  // hands over start/settle hooks and mutate owns both, so a control is only ever armed when its own request
+  // actually runs, and it is always released once that request settles — success, HTTP error, a rejected fetch,
+  // or a failure while fetching the CSRF token. A click ignored because another mutation is in flight leaves the
+  // control untouched rather than stuck on "در حال…".
+  function mutate(path, body, done, controls) {
+    if (busy) return Promise.resolve(false);
     busy = true;
     $('dash-error').hidden = true;
-    csrf().then(function () { return post(path, body); }).then(done).catch(showError)
-      .then(function () { busy = false; });
+    if (controls && controls.start) controls.start();
+    return csrf().then(function () { return post(path, body); }).then(done).catch(showError).then(function () {
+      busy = false;
+      if (controls && controls.settle) controls.settle();
+      return true;
+    }, function (error) {
+      // settle must run even if done()/showError() themselves throw, or the control is stuck again.
+      busy = false;
+      if (controls && controls.settle) controls.settle();
+      if (typeof console !== 'undefined' && console.error) console.error('zarbang: dashboard mutation failed', error && error.status);
+      return false;
+    });
   }
 
   function text(className, value, tag) {
@@ -116,8 +136,13 @@
         button.className = 'button narrow';
         button.textContent = 'خروج';
         button.addEventListener('click', function () {
-          markBusy(button, true, 'خروج', 'در حال…');
-          mutate('/api/customer/sessions/revoke', { sessionId: session.id }, function () { loadSessions(); });
+          mutate('/api/customer/sessions/revoke', { sessionId: session.id }, function () { loadSessions(); }, {
+            start: function () { markBusy(button, true, 'خروج', 'در حال…'); },
+            // Revoke rebuilds the list on success, which replaces this node entirely. On any failure the row is
+            // still the live one, so the label and the disabled flag have to come back or the customer can never
+            // retry without reloading the page.
+            settle: function () { markBusy(button, false, 'خروج', 'در حال…'); }
+          });
         });
         actions.appendChild(button);
       }
@@ -163,9 +188,18 @@
 
   $('logout-current').addEventListener('click', function () {
     var button = $('logout-current');
-    markBusy(button, true, 'خروج از این دستگاه', 'در حال…');
-    $('logout-all').disabled = true;
-    mutate('/api/customer/logout', {}, function () { window.location.replace('/account/login'); });
+    mutate('/api/customer/logout', {}, function () { window.location.replace('/account/login'); }, {
+      start: function () {
+        markBusy(button, true, 'خروج از این دستگاه', 'در حال…');
+        enable('logout-all', false);
+      },
+      // A failed logout leaves the customer signed in, so both controls have to be usable again; on success the
+      // page is already navigating away and this is harmless.
+      settle: function () {
+        markBusy(button, false, 'خروج از این دستگاه', 'در حال…');
+        enable('logout-all', true);
+      }
+    });
   });
 
   $('logout-all').addEventListener('click', function () {
@@ -182,8 +216,12 @@
   });
   $('confirm-yes').addEventListener('click', function () {
     var button = $('confirm-yes');
-    markBusy(button, true, 'تأیید خروج از همه', 'در حال…');
-    mutate('/api/customer/sessions/logout-all', {}, function () { window.location.replace('/account/login'); });
+    mutate('/api/customer/sessions/logout-all', {}, function () { window.location.replace('/account/login'); }, {
+      start: function () { markBusy(button, true, 'تأیید خروج از همه', 'در حال…'); },
+      // The confirmation panel stays open when the request fails, so the two primary controls remain disabled by
+      // design and the customer can cancel or retry. Only the confirm button itself has to come back.
+      settle: function () { markBusy(button, false, 'تأیید خروج از همه', 'در حال…'); }
+    });
   });
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load);
