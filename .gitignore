@@ -6,3 +6,4 @@ worker/.dev.vars
 worker/.dev.vars.*
 *.log
 .release/
+dist/
