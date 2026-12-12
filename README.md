@@ -107,9 +107,6 @@ There is no email reset flow. For a password reset, the owner runs `node scripts
 
 For an owner-approved deployment, export D1 from the Cloudflare dashboard before changes and keep the backup encrypted in owner-controlled storage. Keep the matching Worker Secret encryption keys separately in the approved secret manager; a D1 backup without those keys cannot decrypt stored gateway credentials. Test restoration against a separate D1 database before relying on a backup. No remote command or Cloudflare resource operation is part of this branch work.
 
-## Contact settings seed
-
-The editable site settings are seeded with phone `+98-28-33322811`, English address `Qazvin, Ferdowsi St., Alley 24, No. 251`, and Persian address `قزوین، خیابان فردوسی، کوچه ۲۴، پلاک ۲۵۱`.
 
 ## Security and data handling
 
