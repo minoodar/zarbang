@@ -224,13 +224,24 @@ test('each customer flag gates its own routes independently', async () => {
   }
 });
 
-// Finding F1: the transport, key-ring and origin preflight runs before registration's first write, so a
-// misconfigured email subsystem can never burn the 24-hour signup quota or leave a pending account behind.
+// Finding F1: the transport, key-ring structure, active key version, key material and origin preflight runs
+// before registration's first write, so a misconfigured email subsystem can never burn the 24-hour signup quota
+// or leave a pending account behind.
 test('registration refuses a broken email configuration before writing anything or consuming quota', async () => {
   const breakers = [
     ['unregistered adapter', (env) => { env.EMAIL_MODE = 'smtp'; }],
     ['missing email key ring', (env) => { delete env.EMAIL_KEYS_JSON; }],
     ['missing email key version', (env) => { delete env.EMAIL_KEY_VERSION; }],
+    ['malformed email key ring JSON', (env) => { env.EMAIL_KEYS_JSON = '{"v1":'; }],
+    ['empty email key ring', (env) => { env.EMAIL_KEYS_JSON = '{}'; }],
+    ['unknown active email key version', (env) => { env.EMAIL_KEY_VERSION = 'v2'; }],
+    ['invalid active email key material', (env) => { env.EMAIL_KEYS_JSON = JSON.stringify({ v1: randomBytes(16).toString('base64') }); }],
+    ['non-string email key material', (env) => { env.EMAIL_KEYS_JSON = JSON.stringify({ v1: 42 }); }],
+    ['invalid retired email key material', (env) => {
+      const ring = JSON.parse(env.EMAIL_KEYS_JSON);
+      ring.v0 = 'not-base64';
+      env.EMAIL_KEYS_JSON = JSON.stringify(ring);
+    }],
     ['missing canonical origin', (env) => { delete env.CUSTOMER_EMAIL_ORIGIN; delete env.PUBLIC_ORIGIN; }],
     ['path-bearing origin', (env) => { env.CUSTOMER_EMAIL_ORIGIN = 'https://zarbang.test/account'; }],
     ['insecure non-loopback origin', (env) => { env.CUSTOMER_EMAIL_ORIGIN = 'http://insecure.example'; }]

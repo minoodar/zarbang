@@ -6,7 +6,7 @@
 // ENVIRONMENT=local, so no production transport exists to reach.
 import { customerEmailEnabled } from './customer-flags.js';
 import { getEmailAdapter } from './email/registry.js';
-import { decryptEmailSecret, encryptEmailPayload, randomToken, sha256 } from './security.js';
+import { assertEmailKeyRing, decryptEmailSecret, encryptEmailPayload, randomToken, sha256 } from './security.js';
 import { HttpError } from './validation.js';
 
 export const CUSTOMER_EMAIL_PURPOSES = Object.freeze(['verify_email', 'password_reset']);
@@ -35,11 +35,16 @@ function isLocalEnvironment(env) {
   return Boolean(env) && env.ENVIRONMENT === EMAIL_LOCAL_ENVIRONMENT;
 }
 
-// The dedicated EMAIL_KEYS_JSON ring must be configured and versioned before anything can be queued or drained.
-// It is deliberately separate from the payment CREDENTIAL_KEYS_JSON ring, so a customer-message compromise can
-// never expose payment credentials and vice versa.
+// The dedicated EMAIL_KEYS_JSON ring must be fully valid before anything can be queued or drained: parsable JSON,
+// a decodable 32-byte key for every stored version, and an active EMAIL_KEY_VERSION that names one of them. It is
+// deliberately separate from the payment CREDENTIAL_KEYS_JSON ring, so a customer-message compromise can never
+// expose payment credentials and vice versa.
 function requireEmailKeys(env) {
-  if (!env.EMAIL_KEY_VERSION || !env.EMAIL_KEYS_JSON) throw new HttpError(500, 'Customer email delivery is unavailable');
+  try {
+    assertEmailKeyRing(env);
+  } catch (_) {
+    throw new HttpError(500, 'Customer email delivery is unavailable');
+  }
 }
 
 // The link host is configuration, never the request Host: a verification link mailed to a customer must name the

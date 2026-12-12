@@ -153,6 +153,27 @@ export async function decryptSecret(env, version, ciphertext) {
   return decoder.decode(plaintext);
 }
 
+// Registration runs this before its first write, so a ring that is present but malformed fails closed here
+// instead of inside payload encryption, after a pending customer and consumed signup quota already exist. The
+// whole ring is validated, not only the active version: every stored version must be a decodable 32-byte AES key
+// (the same requirement aesKeyFromMap enforces), because queued rows decrypt with their own stored version.
+export function assertEmailKeyRing(env) {
+  const version = env && env.EMAIL_KEY_VERSION;
+  if (typeof version !== 'string' || version === '') throw new Error('EMAIL_KEY_VERSION is not configured');
+  const map = parseKeyRing(env, 'EMAIL_KEYS_JSON');
+  const versions = Object.keys(map);
+  if (versions.length === 0) throw new Error('EMAIL_KEYS_JSON must contain at least one key');
+  for (const name of versions) {
+    const value = map[name];
+    let raw = null;
+    if (typeof value === 'string') {
+      try { raw = fromBase64(value); } catch (_) { raw = null; }
+    }
+    if (!raw || raw.byteLength !== 32) throw new Error('EMAIL_KEYS_JSON contains an invalid key for version ' + name);
+  }
+  if (!Object.prototype.hasOwnProperty.call(map, version)) throw new Error('EMAIL_KEY_VERSION is not present in EMAIL_KEYS_JSON');
+}
+
 // Dedicated email Outbox key ring. Payment gateway credentials and email token/payload encryption live in
 // separate security domains so compromising one key set never exposes the other. Rotation stays version-aware
 // (encrypt with EMAIL_KEY_VERSION, decrypt with each stored row's own version). This ring is local-only; no
