@@ -1186,10 +1186,9 @@ test('two concurrent resets for one token apply the password change exactly once
   db.close();
 });
 
-test('email delivery carries zero network I/O and only the stub adapter exists', async () => {
-  // Every file that could possibly hold a transport is scanned, because delivery is now resolved through a
-  // registry instead of one hard-coded stub function. Concrete constructs are matched, not prose words (the
-  // comments legitimately say "resend").
+test('the stub performs no network I/O and the registry resolves only registered adapters', async () => {
+  // The provider-independent plumbing and the stub must stay transport-free; the only network module is
+  // resend.js, which is covered by its own mocked-fetch suite. Concrete constructs are matched, not prose words.
   const files = ['worker/src/customer-email.js', 'worker/src/email/registry.js', 'worker/src/email/stub.js', 'worker/src/email/contract.js'];
   const source = (await Promise.all(files.map((file) => readFile(new URL('../' + file, import.meta.url), 'utf8')))).join('\n');
   for (const forbidden of [/\bfetch\s*\(/, /XMLHttpRequest/, /\brequire\s*\(/, /new\s+Request\s*\(/, /navigator\.sendBeacon/,
@@ -1198,18 +1197,19 @@ test('email delivery carries zero network I/O and only the stub adapter exists',
     /import\s*[^\n]*from\s*['"](?:resend|nodemailer|@sendgrid|mailgun|aws-sdk|@aws-sdk|smtp)|from\s*['"]@sendgrid\//i]) {
     assert.equal(forbidden.test(source), false, 'email modules must contain no transport call matching ' + forbidden);
   }
-  // The old assertion was a literal `EMAIL_MODE !== 'stub'` comparison. Mode handling moved into the registry, so
-  // the guarantee is now structural and is proven directly: nothing resolves except the stub, and the stub is the
-  // only adapter that exists. A typo or a real provider name cannot reach a transport because there is none.
-  for (const mode of [undefined, null, '', ' ', 'stub ', 'Stub', 'SMTP', 'smtp', 'resend', 'sendgrid', 'mailgun', 'ses', 'nodemailer']) {
-    assert.equal(getEmailAdapter(mode), null, JSON.stringify(mode) + ' must resolve to no adapter in this phase');
+  // Mode handling lives in the registry, so the guarantee is proven directly: an absent, blank, misspelled or
+  // unregistered mode resolves to no adapter at all, while exactly 'resend' selects the registered production
+  // adapter. Nothing enables it; EMAIL_MODE is unset in every checked-in environment.
+  for (const mode of [undefined, null, '', ' ', 'stub ', 'Stub', 'SMTP', 'smtp', 'sendgrid', 'mailgun', 'ses', 'nodemailer']) {
+    assert.equal(getEmailAdapter(mode), null, JSON.stringify(mode) + ' must resolve to no adapter');
   }
-  assert.deepEqual(listEmailAdapters().map((adapter) => adapter.key), ['stub'], 'the stub is the only registered adapter');
-  assert.equal(getEmailAdapter('stub').production, false, 'no production-capable transport is shipped');
+  assert.deepEqual(listEmailAdapters().map((adapter) => adapter.key), ['stub', 'resend'], 'the stub and the Resend adapter are registered');
+  assert.equal(getEmailAdapter('stub').production, false, 'the stub is not production-capable');
+  assert.equal(getEmailAdapter('resend').production, true, 'the Resend adapter is production-capable but unselected');
   assert.equal(isEmailAdapter({ key: 'x' }), false, 'an adapter without send() violates the contract');
   assert.throws(() => registerEmailAdapter({ key: 'broken' }), TypeError, 'the registry refuses a malformed adapter');
   assert.throws(() => registerEmailAdapter(null), TypeError, 'the registry refuses a non-adapter');
-  assert.deepEqual(listEmailAdapters().map((adapter) => adapter.key), ['stub'], 'a rejected registration changes nothing');
+  assert.deepEqual(listEmailAdapters().map((adapter) => adapter.key), ['stub', 'resend'], 'a rejected registration changes nothing');
 
   const originalFetch = globalThis.fetch;
   let networkCalls = 0;
@@ -1258,7 +1258,7 @@ test('email subsystem fails closed when disabled and rejects any unregistered de
   await assert.rejects(processCustomerEmailOutbox(env), (error) => error.status === 404);
 
   const enabled = { ...env, CUSTOMER_EMAIL_ENABLED: 'true' };
-  await assert.rejects(processCustomerEmailOutbox({ ...enabled, EMAIL_MODE: 'resend' }), (error) => error.status === 500);
+  await assert.rejects(processCustomerEmailOutbox({ ...enabled, EMAIL_MODE: 'postmark' }), (error) => error.status === 500);
   await assert.rejects(queueCustomerEmail({ ...enabled, EMAIL_MODE: 'smtp' }, { customerId: 'x', template: 'verify_email', idempotencyKey: 'k', message: { to: 'a@b.test' } }), (error) => error.status === 500);
   await assert.rejects(processCustomerEmailOutbox({ ...enabled, EMAIL_MODE: undefined }), (error) => error.status === 500);
   // Enabling the flag without any EMAIL_MODE at all must not open a delivery path.
@@ -2281,4 +2281,50 @@ test('a valid registered adapter is selected and receives the expected message',
   assert.match(sent[0].row.idempotency_key, /^verify_email:[0-9a-f]{64}$/, 'the adapter receives the stable idempotency key');
   assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, 0, 'the stub sink is not used when another adapter is selected');
   db.close();
+});
+
+// The registered production adapter integrates with the unchanged outbox policy: a rate limit, a malformed
+// acceptance and an authentication failure are all retried under the same 60-second backoff and eight-attempt
+// budget, and the terminal attempt retires the row with its ciphertext erased.
+test('the Resend adapter participates in the existing outbox retry policy', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const { env, db } = createEnv({ environment: 'production' });
+    env.EMAIL_MODE = 'resend';
+    env.CUSTOMER_EMAIL_ORIGIN = 'https://api.zarbang.test';
+    env.RESEND_API_KEY = 're_local_test_key_only';
+    env.RESEND_FROM = 'Zarbang <no-reply@mail.zarbang.test>';
+    const email = 'resend-outbox@example.test';
+    assert.equal((await register(env, email, customerPassword)).response.status, 200);
+
+    const respond = (status, body) => async () => new Response(body, { status, headers: { 'Content-Type': 'application/json' } });
+    globalThis.fetch = respond(429, '{"message":"rate limited"}');
+    const limited = await drainCustomerEmailOutbox(env);
+    assert.equal(limited.retried, 1, 'a rate limit is retried');
+    assert.equal(limited.failed, 0);
+
+    let now = Date.now();
+    globalThis.fetch = respond(200, 'not json');
+    now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
+    const malformed = await drainCustomerEmailOutbox(env, { now });
+    assert.equal(malformed.retried, 1, 'a malformed acceptance is retried');
+
+    globalThis.fetch = respond(401, '{"message":"invalid api key"}');
+    for (let attempt = 0; attempt < EMAIL_OUTBOX_POLICY.maxAttempts - 3; attempt++) {
+      now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
+      const result = await drainCustomerEmailOutbox(env, { now });
+      assert.equal(result.retried, 1, 'attempt ' + (attempt + 3) + ' stays inside the retry budget');
+      assert.equal(result.failed, 0);
+    }
+    now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
+    const exhausted = await drainCustomerEmailOutbox(env, { now });
+    assert.equal(exhausted.retried, 0, 'the budget is exhausted, not rescheduled again');
+    assert.equal(exhausted.failed, 1, 'an authentication failure terminates through the shared policy');
+    const status = db.prepare("SELECT status, encrypted_payload FROM customer_email_outbox WHERE template = 'verify_email'").get();
+    assert.equal(status.status, 'failed');
+    assert.equal(status.encrypted_payload, '', 'the terminal row keeps no readable payload');
+    db.close();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

@@ -1,9 +1,10 @@
 // Customer email primitives: single-use, purpose-bound tokens and an encrypted transactional outbox. Delivery is
 // delegated to a provider-independent adapter resolved from EMAIL_MODE through worker/src/email/registry.js,
-// which currently holds only the local stub. This module never imports customer-auth.js (the dependency runs one
-// way) and never performs network I/O itself; an unregistered or absent EMAIL_MODE fails closed before a row can
-// be queued or drained, and an adapter that does not declare itself production-capable is refused outside
-// ENVIRONMENT=local, so no production transport exists to reach.
+// which holds the local stub and the production-capable Resend adapter. This module never imports
+// customer-auth.js (the dependency runs one way) and never performs network I/O itself; an unregistered or
+// absent EMAIL_MODE fails closed before a row can be queued or drained, and an adapter that does not declare
+// itself production-capable is refused outside ENVIRONMENT=local, so only an explicitly selected, approved
+// adapter can send.
 import { customerEmailEnabled } from './customer-flags.js';
 import { getEmailAdapter } from './email/registry.js';
 import { assertEmailKeyRing, decryptEmailSecret, encryptEmailPayload, randomToken, sha256 } from './security.js';

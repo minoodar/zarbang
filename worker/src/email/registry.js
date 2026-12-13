@@ -1,13 +1,17 @@
 // Email delivery registry, mirroring the gateway-registry design: a small frozen map keyed by the value an
-// operator puts in EMAIL_MODE, looked up by exact string, with no implicit default. Because only the local stub
-// is seeded, any other EMAIL_MODE value (unset, blank, a typo, or a real provider name) resolves to null and the
-// caller fails closed with a 500 before a message can leave the outbox. registerEmailAdapter exists so a
-// provider adapter can be added in a later, separately approved stage without touching the outbox lifecycle;
-// importing a provider here is what would connect it, and no such import exists.
+// operator puts in EMAIL_MODE, looked up by exact string, with no implicit default. The local stub and the
+// production-capable Resend adapter are seeded here, but nothing enables them: EMAIL_MODE is absent in every
+// checked-in environment, so any other value (unset, blank, a typo, or an unregistered provider) resolves to
+// null and the caller fails closed with a 500 before a message can leave the outbox. registerEmailAdapter
+// exists so a further provider can be added without touching the outbox lifecycle.
 import { isEmailAdapter } from './contract.js';
+import { resendEmailAdapter } from './resend.js';
 import { stubEmailAdapter } from './stub.js';
 
-const adapters = new Map([[stubEmailAdapter.key, stubEmailAdapter]]);
+const adapters = new Map([
+  [stubEmailAdapter.key, stubEmailAdapter],
+  [resendEmailAdapter.key, resendEmailAdapter]
+]);
 
 export function getEmailAdapter(mode) {
   return typeof mode === 'string' && mode !== '' ? (adapters.get(mode) || null) : null;
