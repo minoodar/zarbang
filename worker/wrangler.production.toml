@@ -10,6 +10,10 @@ ENVIRONMENT = "production"
 PUBLIC_ORIGIN = "https://zarbang.ir"
 ENCRYPTION_KEY_VERSION = "v1"
 ENTRY_API_ENABLED = "false"
+EMAIL_MODE = "resend"
+EMAIL_KEY_VERSION = "v1"
+CUSTOMER_EMAIL_ORIGIN = "https://api.zarbang.ir"
+RESEND_FROM = "Zarbang <noreply@mail.zarbang.ir>"
 
 [[d1_databases]]
 binding = "DB"

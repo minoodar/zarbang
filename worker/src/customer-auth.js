@@ -650,6 +650,8 @@ async function requestCustomerVerification(request, env) {
   const rateKey = await customerRateKey(env, 'verify-request-ip', ip);
   await assertCustomerRateNotLocked(env, rateKey);
   const email = normalizeCustomerEmail(body.email);
+  // Registration's preflight, before any write: a broken transport must not supersede the live link first.
+  requireCustomerEmailDelivery(env);
   await recordCustomerRateAttempt(env, rateKey, { windowMs: CUSTOMER_VERIFY_REQUEST_WINDOW_MS, limit: CUSTOMER_VERIFY_REQUEST_LIMIT, lockMs: CUSTOMER_VERIFY_REQUEST_WINDOW_MS });
   const now = Date.now();
   // Same uniform ok whether or not the address exists. Only a still-pending account gets a fresh link; an
@@ -706,6 +708,8 @@ async function forgotCustomerPassword(request, env) {
   const body = await readCustomerJson(request);
   const ip = customerIp(request, env);
   const email = normalizeCustomerEmail(body.email);
+  // Registration's preflight, before any write: a broken transport must not supersede the live link first.
+  requireCustomerEmailDelivery(env);
   const rateKey = await customerRateKey(env, 'forgot-ip', ip);
   const now = Date.now();
   const throttled = await customerSoftRateExceeded(env, rateKey, { windowMs: CUSTOMER_FORGOT_WINDOW_MS, limit: CUSTOMER_FORGOT_LIMIT }, now);
