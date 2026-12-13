@@ -319,16 +319,30 @@ test('concurrent recovery MFA consumes the challenge before one recovery code an
   assert.equal(recoveryAttempts, 1, 'a consumed challenge cannot consume another recovery code');
 });
 
+// Pins the clock so the second-granular token windows can be asserted exactly at their boundaries instead of
+// racing the wall clock between capturing the issue time and validateSetupToken() re-reading Date.now().
+async function withFixedNow(nowMs, run) {
+  const original = Date.now;
+  Date.now = () => nowMs;
+  try { return await run(); } finally { Date.now = original; }
+}
+
 test('setup tokens expire and invalid tokens are rejected', async () => {
-  const nowSeconds = Math.floor(Date.now() / 1000);
-  const currentToken = `${nowSeconds}.mock-setup-token-value`;
+  const nowSeconds = 1_700_000_000;
+  const nowMs = nowSeconds * 1000;
   const { DB } = setupDatabase();
-  assert.equal(await validateSetupToken({ ADMIN_SETUP_TOKEN: currentToken, DB }, currentToken), true);
-  assert.equal(await validateSetupToken({ ADMIN_SETUP_TOKEN: currentToken, DB }, `${nowSeconds}.different-token`), false);
-  const expiredToken = `${nowSeconds - 1801}.expired-mock-token`;
-  assert.equal(await validateSetupToken({ ADMIN_SETUP_TOKEN: expiredToken, DB }, expiredToken), false);
-  const futureToken = `${nowSeconds + 61}.future-mock-token`;
-  assert.equal(await validateSetupToken({ ADMIN_SETUP_TOKEN: futureToken, DB }, futureToken), false);
+  const validate = (token) => withFixedNow(nowMs, () => validateSetupToken({ ADMIN_SETUP_TOKEN: token, DB }, token));
+
+  assert.equal(await validate(`${nowSeconds}.mock-setup-token-value`), true, 'a token issued now is valid');
+  assert.equal(await withFixedNow(nowMs, () => validateSetupToken(
+    { ADMIN_SETUP_TOKEN: `${nowSeconds}.mock-setup-token-value`, DB }, `${nowSeconds}.different-token`
+  )), false, 'a mismatched token is rejected');
+
+  // Both windows are inclusive at the boundary and close one second later.
+  assert.equal(await validate(`${nowSeconds + 60}.at-future-boundary-token`), true, 'issued exactly 60 seconds ahead is valid');
+  assert.equal(await validate(`${nowSeconds + 61}.past-future-boundary-token`), false, 'issued 61 seconds ahead is rejected');
+  assert.equal(await validate(`${nowSeconds - 1800}.at-expiry-boundary-token`), true, 'exactly 30 minutes old is valid');
+  assert.equal(await validate(`${nowSeconds - 1801}.expired-mock-token`), false, 'older than 30 minutes is rejected');
 });
 
 test('failed first-admin password or TOTP validation leaves the setup token unconsumed', async () => {

@@ -43,6 +43,13 @@ test('local customer setup appends every key once without touching existing sett
   assert.equal(emailMode[1], 'stub', 'local delivery must be pinned to the stub');
   assert.equal((afterFirst.match(/EMAIL_MODE/g) || []).length, 1);
 
+  // Mailed links name the local Worker origin so the verification/reset link opens on the dev server, not the
+  // public Pages origin.
+  const emailOrigin = afterFirst.match(/^CUSTOMER_EMAIL_ORIGIN=(.+)$/m);
+  assert.ok(emailOrigin, 'CUSTOMER_EMAIL_ORIGIN must be appended');
+  assert.equal(emailOrigin[1], 'http://localhost:8787');
+  assert.equal((afterFirst.match(/CUSTOMER_EMAIL_ORIGIN/g) || []).length, 1);
+
   // Finding 6: the setup script must provision a DEDICATED email key ring (version + JSON ring), distinct from the
   // payment CREDENTIAL_KEYS_JSON ring already present, and pin the version so decrypt stays version-aware.
   const emailVersion = afterFirst.match(/^EMAIL_KEY_VERSION=(.+)$/m);

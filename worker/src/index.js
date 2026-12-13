@@ -9,6 +9,8 @@ import {
 } from './auth.js';
 import { getGatewayAdapter, listGatewayAdapters } from './gateways/registry.js';
 import { handleCustomer } from './customer-auth.js';
+import { customerSurfaceLive } from './customer-flags.js';
+import { drainCustomerEmailOutbox } from './customer-email.js';
 import { simulatorAdapter } from './gateways/simulator.js';
 import { toPublicProduct } from './public-catalog.js';
 import { ZIBAL_DOCS_VERIFIED } from './gateways/zibal.js';
@@ -910,12 +912,12 @@ async function serveAssets(request, env) {
   // Customer email-link surface (verification + password reset). Worker-hosted like the admin, never copied to
   // Pages, and kept out of search indexes because its links carry single-use tokens in the URL fragment.
   if (path === '/account/' || path.startsWith('/account/')) {
-    // Serve the account page only when the customer surface is actually live (local environment with customer auth
-    // and email enabled). The three flags stay independent for the APIs; this view needs auth+email because every
-    // action on it calls those endpoints. When the service is disabled the page is a plain 404 rather than a form
-    // that can only fail, so a visible page always means an enabled service.
-    const customerLive = env.ENVIRONMENT === 'local' && env.CUSTOMER_AUTH_ENABLED === 'true' && env.CUSTOMER_EMAIL_ENABLED === 'true';
-    if (!customerLive) return json({ error: 'Not found' }, 404);
+    // Serve the account documents only when the customer surface is actually live, i.e. the auth and email flags
+    // both hold 'true'. The flags are independent of ENVIRONMENT, so this gate behaves identically in local and
+    // production code paths; production shows nothing today only because no flag is set there. When the service is
+    // disabled the page is a plain 404 rather than a form that can only fail, so a visible page means an enabled
+    // service. Registration additionally needs CUSTOMER_REGISTRATION_ENABLED, enforced by the API itself.
+    if (!customerSurfaceLive(env)) return json({ error: 'Not found' }, 404);
     // Route table maps each account URL to the single document that renders it. The token-bearing views stay on
     // their own document so a one-time link token can only ever reach the script that consumes it, and the entry
     // and dashboard documents never see a token in the URL at all. Every value is the clean URL the asset layer
@@ -965,5 +967,16 @@ export default {
     }
     if (new URL(request.url).pathname.startsWith('/api/public/')) response = withCors(response, request, env);
     return applySecurity(response, adminSurface || new URL(request.url).pathname.startsWith('/api/admin/'));
+  },
+
+  // The only path that drains the customer email outbox. It exists solely as a cron entry point: no route in
+  // handleApi or serveAssets calls it, so nothing a visitor can request can push a queued message towards a
+  // transport. drainCustomerEmailOutbox returns immediately while CUSTOMER_EMAIL_ENABLED is not 'true', which is
+  // the state of every deployed environment today, and an enabled-but-unconfigured environment throws rather than
+  // silently doing nothing. The local stub is additionally refused outside ENVIRONMENT=local. Note that no
+  // `crons` key exists in worker/wrangler.toml or worker/wrangler.production.toml, so this handler never fires
+  // until the owner approves adding a schedule as an activation step.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(drainCustomerEmailOutbox(env, { now: Date.parse(event && event.scheduledTime) || Date.now() }));
   }
 };

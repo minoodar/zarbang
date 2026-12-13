@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-// The token landing page must release its busy state on every outcome. These runs execute the shipped script
-// against a small DOM stub, so a success path that leaves aria-busy set or the guard stuck fails here rather than
-// in a browser. Only the verify and reset documents are involved; no worker code is loaded.
+// The account screens must release their busy state on every outcome. These runs execute the shipped scripts
+// against a small DOM stub, so a path that leaves aria-busy set or a guard stuck fails here rather than in a
+// browser. No worker code is loaded.
 const accountSource = await readFile(new URL('../worker/_public/account/account.js', import.meta.url), 'utf8');
+const dashboardSource = await readFile(new URL('../worker/_public/account/dashboard.js', import.meta.url), 'utf8');
 const TOKEN = 'a'.repeat(40);
 const PASSWORD = 'account-ui-long-password';
 
@@ -27,11 +28,15 @@ function makeElement(id, extra = {}) {
     disabled: false,
     attributes: {},
     handlers: {},
+    children: [],
     addEventListener(type, handler) { this.handlers[type] = handler; },
     setAttribute(name, value) { this.attributes[name] = value; },
     removeAttribute(name) { delete this.attributes[name]; },
     getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; },
     querySelectorAll() { return []; },
+    appendChild(child) { this.children.push(child); return child; },
+    removeChild(child) { const index = this.children.indexOf(child); if (index !== -1) this.children.splice(index, 1); return child; },
+    get firstChild() { return this.children.length ? this.children[0] : null; },
     focus() {}
   };
   return Object.assign(element, extra);
@@ -162,4 +167,217 @@ test('a second click during an in-flight verification sends exactly one request'
   assert.equal(page.verifyButton.disabled, false, 'the delayed success must still release the busy state');
   assert.equal(page.verifyButton.getAttribute('aria-busy'), null);
   assert.equal(page.result.hidden, false);
+});
+
+// --- dashboard: every failure path must give the control back to the customer -------------------------------
+
+const DASHBOARD_IDS = ['dash-error', 'sessions-list', 'sessions-empty', 'dash-view', 'gate-view', 'fact-email',
+  'fact-status', 'fact-created', 'fact-last-login', 'fact-expires', 'logout-current', 'logout-all',
+  'confirm-all', 'confirm-actions', 'confirm-no', 'confirm-yes'];
+const NOW = Date.UTC(2026, 11, 12, 9, 30);
+
+function dashboardSessions(current) {
+  return {
+    sessions: [
+      { id: 'sess-current', createdAt: NOW - 60000, lastSeenAt: NOW - 1000, expiresAt: NOW + 3600000, current: true },
+      { id: 'sess-other', createdAt: NOW - 40000, lastSeenAt: NOW - 20000, expiresAt: NOW + 1800000, current: false }
+    ]
+  };
+}
+
+// Runs the shipped dashboard script against a DOM stub whose GETs succeed, and returns the controls plus the
+// recorded requests so a test can assert on what the browser was told to do, not on internals.
+async function runDashboard({ fetchImpl, settleRounds = 8 } = {}) {
+  const elements = {};
+  for (const id of DASHBOARD_IDS) elements[id] = makeElement(id);
+  // dashboard.html starts collapsed: load() decides which view becomes visible.
+  elements['dash-view'].hidden = true;
+  elements['gate-view'].hidden = true;
+  elements['dash-error'].hidden = true;
+  elements['confirm-all'].hidden = true;
+  elements['confirm-actions'].hidden = true;
+  const calls = [];
+  const navigations = [];
+  const recordingFetch = (url, options) => {
+    calls.push({ url, method: (options && options.method) || 'GET', body: options && options.body });
+    return fetchImpl ? fetchImpl(url, options) : ok({});
+  };
+  const document = {
+    readyState: 'complete',
+    title: '',
+    getElementById: (id) => elements[id] || null,
+    createElement: (tag) => makeElement('createElement:' + tag),
+    createTextNode: (value) => ({ nodeType: 3, textContent: String(value) }),
+    addEventListener() {}
+  };
+  const window = { fetch: recordingFetch, location: { pathname: '/account/dashboard', replace: (to) => navigations.push(to) }, console };
+  vm.runInNewContext(dashboardSource, {
+    window, document, fetch: recordingFetch, Promise, JSON, Object, Array, String, Number, Boolean, Error, Date,
+    RegExp, Math, isNaN, parseInt, setTimeout, console
+  });
+  await flush(settleRounds);
+  const list = elements['sessions-list'];
+  const walk = (node, out) => {
+    for (const child of node.children || []) {
+      if (child.handlers && child.handlers.click && String(child.textContent).indexOf('خروج') === 0 && child.id.indexOf('createElement:') === 0) out.push(child);
+      walk(child, out);
+    }
+    return out;
+  };
+  return { elements, calls, navigations, revokeButtons: walk(list, []) };
+}
+
+function meOk() {
+  return ok({ authenticated: true, email: 'dash@example.test', status: 'active', createdAt: NOW - 86400000, lastLoginAt: NOW - 60000, sessionExpiresAt: NOW + 3600000 });
+}
+
+function dashFetch(extra) {
+  return async (url, options) => {
+    const method = (options && options.method) || 'GET';
+    if (url === '/api/customer/me') return meOk();
+    if (url === '/api/customer/sessions' && method === 'GET') return ok(dashboardSessions());
+    if (url === '/api/customer/csrf') return ok({ csrfToken: 'csrf-value' });
+    if (extra && extra[url + ':' + method]) return extra[url + ':' + method];
+    return ok({ ok: true });
+  };
+}
+
+test('the dashboard renders both sessions and gives the other one a working revoke control', async () => {
+  const page = await runDashboard({ fetchImpl: dashFetch() });
+  assert.equal(page.elements['dash-view'].hidden, false, 'a signed-in customer sees the dashboard');
+  assert.equal(page.elements['gate-view'].hidden, true);
+  assert.equal(page.elements['fact-email'].textContent, 'dash@example.test');
+  assert.equal(page.elements['sessions-list'].children.length, 2, 'both rows render');
+  assert.equal(page.revokeButtons.length, 1, 'only the non-current session offers a revoke button');
+  assert.equal(page.revokeButtons[0].textContent, 'خروج');
+  assert.equal(page.revokeButtons[0].disabled, false);
+  assert.equal(page.revokeButtons[0].getAttribute('aria-busy'), null);
+});
+
+test('a failed session revocation releases its button instead of stranding it', async () => {
+  const page = await runDashboard({ fetchImpl: dashFetch({ '/api/customer/sessions/revoke:POST': fail(500) }) });
+  const button = page.revokeButtons[0];
+  button.handlers.click();
+  assert.equal(button.disabled, true, 'the button is busy while the revoke is in flight');
+  assert.equal(button.textContent, 'در حال…');
+  assert.equal(button.getAttribute('aria-busy'), 'true');
+  await flush();
+  assert.equal(button.disabled, false, 'a failed revoke must give the customer the button back');
+  assert.equal(button.textContent, 'خروج', 'the label must return to the actionable text');
+  assert.equal(button.getAttribute('aria-busy'), null, 'aria-busy must not linger');
+  assert.equal(page.elements['dash-error'].hidden, false, 'the failure must be reported');
+  assert.match(page.elements['dash-error'].textContent, /انجام نشد/);
+  assert.equal(page.elements['dash-error'].textContent.includes('server side text'), false, 'the server body must never be rendered');
+  assert.equal(page.calls.filter((c) => c.url === '/api/customer/sessions/revoke').length, 1);
+  // A released control must actually work again, not merely look enabled.
+  page.revokeButtons[0].handlers.click();
+  await flush();
+  assert.equal(page.calls.filter((c) => c.url === '/api/customer/sessions/revoke').length, 2, 'the customer can retry without reloading');
+});
+
+test('a failed logout-all releases the confirm control and keeps the panel usable', async () => {
+  const page = await runDashboard({ fetchImpl: dashFetch({ '/api/customer/sessions/logout-all:POST': fail(429) }) });
+  page.elements['logout-all'].handlers.click();
+  assert.equal(page.elements['confirm-all'].hidden, false, 'the confirmation panel opens');
+  assert.equal(page.elements['logout-current'].disabled, true, 'the other exit path is locked while confirming');
+  page.elements['confirm-yes'].handlers.click();
+  assert.equal(page.elements['confirm-yes'].disabled, true);
+  assert.equal(page.elements['confirm-yes'].textContent, 'در حال…');
+  await flush();
+  assert.equal(page.elements['confirm-yes'].disabled, false, 'a failed logout-all must release the confirm button');
+  assert.equal(page.elements['confirm-yes'].textContent, 'تأیید خروج از همه');
+  assert.equal(page.elements['confirm-yes'].getAttribute('aria-busy'), null);
+  assert.equal(page.elements['confirm-all'].hidden, false, 'the panel stays open so the customer can retry or cancel');
+  assert.match(page.elements['dash-error'].textContent, /بیش از حد مجاز/);
+  assert.deepEqual(page.navigations, [], 'a failed logout-all must not navigate away');
+  // Cancelling still restores the whole view after a failure.
+  page.elements['confirm-no'].handlers.click();
+  assert.equal(page.elements['confirm-all'].hidden, true);
+  assert.equal(page.elements['logout-all'].disabled, false);
+  assert.equal(page.elements['logout-current'].disabled, false);
+});
+
+test('a failed logout of the current device releases both exit controls', async () => {
+  const page = await runDashboard({ fetchImpl: dashFetch({ '/api/customer/logout:POST': fail(401) }) });
+  page.elements['logout-current'].handlers.click();
+  assert.equal(page.elements['logout-current'].disabled, true);
+  assert.equal(page.elements['logout-all'].disabled, true);
+  await flush();
+  assert.equal(page.elements['logout-current'].disabled, false, 'a failed logout must not strand the primary action');
+  assert.equal(page.elements['logout-current'].textContent, 'خروج از این دستگاه');
+  assert.equal(page.elements['logout-current'].getAttribute('aria-busy'), null);
+  assert.equal(page.elements['logout-all'].disabled, false, 'the paired control must come back too');
+  assert.match(page.elements['dash-error'].textContent, /باید وارد حساب شوید/);
+  assert.deepEqual(page.navigations, [], 'a failed logout must not redirect');
+});
+
+test('a successful logout still navigates away and leaves no control stuck', async () => {
+  const page = await runDashboard({ fetchImpl: dashFetch() });
+  page.elements['logout-current'].handlers.click();
+  await flush();
+  assert.deepEqual(page.navigations, ['/account/login'], 'the success path must still redirect');
+  assert.equal(page.elements['logout-current'].disabled, false, 'even on success the control is left un-stuck');
+  assert.equal(page.elements['logout-current'].getAttribute('aria-busy'), null);
+});
+
+test('a successful revoke reloads the list and leaves no button busy', async () => {
+  let listLoads = 0;
+  const page = await runDashboard({
+    fetchImpl: async (url, options) => {
+      const method = (options && options.method) || 'GET';
+      if (url === '/api/customer/sessions' && method === 'GET') {
+        listLoads += 1;
+        return ok(listLoads === 1 ? dashboardSessions() : { sessions: [{ id: 'sess-current', createdAt: NOW, lastSeenAt: NOW, expiresAt: NOW + 3600000, current: true }] });
+      }
+      return dashFetch()(url, options);
+    }
+  });
+  assert.equal(page.revokeButtons.length, 1);
+  page.revokeButtons[0].handlers.click();
+  await flush();
+  assert.equal(listLoads, 2, 'a successful revoke refreshes the session list');
+  assert.equal(page.elements['sessions-list'].children.length, 1, 'the revoked row disappears');
+  assert.equal(page.revokeButtons[0].getAttribute('aria-busy'), null, 'the replaced node must not be left busy');
+  assert.equal(page.elements['dash-error'].hidden, true, 'a success shows no error');
+});
+
+test('a click while another mutation is in flight is ignored and never strands the second control', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const page = await runDashboard({
+    fetchImpl: async (url, options) => {
+      const method = (options && options.method) || 'GET';
+      if (url === '/api/customer/logout' && method === 'POST') return gate.then(() => ok({ ok: true }));
+      return dashFetch()(url, options);
+    }
+  });
+  const button = page.revokeButtons[0];
+  const before = button.textContent;
+  page.elements['logout-current'].handlers.click();
+  await flush();
+  button.handlers.click();
+  await flush();
+  assert.equal(page.calls.filter((c) => c.url === '/api/customer/sessions/revoke').length, 0, 'the ignored click must send no request');
+  assert.equal(button.disabled, false, 'an ignored click must not mark the control busy');
+  assert.equal(button.textContent, before, 'an ignored click must not rewrite the label');
+  assert.equal(button.getAttribute('aria-busy'), null);
+  release();
+  await flush();
+  assert.equal(page.elements['logout-current'].disabled, false, 'the in-flight mutation releases on completion');
+});
+
+test('the dashboard releases its guard even when the CSRF fetch itself fails', async () => {
+  const page = await runDashboard({
+    fetchImpl: async (url, options) => {
+      const method = (options && options.method) || 'GET';
+      if (url === '/api/customer/csrf') return fail(500);
+      return dashFetch()(url, options);
+    }
+  });
+  const button = page.revokeButtons[0];
+  button.handlers.click();
+  await flush();
+  assert.equal(button.disabled, false, 'a failure before the mutation still has to release the button');
+  assert.equal(button.getAttribute('aria-busy'), null);
+  assert.equal(page.calls.filter((c) => c.url === '/api/customer/sessions/revoke').length, 0, 'no mutation is attempted without a token');
 });

@@ -1,8 +1,13 @@
-// Local-only customer email primitives: single-use, purpose-bound tokens and an encrypted transactional
-// outbox with a stub delivery adapter. This module never imports customer-auth.js (the dependency runs one
-// way) and never performs network I/O: the only delivery mode implemented is the local stub, which is
-// structurally incapable of contacting an external provider. No production email path is wired to any route.
-import { decryptEmailSecret, encryptEmailPayload, randomToken, sha256 } from './security.js';
+// Customer email primitives: single-use, purpose-bound tokens and an encrypted transactional outbox. Delivery is
+// delegated to a provider-independent adapter resolved from EMAIL_MODE through worker/src/email/registry.js,
+// which holds the local stub and the production-capable Resend adapter. This module never imports
+// customer-auth.js (the dependency runs one way) and never performs network I/O itself; an unregistered or
+// absent EMAIL_MODE fails closed before a row can be queued or drained, and an adapter that does not declare
+// itself production-capable is refused outside ENVIRONMENT=local, so only an explicitly selected, approved
+// adapter can send.
+import { customerEmailEnabled } from './customer-flags.js';
+import { getEmailAdapter } from './email/registry.js';
+import { assertEmailKeyRing, decryptEmailSecret, encryptEmailPayload, randomToken, sha256 } from './security.js';
 import { HttpError } from './validation.js';
 
 export const CUSTOMER_EMAIL_PURPOSES = Object.freeze(['verify_email', 'password_reset']);
@@ -25,12 +30,69 @@ export function emailTokenOwnerSql() {
   return '(SELECT customer_id FROM customer_email_tokens WHERE token_hash = ? AND consumed_by = ?)';
 }
 
-function requireStubMode(env) {
-  // Fail closed unless this is explicitly the local stub with a usable dedicated email key ring. Any other
-  // mode (unset or a real provider name) is refused here so no non-stub delivery path can be reached, and the
-  // dedicated EMAIL_KEYS_JSON ring (never the payment CREDENTIAL_KEYS_JSON ring) must be configured and versioned.
-  if (env.EMAIL_MODE !== 'stub') throw new HttpError(500, 'Customer email delivery is unavailable');
-  if (!env.EMAIL_KEY_VERSION || !env.EMAIL_KEYS_JSON) throw new HttpError(500, 'Customer email delivery is unavailable');
+const EMAIL_LOCAL_ENVIRONMENT = 'local';
+
+function isLocalEnvironment(env) {
+  return Boolean(env) && env.ENVIRONMENT === EMAIL_LOCAL_ENVIRONMENT;
+}
+
+// The dedicated EMAIL_KEYS_JSON ring must be fully valid before anything can be queued or drained: parsable JSON,
+// a decodable 32-byte key for every stored version, and an active EMAIL_KEY_VERSION that names one of them. It is
+// deliberately separate from the payment CREDENTIAL_KEYS_JSON ring, so a customer-message compromise can never
+// expose payment credentials and vice versa.
+function requireEmailKeys(env) {
+  try {
+    assertEmailKeyRing(env);
+  } catch (_) {
+    throw new HttpError(500, 'Customer email delivery is unavailable');
+  }
+}
+
+// The link host is configuration, never the request Host: a verification link mailed to a customer must name the
+// origin that actually serves /account/, not whichever hostname the API call arrived on. Outside local
+// development CUSTOMER_EMAIL_ORIGIN is required; locally PUBLIC_ORIGIN is an acceptable fallback. The value must
+// be a bare origin (no path, query or credentials) and HTTPS except for a loopback host, so a typo or an injected
+// scheme fails closed before any row is written.
+export function customerEmailOrigin(env) {
+  const configured = env && typeof env.CUSTOMER_EMAIL_ORIGIN === 'string' && env.CUSTOMER_EMAIL_ORIGIN !== ''
+    ? env.CUSTOMER_EMAIL_ORIGIN
+    : (isLocalEnvironment(env) ? env.PUBLIC_ORIGIN : null);
+  if (typeof configured !== 'string' || configured === '') throw new HttpError(500, 'Customer email delivery is unavailable');
+  let parsed;
+  try { parsed = new URL(configured); } catch (_) { throw new HttpError(500, 'Customer email delivery is unavailable'); }
+  const loopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) throw new HttpError(500, 'Customer email delivery is unavailable');
+  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) throw new HttpError(500, 'Customer email delivery is unavailable');
+  return parsed.origin;
+}
+
+// Resolve the adapter for this environment, failing closed when EMAIL_MODE is absent, blank, misspelled or names
+// a provider that has not been registered and approved. Returning the adapter here (rather than re-reading
+// env.EMAIL_MODE at each call site) means the queue and the drain agree on exactly one transport per run. Only a
+// production-capable adapter may leave local development: the stub declares production:false, so a mistakenly
+// configured EMAIL_MODE=stub in production fails closed instead of appearing to deliver mail.
+function requireEmailAdapter(env) {
+  const adapter = getEmailAdapter(env && env.EMAIL_MODE);
+  if (!adapter || (adapter.production !== true && !isLocalEnvironment(env))) {
+    throw new HttpError(500, 'Customer email delivery is unavailable');
+  }
+  requireEmailKeys(env);
+  customerEmailOrigin(env);
+  return adapter;
+}
+
+// Registration calls this before its first write, so a transport, key-ring or origin misconfiguration cannot
+// consume signup quota or leave a pending customer whose verification message was never queued.
+export function requireCustomerEmailDelivery(env) {
+  return requireEmailAdapter(env);
+}
+
+// A drain batch is an explicit integer inside the policy window; silently clamping a typo would hide it.
+function requireOutboxLimit(limit) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > EMAIL_OUTBOX_BATCH) {
+    throw new HttpError(400, 'Email outbox limit is invalid');
+  }
+  return limit;
 }
 
 // SHA-256 of the raw token; this is the only form ever persisted. The raw token is returned once to the
@@ -80,8 +142,8 @@ export async function consumeEmailToken(env, { tokenHash, purpose, opId, now = D
 
 // Builds the rendered message for a link. Kept free of secrets: the raw token only ever travels inside the
 // encrypted outbox payload and the emailed fragment URL, never in a database token row or a response body.
-export function renderEmailMessage(env, { purpose, email, rawToken, origin }) {
-  const base = String(origin || env.CUSTOMER_EMAIL_ORIGIN || env.PUBLIC_ORIGIN || 'https://api.zarbang.ir').replace(/\/+$/, '');
+export function renderEmailMessage(env, { purpose, email, rawToken }) {
+  const base = customerEmailOrigin(env);
   const link = base + LINK_PATHS[purpose] + '#token=' + rawToken;
   if (purpose === 'verify_email') {
     return { to: email, subject: 'Verify your Zarbang account', body: 'Open this link to activate your account: ' + link, link };
@@ -89,13 +151,16 @@ export function renderEmailMessage(env, { purpose, email, rawToken, origin }) {
   return { to: email, subject: 'Reset your Zarbang password', body: 'This link expires in 30 minutes: ' + link, link };
 }
 
-export function renderPasswordChangedMessage(env, { email, origin }) {
-  const base = String(origin || env.CUSTOMER_EMAIL_ORIGIN || env.PUBLIC_ORIGIN || 'https://api.zarbang.ir').replace(/\/+$/, '');
+export function renderPasswordChangedMessage(env, { email }) {
+  const base = customerEmailOrigin(env);
   return { to: email, subject: 'Your Zarbang password changed', body: 'Your Zarbang password was reset. If this was not you, secure your account.', link: base + '/account/' };
 }
 
 export async function queueCustomerEmail(env, { customerId, template, idempotencyKey, message, tokenHash = null, now = Date.now() }) {
-  requireStubMode(env);
+  // The flag is enforced here as well as at the route gate, so a future caller cannot enqueue mail while the
+  // email lifecycle is disabled.
+  if (!customerEmailEnabled(env)) throw new HttpError(404, 'Not found');
+  requireEmailAdapter(env);
   if (!TEMPLATE_PATTERNS.test(template)) throw new TypeError('Email template is invalid');
   const payload = JSON.stringify(message);
   const encrypted = await encryptEmailPayload(env, payload);
@@ -106,15 +171,13 @@ export async function queueCustomerEmail(env, { customerId, template, idempotenc
   return Boolean(result && result.meta && Number(result.meta.changes) === 1);
 }
 
-// The stub is the entire delivery surface. It writes to an injected in-memory sink so tests can read the
-// rendered link; it never opens a socket, and no transport exists to do so. CUSTOMER_EMAIL_STUB_HOOK is a
-// test-only seam (unreachable over HTTP) used to exercise the transient-retry and lease-expiry paths.
-function deliverStub(env, message, row) {
-  requireStubMode(env);
-  if (typeof env.CUSTOMER_EMAIL_STUB_HOOK === 'function') env.CUSTOMER_EMAIL_STUB_HOOK(message, row);
-  const sink = env.CUSTOMER_EMAIL_TEST_SINK;
-  if (Array.isArray(sink)) sink.push({ template: row.template, customerId: row.customer_id, message });
-  return true;
+// Hand one decrypted message to the adapter selected for this environment. The outbox owns retries and the row
+// keeps its stable idempotency_key, which the adapter may use for provider-side deduplication; that is why this
+// call may happen more than once per row and adapters must tolerate it. An adapter may set error.permanent = true
+// for a fault that retrying cannot fix; the outbox retires that row immediately. The local stub's hook/sink seam
+// is what the retry and lease-expiry tests drive.
+async function deliverViaAdapter(env, adapter, message, row) {
+  return adapter.send(env, message, row);
 }
 
 export async function decryptEmailPayload(env, row) {
@@ -123,18 +186,20 @@ export async function decryptEmailPayload(env, row) {
   return JSON.parse(plaintext);
 }
 
-// Local outbox worker lifecycle: expire -> claim -> render -> stub-deliver -> erase payload. Each message is
+// Outbox worker lifecycle: expire -> claim -> decrypt -> adapter-deliver -> erase payload. Each message is
 // claimed under a lease so two workers cannot deliver the same row concurrently; retries reuse the stored
 // message and its token, and accepted messages have their ciphertext erased while metadata is retained.
 //
 // Delivery semantics: the lease gives each worker an EXCLUSIVE claim, so a single row is only handed to the
-// stub once per attempt. But because a worker could crash after the transport accepted the message and before
-// the row is marked accepted, the contract to any future EXTERNAL provider is AT-LEAST-ONCE, not exactly-once.
+// adapter once per attempt. But because a worker could crash after the transport accepted the message and before
+// the row is marked accepted, the contract to any EXTERNAL provider is AT-LEAST-ONCE, not exactly-once.
 // That is precisely why every row carries a stable idempotency_key: a provider that supports idempotency keys
 // (approved in a later stage) should be handed this same value so a redelivery after a crash deduplicates at the
 // provider instead of sending twice. The local stub is idempotent by construction and contacts nothing.
 export async function processCustomerEmailOutbox(env, { now = Date.now(), limit = EMAIL_OUTBOX_BATCH } = {}) {
-  requireStubMode(env);
+  if (!customerEmailEnabled(env)) throw new HttpError(404, 'Not found');
+  const adapter = requireEmailAdapter(env);
+  requireOutboxLimit(limit);
   // 1) Age-expire every still-queued row past the maximum age, INCLUDING stale 'processing' rows left behind by
   //    a worker that died inside its lease, so cleanup stays bounded and nothing is retried forever.
   await env.DB.prepare(`UPDATE customer_email_outbox SET status = 'expired', encrypted_payload = '', lease_until = NULL
@@ -156,6 +221,7 @@ export async function processCustomerEmailOutbox(env, { now = Date.now(), limit 
     ORDER BY o.next_attempt_at ASC, o.created_at ASC LIMIT ?`).bind(now, now, now, limit).all();
 
   let delivered = 0;
+  let retried = 0;
   let failed = 0;
   for (const candidate of (due && due.results) || []) {
     const leaseUntil = now + EMAIL_OUTBOX_LEASE_MS;
@@ -174,22 +240,31 @@ export async function processCustomerEmailOutbox(env, { now = Date.now(), limit 
     let message = null;
     try {
       message = await decryptEmailPayload(env, row);
-    } catch (error) {
-      // Undecryptable or malformed payload: fail closed, emit nothing, retire the ciphertext.
+    } catch (_) {
+      // Undecryptable or malformed payload: fail closed, emit nothing, retire the ciphertext. The row id is the
+      // only identifier logged; the payload, recipient and token are never readable here by construction.
+      console.error('zarbang: customer email row ' + row.id + ' could not be decrypted and was retired without delivery');
       await env.DB.prepare(`UPDATE customer_email_outbox SET status = 'failed', encrypted_payload = '', lease_until = NULL WHERE id = ? AND lease_until = ?`).bind(row.id, leaseUntil).run();
       failed += 1;
       continue;
     }
 
     try {
-      deliverStub(env, message, row);
+      await deliverViaAdapter(env, adapter, message, row);
     } catch (error) {
-      // Transient delivery fault: reuse this exact row (same idempotency key and token) on the next attempt,
-      // backing off, and only give up once the attempt budget is exhausted.
-      const exhausted = Number(row.attempt_count) >= EMAIL_OUTBOX_MAX_ATTEMPTS;
+      // A permanent fault (for example a non-retryable 4xx response, or invalid adapter configuration) cannot
+      // succeed on another identical attempt, so retire it now. A transient fault reuses this exact row (same
+      // idempotency key and message) on the next attempt, backing off until the attempt budget is exhausted.
+      // Retiring erases the ciphertext so an abandoned row cannot keep readable content in the database. Only the
+      // row id, the attempt count and the outcome are logged; adapter error text may contain provider detail.
+      const attempts = Number(row.attempt_count) || 0;
+      const permanent = Boolean(error && error.permanent === true);
+      const exhausted = attempts >= EMAIL_OUTBOX_MAX_ATTEMPTS;
+      const retire = permanent || exhausted;
+      console.error('zarbang: customer email row ' + row.id + ' delivery attempt ' + attempts + ' failed (' + (permanent ? 'permanent fault, retired' : exhausted ? 'budget exhausted, retired' : 'scheduled for retry') + ')');
       await env.DB.prepare(`UPDATE customer_email_outbox SET status = ?, encrypted_payload = ?, next_attempt_at = ?, lease_until = NULL WHERE id = ? AND status = 'processing' AND lease_until = ?`)
-        .bind(exhausted ? 'failed' : 'pending', exhausted ? '' : row.encrypted_payload, now + EMAIL_OUTBOX_BACKOFF_MS, row.id, leaseUntil).run();
-      failed += 1;
+        .bind(retire ? 'failed' : 'pending', retire ? '' : row.encrypted_payload, now + EMAIL_OUTBOX_BACKOFF_MS, row.id, leaseUntil).run();
+      if (retire) failed += 1; else retried += 1;
       continue;
     }
 
@@ -198,5 +273,34 @@ export async function processCustomerEmailOutbox(env, { now = Date.now(), limit 
       WHERE id = ? AND status = 'processing' AND lease_until = ?`).bind(now, now, row.id, leaseUntil).run();
     delivered += 1;
   }
-  return { delivered, failed };
+  return { delivered, retried, failed };
+}
+
+// The lifecycle numbers a reader needs in one place, and the values the tests assert against instead of literals
+// copied into the test file: a lease lasts 5 minutes, a transient fault backs off for 60 seconds, a row lives at
+// most 24 hours, a row gets at most 8 attempts, and one run takes between 1 and 25 rows.
+export const EMAIL_OUTBOX_POLICY = Object.freeze({
+  leaseMs: EMAIL_OUTBOX_LEASE_MS,
+  backoffMs: EMAIL_OUTBOX_BACKOFF_MS,
+  maxAgeMs: EMAIL_OUTBOX_MAX_AGE_MS,
+  maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
+  batch: EMAIL_OUTBOX_BATCH
+});
+
+// Entry point for the Worker's scheduled() handler. There is deliberately no HTTP route that drains the outbox, so
+// a queued message can only leave through a cron invocation that the owner has to enable separately. Two failure
+// modes are separated on purpose:
+//   - email flag off (or any non-'true' value): the run does nothing and reports why. This is the expected steady
+//     state for every environment whose flags are unset, including production today, and must not appear as an
+//     error in the invocation logs.
+//   - email flag on but no resolvable adapter, no key ring or no canonical link origin: a genuine
+//     misconfiguration, so the 500 from requireEmailAdapter is allowed to propagate and the invocation visibly
+//     fails. Either way nothing is sent.
+// The batch must be an explicit integer between 1 and the policy ceiling because a scheduled invocation has a
+// wall-clock budget; draining faster is a configuration change, not something a caller should be able to request.
+export async function drainCustomerEmailOutbox(env, { now = Date.now(), limit = EMAIL_OUTBOX_BATCH } = {}) {
+  if (!customerEmailEnabled(env)) return { skipped: true, reason: 'email-disabled', delivered: 0, retried: 0, failed: 0 };
+  requireOutboxLimit(limit);
+  const result = await processCustomerEmailOutbox(env, { now, limit });
+  return { skipped: false, reason: null, delivered: result.delivered, retried: result.retried, failed: result.failed };
 }

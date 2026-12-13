@@ -13,9 +13,14 @@ import {
   customerLoginDelayMs, getCustomerSession, hashCustomerPassword, verifyCustomerPassword
 } from '../worker/src/customer-auth.js';
 import {
-  consumeEmailToken, decryptEmailPayload, emailTokenOwnerSql, hashEmailToken, issueEmailToken,
+  consumeEmailToken, decryptEmailPayload, drainCustomerEmailOutbox, EMAIL_OUTBOX_POLICY,
+  emailTokenOwnerSql, hashEmailToken, issueEmailToken,
   processCustomerEmailOutbox, queueCustomerEmail
 } from '../worker/src/customer-email.js';
+import { getEmailAdapter, listEmailAdapters, registerEmailAdapter } from '../worker/src/email/registry.js';
+import { isEmailAdapter } from '../worker/src/email/contract.js';
+import { stubEmailAdapter } from '../worker/src/email/stub.js';
+import { customerEmailEnabled, customerRegistrationEnabled, customerSurfaceLive } from '../worker/src/customer-flags.js';
 
 const root = 'https://zarbang.test';
 const hashKey = 'customer-test-hash-key-0123456789abcdef';
@@ -170,14 +175,181 @@ async function withClock(start, run) {
   try { return await run(); } finally { Date.now = original; }
 }
 
-test('customer routes fail closed outside local mode and when disabled', async () => {
-  for (const config of [{ environment: 'production' }, { environment: 'local', enabled: false }]) {
-    const { env, db } = createEnv(config);
-    for (const [method, path] of [['GET', '/api/customer/csrf'], ['POST', '/api/customer/register'], ['GET', '/api/customer/me']]) {
-      const response = await worker.fetch(customerRequest(path, { method, body: method === 'GET' ? undefined : {} }), env);
-      assert.equal(response.status, 404, `${config.environment}:${path}`);
+// The customer gates read flags and nothing else, so the matrix is the contract: every value other than the
+// exact string 'true' is disabled, and an unflagged production behaves exactly like a local environment with the
+// flags off. ENVIRONMENT is deliberately varied to prove it has no influence either way.
+test('customer routes fail closed unless the flags are exactly true, in any environment', async () => {
+  for (const environment of ['local', 'production']) {
+    for (const value of [undefined, '', 'false', 'FALSE', 'True', '1', 'yes', 'true ', ' true', '0', 'null', true]) {
+      const { env, db } = createEnv({ environment });
+      env.CUSTOMER_AUTH_ENABLED = value;
+      for (const [method, path] of [['GET', '/api/customer/csrf'], ['POST', '/api/customer/register'], ['GET', '/api/customer/me']]) {
+        const response = await worker.fetch(customerRequest(path, { method, body: method === 'GET' ? undefined : {} }), env);
+        assert.equal(response.status, 404, `${environment}:${JSON.stringify(value)}:${path}`);
+      }
+      assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0);
+      db.close();
     }
-    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0);
+  }
+});
+
+// The other two flags are independent gates over their own routes, and each must fail closed on its own even
+// while CUSTOMER_AUTH_ENABLED is genuinely on (so a partial activation can never half-open the surface).
+test('each customer flag gates its own routes independently', async () => {
+  // Registration off, auth on: csrf and login stay reachable, register is a 404.
+  {
+    const { env, db } = createEnv({ registration: false });
+    assert.equal(env.CUSTOMER_AUTH_ENABLED, 'true');
+    assert.equal(env.CUSTOMER_REGISTRATION_ENABLED, undefined);
+    assert.equal((await worker.fetch(customerRequest('/api/customer/csrf'), env)).status, 200);
+    assert.equal((await register(env, 'no-reg@example.test', customerPassword)).response.status, 404);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0, 'a closed route must not create a customer');
+    db.close();
+  }
+  // Email off: auth routes answer, but registration is refused too because an unverifiable account is unusable,
+  // and every email-lifecycle route is a 404.
+  {
+    const { env, db } = createEnv({ email: false });
+    assert.equal(env.CUSTOMER_EMAIL_ENABLED, undefined);
+    assert.equal((await worker.fetch(customerRequest('/api/customer/csrf'), env)).status, 200);
+    assert.equal((await register(env, 'no-email@example.test', customerPassword)).response.status, 404);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0, 'registration must not run without email');
+    for (const [path, body] of [['/api/customer/verify-email/request', { email: 'no-email@example.test' }],
+      ['/api/customer/password/forgot', { email: 'no-email@example.test' }]]) {
+      const csrf = await issueCsrf(env);
+      const response = await worker.fetch(customerRequest(path, { method: 'POST', body, cookie: csrf.cookie, csrf: csrf.token }), env);
+      assert.equal(response.status, 404, path + ' must be closed when email is disabled');
+    }
+    db.close();
+  }
+});
+
+// Finding F1: the transport, key-ring structure, active key version, key material and origin preflight runs
+// before registration's first write, so a misconfigured email subsystem can never burn the 24-hour signup quota
+// or leave a pending account behind.
+test('registration refuses a broken email configuration before writing anything or consuming quota', async () => {
+  const breakers = [
+    ['unregistered adapter', (env) => { env.EMAIL_MODE = 'smtp'; }],
+    ['missing email key ring', (env) => { delete env.EMAIL_KEYS_JSON; }],
+    ['missing email key version', (env) => { delete env.EMAIL_KEY_VERSION; }],
+    ['malformed email key ring JSON', (env) => { env.EMAIL_KEYS_JSON = '{"v1":'; }],
+    ['empty email key ring', (env) => { env.EMAIL_KEYS_JSON = '{}'; }],
+    ['unknown active email key version', (env) => { env.EMAIL_KEY_VERSION = 'v2'; }],
+    ['invalid active email key material', (env) => { env.EMAIL_KEYS_JSON = JSON.stringify({ v1: randomBytes(16).toString('base64') }); }],
+    ['non-string email key material', (env) => { env.EMAIL_KEYS_JSON = JSON.stringify({ v1: 42 }); }],
+    ['invalid retired email key material', (env) => {
+      const ring = JSON.parse(env.EMAIL_KEYS_JSON);
+      ring.v0 = 'not-base64';
+      env.EMAIL_KEYS_JSON = JSON.stringify(ring);
+    }],
+    ['missing canonical origin', (env) => { delete env.CUSTOMER_EMAIL_ORIGIN; delete env.PUBLIC_ORIGIN; }],
+    ['path-bearing origin', (env) => { env.CUSTOMER_EMAIL_ORIGIN = 'https://zarbang.test/account'; }],
+    ['insecure non-loopback origin', (env) => { env.CUSTOMER_EMAIL_ORIGIN = 'http://insecure.example'; }]
+  ];
+  for (const [label, breakConfig] of breakers) {
+    const { env, db } = createEnv();
+    const good = {
+      EMAIL_MODE: env.EMAIL_MODE,
+      EMAIL_KEYS_JSON: env.EMAIL_KEYS_JSON,
+      EMAIL_KEY_VERSION: env.EMAIL_KEY_VERSION,
+      PUBLIC_ORIGIN: env.PUBLIC_ORIGIN
+    };
+    breakConfig(env);
+    const blocked = await register(env, 'blocked@example.test', customerPassword, '198.51.100.40');
+    assert.equal(blocked.response.status, 500, label + ' must fail closed');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0, label + ': no customer row');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_email_tokens').get().count, 0, label + ': no token row');
+    assert.equal(outboxRows(db).length, 0, label + ': no outbox row');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_rate_limits').get().count, 0, label + ': no quota consumed');
+
+    // Repair the configuration and retry from the same address and IP: because nothing was reserved or written,
+    // the attempt must succeed and deliver the verification message.
+    Object.assign(env, good);
+    delete env.CUSTOMER_EMAIL_ORIGIN;
+    const retried = await register(env, 'blocked@example.test', customerPassword, '198.51.100.40');
+    assert.equal(retried.response.status, 200, label + ': the retry after repair must succeed');
+    assert.equal(outboxRows(db, 'verify_email').length, 1, label + ': the repaired retry queues its message');
+    db.close();
+  }
+});
+
+// Finding F2: a mailed link must name the configured canonical origin that serves /account/, never the Host the
+// API request happened to arrive on.
+test('email links use the canonical configured origin, not the request Host', async () => {
+  const { env, db } = createEnv();
+  env.CUSTOMER_EMAIL_ORIGIN = 'https://mail.zarbang.test';
+  const requestOrigin = 'https://worker.example';
+  const csrfResponse = await worker.fetch(new Request(requestOrigin + '/api/customer/csrf', { headers: { Origin: requestOrigin } }), env);
+  assert.equal(csrfResponse.status, 200);
+  const csrf = await csrfResponse.json();
+  const response = await worker.fetch(new Request(requestOrigin + '/api/customer/register', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json', Origin: requestOrigin,
+      Cookie: cookieValue(csrfResponse, CUSTOMER_CSRF_COOKIE), 'X-CSRF-Token': csrf.csrfToken, 'CF-Connecting-IP': '198.51.100.30'
+    },
+    body: JSON.stringify({ email: 'origin-a@example.test', password: customerPassword })
+  }), env);
+  assert.equal(response.status, 200);
+  const first = await drain(env, 'verify_email');
+  assert.ok(first.message.link.startsWith('https://mail.zarbang.test/account/verify#token='), first.message.link);
+  assert.equal(first.message.link.includes('worker.example'), false, 'the request Host must never leak into a mailed link');
+
+  // Locally, PUBLIC_ORIGIN is the documented fallback when CUSTOMER_EMAIL_ORIGIN is unset.
+  delete env.CUSTOMER_EMAIL_ORIGIN;
+  assert.equal((await register(env, 'origin-b@example.test', customerPassword, '198.51.100.31')).response.status, 200);
+  const second = await drain(env, 'verify_email');
+  assert.ok(second.message.link.startsWith(root + '/account/verify#token='), second.message.link);
+  db.close();
+});
+
+// Finding F4: even a mistakenly configured EMAIL_MODE=stub cannot deliver in production.
+test('the local stub adapter is refused outside local development', async () => {
+  assert.throws(() => stubEmailAdapter.send({ ENVIRONMENT: 'production' }, {}, { template: 'verify_email' }), /local development/);
+  assert.throws(() => stubEmailAdapter.send({}, {}, { template: 'verify_email' }), /local development/);
+  const { env, db } = createEnv({ environment: 'production' });
+  assert.equal((await register(env, 'prod-stub@example.test', customerPassword)).response.status, 500);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0);
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, 0);
+  await assert.rejects(drainCustomerEmailOutbox(env), (error) => error.status === 500, 'a production drain must not resolve the stub');
+  db.close();
+});
+
+// Production-capability is the point of this phase: identical flags must produce identical gate behaviour in both
+// environments, because no gate reads ENVIRONMENT any more. The one deliberate environment-sensitive rule is the
+// transport itself: the local stub is refused outside ENVIRONMENT=local, so the production iteration proves the
+// surface gates and login path while asserting that a mistaken EMAIL_MODE=stub writes nothing. Activation in
+// production remains a separate owner decision; this only proves the code path exists.
+test('identical flags gate the same routes in local and production, and the local stub never opens production', async () => {
+  {
+    const { env, db } = createEnv({ environment: 'local' });
+    assert.equal((await worker.fetch(customerRequest('/api/customer/csrf'), env)).status, 200, 'local');
+    const email = 'flag-parity@example.test';
+    const first = await register(env, email, customerPassword);
+    assert.equal(first.response.status, 200, 'local registration is reachable with the flags set');
+    assert.deepEqual(await first.response.json(), { ok: true, status: 'pending' });
+    // Login must still be refused for a pending account: the flags enable the surface, not a shortcut past the
+    // verification requirement.
+    assert.equal((await login(env, email, customerPassword)).response.status, 401, 'local');
+    activate(db, email);
+    assert.equal((await login(env, email, customerPassword)).response.status, 200, 'local');
+    db.close();
+  }
+  {
+    const { env, db } = createEnv({ environment: 'production' });
+    assert.equal((await worker.fetch(customerRequest('/api/customer/csrf'), env)).status, 200, 'the surface gate is flags-only');
+    const blocked = await register(env, 'flag-parity-prod@example.test', customerPassword);
+    assert.equal(blocked.response.status, 500, 'the stub must never open a production transport');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0, 'a refused preflight writes no customer');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_email_tokens').get().count, 0);
+    assert.equal(outboxRows(db).length, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_rate_limits').get().count, 0, 'a refused preflight consumes no quota');
+    // Login gating is environment-independent: insert a verified row directly and prove it can sign in.
+    const now = Date.now();
+    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at, email_verified_at)
+      VALUES (?, ?, ?, 'active', ?, ?, NULL, ?)`)
+      .run('parity-prod', 'parity-prod@example.test', await hashCustomerPassword(env, customerPassword), now, now, now);
+    assert.equal((await login(env, 'parity-prod@example.test', customerPassword)).response.status, 200, 'an active account signs in in production');
     db.close();
   }
 });
@@ -185,7 +357,10 @@ test('customer routes fail closed outside local mode and when disabled', async (
 test('getCustomerSession enforces its own enablement and secret gate for future callers', async () => {
   const { env, db } = createEnv();
   const probe = customerRequest('/api/customer/me', { cookie: '__Host-zarbang_customer_session=never-issued-token' });
-  await assert.rejects(getCustomerSession(probe, { ...env, ENVIRONMENT: 'production' }), (error) => error.status === 404);
+  // Production is no longer a reason to refuse; only the flag and the secrets are. The first two cases keep the
+  // 404/500 split, the third proves ENVIRONMENT is inert by returning the same null as the plain env below.
+  await assert.rejects(getCustomerSession(probe, { ...env, CUSTOMER_AUTH_ENABLED: 'false' }), (error) => error.status === 404);
+  assert.equal(await getCustomerSession(probe, { ...env, ENVIRONMENT: 'production' }), null);
   await assert.rejects(getCustomerSession(probe, { ...env, CUSTOMER_AUTH_ENABLED: undefined }), (error) => error.status === 404);
   await assert.rejects(getCustomerSession(probe, { ...env, CUSTOMER_PASSWORD_PEPPER: undefined }), (error) => error.status === 500);
   await assert.rejects(getCustomerSession(probe, { ...env, HASH_KEY: undefined }), (error) => error.status === 500);
@@ -1011,15 +1186,30 @@ test('two concurrent resets for one token apply the password change exactly once
   db.close();
 });
 
-test('the stub delivers with zero network I/O and the module carries no provider transport', async () => {
-  const source = await readFile(new URL('../worker/src/customer-email.js', import.meta.url), 'utf8');
-  // Concrete transport constructs, not prose words (the module comments legitimately say "resend").
-  for (const forbidden of [/\bfetch\s*\(/, /XMLHttpRequest/, /\brequire\s*\(/, /new\s+Request\s*\(/,
+test('the stub performs no network I/O and the registry resolves only registered adapters', async () => {
+  // The provider-independent plumbing and the stub must stay transport-free; the only network module is
+  // resend.js, which is covered by its own mocked-fetch suite. Concrete constructs are matched, not prose words.
+  const files = ['worker/src/customer-email.js', 'worker/src/email/registry.js', 'worker/src/email/stub.js', 'worker/src/email/contract.js'];
+  const source = (await Promise.all(files.map((file) => readFile(new URL('../' + file, import.meta.url), 'utf8')))).join('\n');
+  for (const forbidden of [/\bfetch\s*\(/, /XMLHttpRequest/, /\brequire\s*\(/, /new\s+Request\s*\(/, /navigator\.sendBeacon/,
+    /new\s+WebSocket/, /\.connect\s*\(/, /createConnection/, /\bnode:net\b/, /\bnode:tls\b/, /\bdgram\b/,
     /createTransport/, /sendMail/, /\.mail\.send/, /ses\.sendEmail/, /new\s+(?:Resend|SendGrid|Mailgun|SES|NodeMailer)\b/,
-    /import\s+[^\n]*from\s+['"](?:resend|nodemailer|@sendgrid|@sendgrid\/mail|mailgun|aws-sdk|@aws-sdk)/i]) {
-    assert.equal(forbidden.test(source), false, 'email module must contain no transport call matching ' + forbidden);
+    /import\s*[^\n]*from\s*['"](?:resend|nodemailer|@sendgrid|mailgun|aws-sdk|@aws-sdk|smtp)|from\s*['"]@sendgrid\//i]) {
+    assert.equal(forbidden.test(source), false, 'email modules must contain no transport call matching ' + forbidden);
   }
-  assert.equal(/EMAIL_MODE\s*!==\s*'stub'/.test(source), true, 'delivery is gated to stub mode');
+  // Mode handling lives in the registry, so the guarantee is proven directly: an absent, blank, misspelled or
+  // unregistered mode resolves to no adapter at all, while exactly 'resend' selects the registered production
+  // adapter. Nothing enables it; EMAIL_MODE is unset in every checked-in environment.
+  for (const mode of [undefined, null, '', ' ', 'stub ', 'Stub', 'SMTP', 'smtp', 'sendgrid', 'mailgun', 'ses', 'nodemailer']) {
+    assert.equal(getEmailAdapter(mode), null, JSON.stringify(mode) + ' must resolve to no adapter');
+  }
+  assert.deepEqual(listEmailAdapters().map((adapter) => adapter.key), ['stub', 'resend'], 'the stub and the Resend adapter are registered');
+  assert.equal(getEmailAdapter('stub').production, false, 'the stub is not production-capable');
+  assert.equal(getEmailAdapter('resend').production, true, 'the Resend adapter is production-capable but unselected');
+  assert.equal(isEmailAdapter({ key: 'x' }), false, 'an adapter without send() violates the contract');
+  assert.throws(() => registerEmailAdapter({ key: 'broken' }), TypeError, 'the registry refuses a malformed adapter');
+  assert.throws(() => registerEmailAdapter(null), TypeError, 'the registry refuses a non-adapter');
+  assert.deepEqual(listEmailAdapters().map((adapter) => adapter.key), ['stub', 'resend'], 'a rejected registration changes nothing');
 
   const originalFetch = globalThis.fetch;
   let networkCalls = 0;
@@ -1038,12 +1228,17 @@ test('the stub delivers with zero network I/O and the module carries no provider
   }
 });
 
-test('email subsystem fails closed when disabled and rejects any non-stub delivery mode', async () => {
+test('email subsystem fails closed when disabled and rejects any unregistered delivery mode', async () => {
   const { env, db } = createEnv({ email: false });
   assert.equal(env.CUSTOMER_EMAIL_ENABLED, undefined);
-  await register(env, 'email-off@example.test', customerPassword);
+  // Registration is layered on the email lifecycle (customerRegistrationEnabled requires auth + email), so with
+  // email off the route is closed outright instead of minting a pending row whose token could never be delivered.
+  // That is the behaviour change from this phase: an unusable account is never created.
+  const blocked = await register(env, 'email-off@example.test', customerPassword);
+  assert.equal(blocked.response.status, 404, 'registration must be closed when email is disabled');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0, 'a closed registration must not create a row');
   assert.equal(outboxRows(db).length, 0, 'a disabled subsystem queues nothing');
-  assert.equal(openEmailTokens(db, { purpose: 'verify_email' }).length, 1, 'the token still exists for a later activation stage');
+  assert.equal(openEmailTokens(db, { purpose: 'verify_email' }).length, 0, 'a closed route must not mint a token');
   for (const [path, body] of [['/api/customer/verify-email/request', { email: 'email-off@example.test' }],
     ['/api/customer/verify-email/confirm', { token: 'x'.repeat(40) }],
     ['/api/customer/password/forgot', { email: 'email-off@example.test' }],
@@ -1052,15 +1247,30 @@ test('email subsystem fails closed when disabled and rejects any non-stub delive
     const response = await worker.fetch(customerRequest(path, { method: 'POST', body, cookie: csrf.cookie, csrf: csrf.token }), env);
     assert.equal(response.status, 404, path + ' must be closed when email is disabled');
   }
+  // The drain is flag-governed too, and disabled means "nothing happens" rather than "error": production has no
+  // flags today, so a cron that somehow existed must be a silent no-op instead of a failing invocation.
+  const skipped = await drainCustomerEmailOutbox(env);
+  assert.deepEqual(skipped, { skipped: true, reason: 'email-disabled', delivered: 0, retried: 0, failed: 0 });
+  assert.equal(outboxRows(db).length, 0, 'a skipped drain must not touch the outbox');
 
-  await assert.rejects(processCustomerEmailOutbox({ ...env, EMAIL_MODE: 'resend' }), (error) => error.status === 500);
-  await assert.rejects(queueCustomerEmail({ ...env, EMAIL_MODE: 'smtp' }, { customerId: 'x', template: 'verify_email', idempotencyKey: 'k', message: { to: 'a@b.test' } }), (error) => error.status === 500);
+  // Finding F3: the queue and the worker enforce the flag themselves, not only at their route callers.
+  await assert.rejects(queueCustomerEmail(env, { customerId: 'x', template: 'verify_email', idempotencyKey: 'k-off', message: { to: 'a@b.test' } }), (error) => error.status === 404);
+  await assert.rejects(processCustomerEmailOutbox(env), (error) => error.status === 404);
+
+  const enabled = { ...env, CUSTOMER_EMAIL_ENABLED: 'true' };
+  await assert.rejects(processCustomerEmailOutbox({ ...enabled, EMAIL_MODE: 'postmark' }), (error) => error.status === 500);
+  await assert.rejects(queueCustomerEmail({ ...enabled, EMAIL_MODE: 'smtp' }, { customerId: 'x', template: 'verify_email', idempotencyKey: 'k', message: { to: 'a@b.test' } }), (error) => error.status === 500);
+  await assert.rejects(processCustomerEmailOutbox({ ...enabled, EMAIL_MODE: undefined }), (error) => error.status === 500);
+  // Enabling the flag without any EMAIL_MODE at all must not open a delivery path.
+  await assert.rejects(drainCustomerEmailOutbox({ ...enabled, EMAIL_MODE: undefined }), (error) => error.status === 500);
   // Finding 6: the outbox is gated on the DEDICATED email ring, not the payment credential ring. Dropping the
   // payment key must NOT affect the email path, while dropping the email key version or ring must fail closed.
-  await processCustomerEmailOutbox({ ...env, ENCRYPTION_KEY_VERSION: undefined });
-  await assert.rejects(processCustomerEmailOutbox({ ...env, EMAIL_KEY_VERSION: undefined }), (error) => error.status === 500);
-  await assert.rejects(processCustomerEmailOutbox({ ...env, EMAIL_KEYS_JSON: undefined }), (error) => error.status === 500);
-  await assert.rejects(queueCustomerEmail({ ...env, EMAIL_KEYS_JSON: undefined }, { customerId: 'x', template: 'verify_email', idempotencyKey: 'k2', message: { to: 'a@b.test' } }), (error) => error.status === 500);
+  const healthy = createEnv();
+  await processCustomerEmailOutbox({ ...healthy.env, ENCRYPTION_KEY_VERSION: undefined });
+  healthy.db.close();
+  await assert.rejects(processCustomerEmailOutbox({ ...enabled, EMAIL_KEY_VERSION: undefined }), (error) => error.status === 500);
+  await assert.rejects(processCustomerEmailOutbox({ ...enabled, EMAIL_KEYS_JSON: undefined }), (error) => error.status === 500);
+  await assert.rejects(queueCustomerEmail({ ...enabled, EMAIL_KEYS_JSON: undefined }, { customerId: 'x', template: 'verify_email', idempotencyKey: 'k2', message: { to: 'a@b.test' } }), (error) => error.status === 500);
   db.close();
 });
 
@@ -1103,14 +1313,18 @@ test('a transient delivery fault reuses the row, backs off, and retires past the
 
   for (let attempt = 1; attempt <= 8; attempt += 1) {
     db.prepare("UPDATE customer_email_outbox SET status = 'pending', next_attempt_at = ? WHERE id = ?").run(Date.now() - 1, row.id);
-    await processCustomerEmailOutbox(env);
+    const result = await processCustomerEmailOutbox(env);
     const current = db.prepare('SELECT status, encrypted_payload FROM customer_email_outbox WHERE id = ?').get(row.id);
     if (attempt < 8) {
       assert.equal(current.status, 'pending', 'an early fault keeps the message retryable');
       assert.ok(current.encrypted_payload.length > 0, 'the payload survives for the next attempt');
+      assert.equal(result.retried, 1, 'Finding F6: a retryable fault is counted as retried, not failed');
+      assert.equal(result.failed, 0);
     } else {
       assert.equal(current.status, 'failed', 'the message retires once the budget is exhausted');
       assert.equal(current.encrypted_payload, '', 'retirement erases the ciphertext');
+      assert.equal(result.retried, 0, 'Finding F6: an exhausted row is a terminal failure');
+      assert.equal(result.failed, 1);
     }
   }
   assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, before, 'a faulting stub never records a delivery');
@@ -1136,6 +1350,153 @@ test('accepted and expired messages erase the ciphertext and keep only sanitized
   assert.equal(expired.status, 'expired', 'a stale undelivered message expires');
   assert.equal(expired.encrypted_payload, '', 'expiry also erases the ciphertext');
   assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.filter((entry) => entry.template === 'password_reset').length, 0, 'the expired message was never delivered');
+  db.close();
+});
+
+// The scheduled handler is the only drain entry point, so its contract is tested directly: a cron invocation
+// drains, a disabled flag is a silent no-op, and no HTTP route can trigger the same work.
+test('the scheduled handler drains the outbox through waitUntil', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'cron-drain@example.test', customerPassword);
+  const row = outboxRows(db, 'verify_email')[0];
+  assert.equal(row.status, 'pending', 'registration only queues, it never delivers inline');
+
+  const pending = [];
+  const ctx = { waitUntil: (promise) => { pending.push(promise); return undefined; } };
+  await worker.scheduled({ scheduledTime: Date.now(), cron: '*/5 * * * *' }, env, ctx);
+  assert.equal(pending.length, 1, 'the handler hands its work to waitUntil instead of returning early');
+  const result = await pending[0];
+  assert.equal(result.skipped, false);
+  assert.equal(result.delivered, 1);
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.filter((entry) => entry.template === 'verify_email').length, 1);
+  const after = db.prepare('SELECT status, encrypted_payload, lease_until FROM customer_email_outbox WHERE id = ?').get(row.id);
+  assert.equal(after.status, 'accepted');
+  assert.equal(after.encrypted_payload, '', 'the drain erases the ciphertext once accepted');
+  assert.equal(after.lease_until, null, 'the drain releases its lease');
+  db.close();
+});
+
+test('the scheduled handler is inert while the email flag is off or malformed', async () => {
+  for (const value of [undefined, '', 'false', 'TRUE', '1', 'true ']) {
+    const { env, db } = createEnv({ email: false });
+    env.CUSTOMER_EMAIL_ENABLED = value;
+    const pending = [];
+    await worker.scheduled({ scheduledTime: Date.now() }, env, { waitUntil: (p) => pending.push(p) });
+    const result = await pending[0];
+    assert.deepEqual(result, { skipped: true, reason: 'email-disabled', delivered: 0, retried: 0, failed: 0 }, JSON.stringify(value) + ' must be treated as disabled');
+    assert.equal(outboxRows(db).length, 0);
+    db.close();
+  }
+  // Production today: no flags at all. A stray cron must be unable to deliver or even read the queue as due work.
+  const { env, db } = createEnv({ environment: 'production', enabled: false });
+  const pending = [];
+  await worker.scheduled({ scheduledTime: Date.now() }, env, { waitUntil: (p) => pending.push(p) });
+  assert.equal((await pending[0]).skipped, true);
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, 0);
+  db.close();
+});
+
+test('no HTTP route can drain the outbox', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'no-http-drain@example.test', customerPassword);
+  const csrf = await issueCsrf(env);
+  // Unknown /api/ paths fall through the customer dispatcher to its 404; anything outside /api/ is asset-only and
+  // refuses POST outright. Neither is a drain, and neither may deliver a queued message.
+  for (const [method, path] of [['POST', '/api/customer/outbox/drain'], ['POST', '/api/customer/email/drain'],
+    ['POST', '/api/customer/drain'], ['POST', '/api/customer/scheduled'], ['POST', '/api/customer/outbox/process']]) {
+    const response = await worker.fetch(customerRequest(path, { method, body: {}, cookie: csrf.cookie, csrf: csrf.token }), env);
+    assert.equal(response.status, 404, `${method} ${path} must not exist`);
+  }
+  for (const path of ['/api/customer/outbox', '/api/customer/scheduled', '/api/customer/email']) {
+    const response = await worker.fetch(customerRequest(path, { method: 'GET', cookie: csrf.cookie, csrf: csrf.token }), env);
+    assert.equal(response.status, 404, 'GET ' + path + ' must not exist');
+  }
+  // Anything else under /api/ belongs to the admin surface, which needs an admin session: a customer CSRF token
+  // cannot reach it, so there is no privileged drain route reachable from the public either.
+  for (const path of ['/api/internal/email-drain', '/api/admin/email-drain']) {
+    const response = await worker.fetch(customerRequest(path, { method: 'POST', body: {}, cookie: csrf.cookie, csrf: csrf.token }), env);
+    assert.equal(response.status, 401, path + ' must stay behind the admin session gate');
+  }
+  for (const path of ['/scheduled', '/drain', '/api', '/cron']) {
+    const response = await worker.fetch(new Request(root + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: root, Cookie: csrf.cookie, 'X-CSRF-Token': csrf.token }, body: '{}'
+    }), env);
+    assert.equal(response.status, 405, path + ' is not a callable route');
+  }
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, 0, 'nothing was delivered by any request');
+  assert.equal(outboxRows(db)[0].status, 'pending', 'the queue survives every request');
+  db.close();
+});
+
+test('a second drain never re-delivers an accepted message', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'double-drain@example.test', customerPassword);
+  const first = await drainCustomerEmailOutbox(env);
+  assert.equal(first.delivered, 1);
+  const second = await drainCustomerEmailOutbox(env);
+  assert.deepEqual({ delivered: second.delivered, retried: second.retried, failed: second.failed }, { delivered: 0, retried: 0, failed: 0 });
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.filter((entry) => entry.template === 'verify_email').length, 1,
+    'at-least-once means a retry is possible, a re-delivery of an accepted row is not');
+  db.close();
+});
+
+test('the drain batch accepts only an explicit integer inside the policy window', async () => {
+  const { env, db } = createEnv();
+  const id = 'clamp-customer';
+  const now = Date.now();
+  db.prepare('INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at, email_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, 'clamp@example.test', 'x', 'active', now, now, now, now);
+  const total = EMAIL_OUTBOX_POLICY.batch + 1;
+  for (const [limit, expected] of [[2, 2], [EMAIL_OUTBOX_POLICY.batch, EMAIL_OUTBOX_POLICY.batch]]) {
+    // Fresh ciphertext for every case: an accepted row has its payload erased, so re-arming the old rows would
+    // test the undecryptable path instead of the batch ceiling.
+    db.prepare('DELETE FROM customer_email_outbox').run();
+    env.CUSTOMER_EMAIL_TEST_SINK.length = 0;
+    for (let i = 0; i < total; i += 1) {
+      await queueCustomerEmail(env, { customerId: id, template: 'password_changed', idempotencyKey: 'clamp:' + i, message: { to: 'clamp@example.test', subject: 's', body: 'b', link: root }, now });
+    }
+    const result = await drainCustomerEmailOutbox(env, { limit });
+    assert.equal(result.delivered, expected, 'limit=' + JSON.stringify(limit));
+    assert.equal(result.retried, 0, 'limit=' + JSON.stringify(limit) + ' must not report retries on healthy rows');
+    assert.equal(result.failed, 0, 'limit=' + JSON.stringify(limit) + ' must not report failures on healthy rows');
+    assert.ok(result.delivered <= EMAIL_OUTBOX_POLICY.batch, 'a drain never exceeds the ceiling');
+  }
+
+  // Finding F5: an out-of-range or non-integer limit is a caller bug, not something to silently clamp.
+  db.prepare('DELETE FROM customer_email_outbox').run();
+  env.CUSTOMER_EMAIL_TEST_SINK.length = 0;
+  for (let i = 0; i < total; i += 1) {
+    await queueCustomerEmail(env, { customerId: id, template: 'password_changed', idempotencyKey: 'invalid:' + i, message: { to: 'clamp@example.test', subject: 's', body: 'b', link: root }, now });
+  }
+  for (const limit of [0, -1, 1.5, 'x', null, EMAIL_OUTBOX_POLICY.batch + 1, 99]) {
+    await assert.rejects(drainCustomerEmailOutbox(env, { limit }), (error) => error.status === 400, 'limit=' + JSON.stringify(limit));
+    assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, 0, 'a rejected limit must not deliver anything');
+    assert.equal(outboxRows(db).filter((row) => row.status === 'pending').length, total, 'a rejected limit leaves the queue untouched');
+  }
+  // The default batch is still honoured when no limit is requested.
+  const byDefault = await drainCustomerEmailOutbox(env, {});
+  assert.equal(byDefault.delivered, EMAIL_OUTBOX_POLICY.batch);
+  db.prepare('DELETE FROM customer_email_outbox').run();
+  db.prepare('DELETE FROM customers WHERE id = ?').run(id);
+  db.close();
+});
+
+test('a row with missing or undecryptable ciphertext is retired without any delivery', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'corrupt@example.test', customerPassword);
+  const row = outboxRows(db, 'verify_email')[0];
+  // Simulate ciphertext loss (a partially written or tampered row) rather than a transient transport fault.
+  db.prepare("UPDATE customer_email_outbox SET encrypted_payload = '' WHERE id = ?").run(row.id);
+  const before = env.CUSTOMER_EMAIL_TEST_SINK.length;
+  const result = await processCustomerEmailOutbox(env);
+  assert.equal(result.delivered, 0, 'nothing is delivered without a decryptable payload');
+  assert.equal(result.retried, 0, 'an undecryptable row is not retried');
+  assert.equal(result.failed, 1);
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, before, 'the adapter was never handed a message');
+  const after = db.prepare('SELECT status, encrypted_payload, lease_until FROM customer_email_outbox WHERE id = ?').get(row.id);
+  assert.equal(after.status, 'failed', 'an unreadable row is retired, not retried forever');
+  assert.equal(after.encrypted_payload, '');
+  assert.equal(after.lease_until, null, 'the lease is released even on the failure path');
   db.close();
 });
 
@@ -1537,12 +1898,32 @@ test('one customer can never end another customer’s session', async () => {
 });
 
 test('the session revoke route stays behind every customer feature gate', async () => {
-  for (const config of [{ environment: 'production' }, { environment: 'local', enabled: false }]) {
-    const { env, db } = createEnv(config);
-    const response = await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
-      method: 'POST', body: { sessionId: 'anything' }, origin: root
+  for (const environment of ['local', 'production']) {
+    // Closed first: any non-'true' CUSTOMER_AUTH_ENABLED makes the route invisible, in either environment.
+    for (const value of [undefined, '', 'false', 'TRUE', '1', 'true ']) {
+      const { env, db } = createEnv({ environment });
+      env.CUSTOMER_AUTH_ENABLED = value;
+      const response = await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
+        method: 'POST', body: { sessionId: 'anything' }, origin: root
+      }), env);
+      assert.equal(response.status, 404, `${environment}:${JSON.stringify(value)}`);
+      assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions').get().count, 0);
+      db.close();
+    }
+    // Then open-but-unauthorized: enabling the flag exposes the route, it does not authorize a caller. Origin,
+    // CSRF and a live session still have to line up, so activation cannot weaken the state-change checks.
+    const { env, db } = createEnv({ environment });
+    const noCsrf = await worker.fetch(customerRequest('/api/customer/sessions/revoke', { method: 'POST', body: { sessionId: 'anything' }, origin: root }), env);
+    assert.equal(noCsrf.status, 403, environment + ': a double-submit token is required');
+    const csrf = await issueCsrf(env);
+    const crossOrigin = await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
+      method: 'POST', body: { sessionId: 'anything' }, origin: 'https://evil.example', cookie: csrf.cookie, csrf: csrf.token
     }), env);
-    assert.equal(response.status, 404, `${config.environment}:${config.enabled === false ? 'disabled' : 'non-local'}`);
+    assert.equal(crossOrigin.status, 403, environment + ': cross-origin revoke is refused');
+    const anon = await worker.fetch(customerRequest('/api/customer/sessions/revoke', {
+      method: 'POST', body: { sessionId: 'anything' }, origin: root, cookie: csrf.cookie, csrf: csrf.token
+    }), env);
+    assert.equal(anon.status, 401, environment + ': an enabled route still needs a customer session');
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_sessions').get().count, 0);
     db.close();
   }
@@ -1691,7 +2072,7 @@ test('Finding 9: an active-but-unverified account cannot log in or load a sessio
   db.close();
 });
 
-test('Finding 10: the /account/ page is served only when the customer email surface is live', async () => {
+test('Finding 10: the /account/ page is served only while the auth and email flags are live', async () => {
   const { env, db } = createEnv();
   await register(env, 'gated@example.test', customerPassword);
   const base = { ...env, ...stubAssets() };
@@ -1700,17 +2081,112 @@ test('Finding 10: the /account/ page is served only when the customer email surf
   assert.equal((await worker.fetch(new Request(root + '/account/'), emailOff)).status, 404, 'disabling email hides the page');
   const authOff = { ...base, CUSTOMER_AUTH_ENABLED: undefined };
   assert.equal((await worker.fetch(new Request(root + '/account/'), authOff)).status, 404, 'disabling auth hides the page');
-  const production = { ...base, ENVIRONMENT: 'production' };
-  assert.equal((await worker.fetch(new Request(root + '/account/'), production)).status, 404, 'production never serves the page');
-  // Every added route and asset obeys the same three-flag gate, so no new screen can appear without a live service.
+  // ENVIRONMENT no longer participates in the gate. The same flags show the same page in either environment,
+  // which is exactly why production activation is a configuration decision the owner controls rather than a code
+  // change; production is hidden today because its flags are unset, not because the code refuses it.
+  const productionLive = { ...base, ENVIRONMENT: 'production' };
+  assert.equal((await worker.fetch(new Request(root + '/account/'), productionLive)).status, 200, 'the gate reads flags, not ENVIRONMENT');
+  const productionOff = { ...productionLive, CUSTOMER_EMAIL_ENABLED: undefined };
+  assert.equal((await worker.fetch(new Request(root + '/account/'), productionOff)).status, 404, 'an unflagged production stays hidden');
+  // Every route and asset obeys the same gate, so no screen can appear without a live service behind it.
   const all = ACCOUNT_VIEWS.concat(ACCOUNT_ASSETS);
   const probe = async (path, cfg) => (await worker.fetch(new Request(root + path), cfg)).status;
-  for (const [label, cfg] of [['email-off', { ...base, CUSTOMER_EMAIL_ENABLED: undefined }],
-    ['auth-off', { ...base, CUSTOMER_AUTH_ENABLED: undefined }], ['production', production]]) {
+  for (const [label, cfg] of [['email-off', emailOff], ['auth-off', authOff], ['production-email-off', productionOff]]) {
     for (const path of all) assert.equal(await probe(path, cfg), 404, `${label} must hide ${path}`);
   }
-  for (const path of all) assert.equal(await probe(path, base), 200, 'live flags serve ' + path);
+  for (const path of all) assert.equal(await probe(path, productionLive), 200, `live flags serve ${path} in any environment`);
+  // A malformed flag value is disabled, never "truthy": this is what stops a half-set environment half-opening.
+  for (const value of ['', 'false', 'FALSE', 'True', '1', 'yes', 'true ', ' true', '0', true]) {
+    for (const path of all) assert.equal(await probe(path, { ...base, CUSTOMER_EMAIL_ENABLED: value }), 404, `${JSON.stringify(value)} must hide ${path}`);
+  }
   db.close();
+});
+
+test('the customer flag predicates are exact-match and layered', async () => {
+  const { env, db } = createEnv();
+  for (const value of ['', 'false', 'FALSE', 'True', '1', 'yes', 'true ', ' true', '0', 'null', true, 1, null, undefined]) {
+    assert.equal(customerEmailEnabled({ CUSTOMER_EMAIL_ENABLED: value }), false, JSON.stringify(value) + ' is not enabled');
+    assert.equal(customerSurfaceLive({ CUSTOMER_AUTH_ENABLED: value, CUSTOMER_EMAIL_ENABLED: 'true' }), false, JSON.stringify(value) + ' is not auth');
+    assert.equal(customerRegistrationEnabled({ CUSTOMER_AUTH_ENABLED: 'true', CUSTOMER_EMAIL_ENABLED: 'true', CUSTOMER_REGISTRATION_ENABLED: value }), false, JSON.stringify(value) + ' is not registration');
+  }
+  assert.equal(customerSurfaceLive(env), true);
+  assert.equal(customerRegistrationEnabled(env), true);
+  // Registration is never reachable on its own: it needs auth and email as well, so the combinations that could
+  // strand an unverifiable account are all false.
+  assert.equal(customerRegistrationEnabled({ CUSTOMER_REGISTRATION_ENABLED: 'true' }), false);
+  assert.equal(customerRegistrationEnabled({ CUSTOMER_AUTH_ENABLED: 'true', CUSTOMER_REGISTRATION_ENABLED: 'true' }), false);
+  assert.equal(customerRegistrationEnabled({ CUSTOMER_EMAIL_ENABLED: 'true', CUSTOMER_REGISTRATION_ENABLED: 'true' }), false);
+  assert.equal(customerSurfaceLive({ CUSTOMER_AUTH_ENABLED: 'true' }), false);
+  assert.equal(customerSurfaceLive({ CUSTOMER_EMAIL_ENABLED: 'true' }), false);
+  assert.equal(customerSurfaceLive({ CUSTOMER_AUTH_ENABLED: 'true', CUSTOMER_EMAIL_ENABLED: 'true', ENVIRONMENT: 'production' }), true,
+    'ENVIRONMENT has no influence on the predicates');
+  assert.deepEqual(EMAIL_OUTBOX_POLICY.batch, 25);
+  db.close();
+});
+
+// Every customer throttle and the sign-up quota are keyed on the client address, so an environment that is not
+// local development must supply one. Silently bucketing every real visitor as 'local-development' would merge
+// them into a single shared lock, so the request is refused instead — a missing header cannot be turned into an
+// account-wide denial of service, and it cannot be used to dodge a per-address limit either.
+test('a missing client address fails closed outside local development', async () => {
+  const paths = [['POST', '/api/customer/register', { email: 'no-ip@example.test', password: customerPassword }],
+    ['POST', '/api/customer/login', { email: 'no-ip@example.test', password: customerPassword }],
+    ['POST', '/api/customer/verify-email/request', { email: 'no-ip@example.test' }],
+    ['POST', '/api/customer/password/forgot', { email: 'no-ip@example.test' }],
+    ['POST', '/api/customer/password/reset', { token: 'x'.repeat(40), password: customerPassword }]];
+  for (const environment of ['production', undefined]) {
+    const { env, db } = createEnv({ environment });
+    if (environment === undefined) delete env.ENVIRONMENT;
+    for (const [method, path, body] of paths) {
+      const csrf = await issueCsrf(env);
+      const response = await worker.fetch(customerRequest(path, {
+        method, body, origin: root, cookie: csrf.cookie, csrf: csrf.token
+      }), env);
+      assert.equal(response.status, 503, `${String(environment)}: ${path} must refuse an unidentifiable client`);
+    }
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0, 'no account is created without an address');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_rate_limits').get().count, 0, 'no throttle bucket is invented');
+    db.close();
+  }
+  // Local development keeps its single synthetic bucket, which is the whole point of the fallback.
+  const { env, db } = createEnv({ environment: 'local' });
+  const localCsrf = await issueCsrf(env);
+  const noIp = await worker.fetch(customerRequest('/api/customer/register', {
+    method: 'POST', body: { email: 'local-no-ip@example.test', password: customerPassword },
+    origin: root, cookie: localCsrf.cookie, csrf: localCsrf.token
+  }), env);
+  assert.equal(noIp.status, 200, 'local development may omit the header');
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM customers WHERE email_normalized = 'local-no-ip@example.test'").get().count, 1);
+  db.close();
+});
+
+// Mobile operators that hand many subscribers one exit address need the daily cap raisable without a code
+// deploy. The override is bounded and fails toward the conservative default, so a typo can never remove the limit.
+test('the per-address sign-up cap honours a bounded operator override', async () => {
+  const inserts = 8;
+  // expected = min(effective limit, inserts). Anything outside "string holding 1..50" resolves to the default of 5,
+  // which is what makes a mistyped override safe: it tightens or ignores rather than opening the quota.
+  const cases = [['2', 2], ['5', 5], ['7', 7], ['12', inserts], ['50', inserts],
+    ['51', 5], ['9999', 5], ['0', 5], ['-4', 5], ['1.5', 5], ['', 5], ['  ', 5], ['many', 5],
+    [undefined, 5], [null, 5], [true, 5], [7, 5]];
+  for (const [value, expected] of cases) {
+    const { env, db } = createEnv();
+    if (value === undefined) delete env.CUSTOMER_SIGNUP_LIMIT; else env.CUSTOMER_SIGNUP_LIMIT = value;
+    let accepted = 0;
+    let blocked = 0;
+    for (let i = 0; i < inserts; i += 1) {
+      const response = (await register(env, 'quota-' + i + '@example.test', customerPassword, '198.51.100.77')).response;
+      if (response.status === 200) accepted += 1;
+      else if (response.status === 429) blocked += 1;
+      else assert.fail('unexpected status ' + response.status + ' for ' + JSON.stringify(value));
+    }
+    assert.equal(accepted, expected, 'CUSTOMER_SIGNUP_LIMIT=' + JSON.stringify(value) + ' accepted ' + accepted);
+    assert.equal(accepted + blocked, inserts, 'every attempt is either admitted or rate-limited');
+    if (expected < inserts) {
+      assert.equal(db.prepare("SELECT COUNT(*) AS count FROM customers WHERE email_normalized LIKE 'quota-%@example.test'").get().count, expected);
+    }
+    db.close();
+  }
 });
 
 test('Finding 6: the email ring is independent of the payment credential ring', async () => {
@@ -1775,4 +2251,85 @@ test('Finding 2: the drain script is local-only, stub-gated, and exposes no netw
   assert.match(source, /EMAIL_KEYS_JSON\s*&&\s*!vars\.EMAIL_KEY_VERSION|!vars\.EMAIL_KEY_VERSION/, 'the drain script must require the email key ring');
   // The reused shim wraps a local file only; it imports no cloud SDK.
   assert.equal(/@cloudflare|wrangler|D1Database/.test(libSource), false, 'the local shim must not reference any cloud runtime');
+});
+
+// Finding F11: the registry contract is proven end to end, not only through the stub. A validly registered
+// production-capable adapter is selected by exact EMAIL_MODE, receives the rendered verification message and the
+// outbox row (including the stable idempotency key), and the stub sink stays untouched.
+test('a valid registered adapter is selected and receives the expected message', async () => {
+  const sent = [];
+  registerEmailAdapter({
+    key: 'recording-test',
+    production: true,
+    send(env, message, row) { sent.push({ message, row }); return true; }
+  });
+  const { env, db } = createEnv({ environment: 'production' });
+  env.EMAIL_MODE = 'recording-test';
+  env.CUSTOMER_EMAIL_ORIGIN = 'https://api.zarbang.test';
+  const email = 'adapter-happy@example.test';
+  assert.equal((await register(env, email, customerPassword)).response.status, 200);
+
+  const result = await drainCustomerEmailOutbox(env);
+  assert.equal(result.delivered, 1);
+  assert.equal(result.retried, 0);
+  assert.equal(result.failed, 0);
+  assert.equal(sent.length, 1, 'exactly one message reached the selected adapter');
+  assert.equal(sent[0].message.to, email);
+  assert.ok(sent[0].message.subject.includes('Verify'));
+  assert.ok(sent[0].message.link.startsWith('https://api.zarbang.test/account/verify#token='), sent[0].message.link);
+  assert.equal(sent[0].row.template, 'verify_email');
+  assert.match(sent[0].row.idempotency_key, /^verify_email:[0-9a-f]{64}$/, 'the adapter receives the stable idempotency key');
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, 0, 'the stub sink is not used when another adapter is selected');
+  db.close();
+});
+
+// The registered production adapter integrates with the outbox policy: a rate limit and a malformed acceptance
+// are transient and retry with the same row, while an authentication failure is permanent and retires immediately.
+test('the Resend adapter retries transient faults and retires permanent ones', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const { env, db } = createEnv({ environment: 'production' });
+    env.EMAIL_MODE = 'resend';
+    env.CUSTOMER_EMAIL_ORIGIN = 'https://api.zarbang.test';
+    env.RESEND_API_KEY = 're_local_test_key_only';
+    env.RESEND_FROM = 'Zarbang <no-reply@mail.zarbang.test>';
+    const email = 'resend-outbox@example.test';
+    assert.equal((await register(env, email, customerPassword)).response.status, 200);
+
+    const respond = (status, body) => async () => new Response(body, { status, headers: { 'Content-Type': 'application/json' } });
+    globalThis.fetch = respond(429, '{"message":"rate limited"}');
+    const limited = await drainCustomerEmailOutbox(env);
+    assert.equal(limited.retried, 1, 'a rate limit is retried');
+    assert.equal(limited.failed, 0);
+
+    let now = Date.now();
+    globalThis.fetch = respond(200, 'not json');
+    now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
+    const malformed = await drainCustomerEmailOutbox(env, { now });
+    assert.equal(malformed.retried, 1, 'a malformed acceptance is retried');
+
+    globalThis.fetch = respond(401, '{"message":"invalid api key"}');
+    now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
+    const permanent = await drainCustomerEmailOutbox(env, { now });
+    assert.equal(permanent.retried, 0, 'an authentication failure is not rescheduled');
+    assert.equal(permanent.failed, 1, 'it retires immediately instead of exhausting the budget');
+    const status = db.prepare("SELECT status, encrypted_payload FROM customer_email_outbox WHERE template = 'verify_email'").get();
+    assert.equal(status.status, 'failed');
+    assert.equal(status.encrypted_payload, '', 'the terminal row keeps no readable payload');
+
+    let laterRequests = 0;
+    globalThis.fetch = async () => {
+      laterRequests += 1;
+      return new Response('{"id":"unexpected"}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
+    const later = await drainCustomerEmailOutbox(env, { now });
+    assert.equal(laterRequests, 0, 'a permanently failed row is not sent again');
+    assert.equal(later.delivered, 0);
+    assert.equal(later.retried, 0);
+    assert.equal(later.failed, 0);
+    db.close();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
