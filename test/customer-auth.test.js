@@ -273,6 +273,81 @@ test('registration refuses a broken email configuration before writing anything 
   }
 });
 
+// The same preflight guards the two later token-minting routes. Without it a broken transport would supersede the
+// customer's live link first and fail afterwards, leaving an unreachable account and no replacement message.
+const emailBreakers = [
+  ['unregistered adapter', (env) => { env.EMAIL_MODE = 'smtp'; }],
+  ['missing email key ring', (env) => { delete env.EMAIL_KEYS_JSON; }],
+  ['unknown active email key version', (env) => { env.EMAIL_KEY_VERSION = 'v2'; }],
+  ['missing canonical origin', (env) => { delete env.CUSTOMER_EMAIL_ORIGIN; delete env.PUBLIC_ORIGIN; }],
+  ['insecure non-loopback origin', (env) => { env.CUSTOMER_EMAIL_ORIGIN = 'http://insecure.example'; }]
+];
+
+function workingEmailConfig(env) {
+  return {
+    EMAIL_MODE: env.EMAIL_MODE,
+    EMAIL_KEYS_JSON: env.EMAIL_KEYS_JSON,
+    EMAIL_KEY_VERSION: env.EMAIL_KEY_VERSION,
+    PUBLIC_ORIGIN: env.PUBLIC_ORIGIN,
+    CUSTOMER_EMAIL_ORIGIN: env.CUSTOMER_EMAIL_ORIGIN
+  };
+}
+
+// Object.assign cannot undo a key a breaker set, so a captured undefined must delete rather than leave the bad value.
+function restoreEmailConfig(env, config) {
+  for (const [key, value] of Object.entries(config)) {
+    if (value === undefined) delete env[key]; else env[key] = value;
+  }
+}
+
+test('resend refuses a broken email configuration without retiring the live link or consuming quota', async () => {
+  for (const [label, breakConfig] of emailBreakers) {
+    const { env, db } = createEnv();
+    const email = 'resend-blocked@example.test';
+    await register(env, email, customerPassword);
+    const id = customerIdOf(db, email);
+    const live = await verifyToken(env);
+    const good = workingEmailConfig(env);
+    const ratesBefore = db.prepare('SELECT COUNT(*) AS count FROM customer_rate_limits').get().count;
+
+    breakConfig(env);
+    assert.equal((await resendVerify(env, email)).status, 500, label + ' must fail closed');
+    assert.equal(openEmailTokens(db, { customerId: id, purpose: 'verify_email' }).length, 1, label + ': the live token is untouched');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_email_tokens').get().count, 1, label + ': no replacement token minted');
+    assert.equal(outboxRows(db, 'verify_email').length, 1, label + ': no replacement message queued');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customer_rate_limits').get().count, ratesBefore, label + ': the failed attempt consumes no quota');
+    assert.equal(auditCount(db, 'customer.verify_email.request'), 0, label + ': the failed attempt is not audited as a request');
+
+    restoreEmailConfig(env, good);
+    assert.equal((await confirmVerify(env, live)).status, 200, label + ': the original link still activates the account');
+    db.close();
+  }
+});
+
+test('forgot refuses a broken email configuration without retiring the live recovery link', async () => {
+  for (const [label, breakConfig] of emailBreakers) {
+    const { env, db } = createEnv();
+    const email = 'forgot-blocked@example.test';
+    await activateViaEmail(env, email);
+    const id = customerIdOf(db, email);
+    const live = await resetTokenFor(env, email);
+    const good = workingEmailConfig(env);
+
+    breakConfig(env);
+    assert.equal((await forgot(env, email)).status, 500, label + ' must fail closed');
+    assert.equal(openEmailTokens(db, { customerId: id, purpose: 'password_reset' }).length, 1, label + ': the live token is untouched');
+    assert.equal(outboxRows(db, 'password_reset').length, 1, label + ': no replacement message queued');
+    assert.equal(auditCount(db, 'customer.password.forgot'), 1, label + ': the failed attempt adds no audit row');
+
+    restoreEmailConfig(env, good);
+    const next = 'a-new-strong-customer-password';
+    assert.equal((await reset(env, live, next)).status, 200, label + ': the original link still resets the password');
+    assert.equal(outboxRows(db, 'password_changed').length, 1, label + ': the repaired transport accepts the change notice');
+    assert.equal((await login(env, email, next, '198.51.100.68')).response.status, 200, label + ': the customer signs in with it');
+    db.close();
+  }
+});
+
 // Finding F2: a mailed link must name the configured canonical origin that serves /account/, never the Host the
 // API request happened to arrive on.
 test('email links use the canonical configured origin, not the request Host', async () => {
@@ -1797,6 +1872,16 @@ test('every account document is RTL Persian, CSP-safe, and free of browser-side 
         name + ' must not keep the unused ' + selector + ' design surface');
     }
   }
+});
+
+test('the login view reaches the resend screen and resend success is announced', async () => {
+  const dir = new URL('../worker/_public/account/', import.meta.url);
+  const html = await readFile(new URL('auth.html', dir), 'utf8');
+  // A customer who leaves the post-registration screen must still find resend from sign-in rather than only by URL.
+  assert.match(html, /<form id="login-view"[\s\S]*?href="\/account\/pending"[\s\S]*?<\/form>/,
+    'the login view must link to /account/pending');
+  assert.match(html, /<p class="notice-info" id="auth-notice" role="status" hidden><\/p>/,
+    'the resend confirmation must be a live region');
 });
 
 test('one device session can be ended without signing the current device out', async () => {
