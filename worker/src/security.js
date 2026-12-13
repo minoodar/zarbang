@@ -176,8 +176,8 @@ export function assertEmailKeyRing(env) {
 
 // Dedicated email Outbox key ring. Payment gateway credentials and email token/payload encryption live in
 // separate security domains so compromising one key set never exposes the other. Rotation stays version-aware
-// (encrypt with EMAIL_KEY_VERSION, decrypt with each stored row's own version). This ring is local-only; no
-// production secret is created for it and any non-stub transport path fails closed before it is ever used.
+// (encrypt with EMAIL_KEY_VERSION, decrypt with each stored row's own version). The ring comes only from
+// configuration and is validated fail-closed; this module never generates, defaults or persists a key.
 export async function encryptEmailPayload(env, plaintext) {
   const version = env.EMAIL_KEY_VERSION;
   if (!version) throw new Error('EMAIL_KEY_VERSION is not configured');

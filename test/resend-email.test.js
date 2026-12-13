@@ -80,6 +80,7 @@ test('an authentication failure throws without echoing the key, token or provide
   await withFetch(() => jsonResponse(providerBody, 401), async () => {
     await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), (error) => {
       assert.match(error.message, /status 401/);
+      assert.equal(error.permanent, true, 'an authentication failure cannot succeed on retry');
       assert.equal(error.message.includes(API_KEY), false, 'the API key must never appear');
       assert.equal(error.message.includes('local-test-token'), false, 'the email token must never appear');
       assert.equal(error.message.includes('invalid api key'), false, 'the provider body must never be echoed');
@@ -92,6 +93,7 @@ test('an invalid request throws using only the status', async () => {
   await withFetch(() => jsonResponse({ message: 'from domain is not verified', field: 'from' }, 422), async () => {
     await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), (error) => {
       assert.match(error.message, /status 422/);
+      assert.equal(error.permanent, true, 'an invalid request cannot succeed on retry');
       assert.equal(error.message.includes('not verified'), false);
       return true;
     });
@@ -100,36 +102,73 @@ test('an invalid request throws using only the status', async () => {
 
 test('a rate-limited response throws so the outbox can retry it', async () => {
   await withFetch(() => jsonResponse({ message: 'too many requests' }, 429), async () => {
-    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), /status 429/);
+    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), (error) => {
+      assert.match(error.message, /status 429/);
+      assert.equal(error.permanent, undefined, 'a rate limit stays retryable');
+      return true;
+    });
   });
+});
+
+test('request-timeout and too-early responses stay retryable', async () => {
+  for (const status of [408, 425]) {
+    await withFetch(() => jsonResponse({ message: 'retry later' }, status), async () => {
+      await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), (error) => {
+        assert.match(error.message, new RegExp('status ' + status));
+        assert.equal(error.permanent, undefined, 'status ' + status + ' stays retryable');
+        return true;
+      });
+    });
+  }
 });
 
 test('transient provider and network failures throw', async () => {
   await withFetch(() => jsonResponse({ message: 'internal error' }, 503), async () => {
-    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), /status 503/);
+    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), (error) => {
+      assert.match(error.message, /status 503/);
+      assert.equal(error.permanent, undefined, 'a server fault stays retryable');
+      return true;
+    });
   });
   await withFetch(() => { throw new TypeError('network unreachable'); }, async () => {
-    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), /Resend request failed/);
+    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), (error) => {
+      assert.match(error.message, /Resend request failed/);
+      assert.equal(error.permanent, undefined, 'a network fault stays retryable');
+      return true;
+    });
   });
 });
 
 test('an accepted response without a usable id is treated as malformed', async () => {
-  await withFetch(() => new Response('not json', { status: 200 }), async () => {
-    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), /malformed response/);
-  });
-  await withFetch(() => jsonResponse({}, 200), async () => {
-    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), /malformed response/);
-  });
-  await withFetch(() => jsonResponse({ id: 42 }, 200), async () => {
-    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), /malformed response/);
-  });
+  for (const respond of [
+    () => new Response('not json', { status: 200 }),
+    () => jsonResponse({}, 200),
+    () => jsonResponse({ id: 42 }, 200)
+  ]) {
+    await withFetch(respond, async () => {
+      await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), (error) => {
+        assert.match(error.message, /malformed response/);
+        assert.equal(error.permanent, undefined, 'a malformed acceptance stays retryable');
+        return true;
+      });
+    });
+  }
 });
 
-test('a missing secret or sender throws before any request is made', async () => {
+test('missing configuration or an idempotency key throws before any request is made', async () => {
   await withFetch(() => jsonResponse({ id: 'unused' }), async (calls) => {
-    await assert.rejects(resendEmailAdapter.send({ RESEND_FROM: FROM }, MESSAGE, ROW), /RESEND_API_KEY/);
-    await assert.rejects(resendEmailAdapter.send({ RESEND_API_KEY: API_KEY }, MESSAGE, ROW), /RESEND_FROM/);
-    await assert.rejects(resendEmailAdapter.send({ RESEND_API_KEY: API_KEY, RESEND_FROM: '   ' }, MESSAGE, ROW), /RESEND_FROM/);
+    for (const env of [{ RESEND_FROM: FROM }, { RESEND_API_KEY: API_KEY }, { RESEND_API_KEY: API_KEY, RESEND_FROM: '   ' }]) {
+      await assert.rejects(resendEmailAdapter.send(env, MESSAGE, ROW), (error) => {
+        assert.match(error.message, /RESEND_(API_KEY|FROM)/);
+        assert.equal(error.permanent, true, 'missing configuration cannot succeed on retry');
+        return true;
+      });
+    }
+    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, {}), (error) => {
+      assert.match(error.message, /idempotency key/);
+      assert.equal(error.permanent, true, 'a missing idempotency key cannot succeed on retry');
+      return true;
+    });
     assert.equal(calls.length, 0, 'configuration failures must not reach the network');
   });
 });

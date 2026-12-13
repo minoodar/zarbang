@@ -2283,10 +2283,9 @@ test('a valid registered adapter is selected and receives the expected message',
   db.close();
 });
 
-// The registered production adapter integrates with the unchanged outbox policy: a rate limit, a malformed
-// acceptance and an authentication failure are all retried under the same 60-second backoff and eight-attempt
-// budget, and the terminal attempt retires the row with its ciphertext erased.
-test('the Resend adapter participates in the existing outbox retry policy', async () => {
+// The registered production adapter integrates with the outbox policy: a rate limit and a malformed acceptance
+// are transient and retry with the same row, while an authentication failure is permanent and retires immediately.
+test('the Resend adapter retries transient faults and retires permanent ones', async () => {
   const originalFetch = globalThis.fetch;
   try {
     const { env, db } = createEnv({ environment: 'production' });
@@ -2310,19 +2309,25 @@ test('the Resend adapter participates in the existing outbox retry policy', asyn
     assert.equal(malformed.retried, 1, 'a malformed acceptance is retried');
 
     globalThis.fetch = respond(401, '{"message":"invalid api key"}');
-    for (let attempt = 0; attempt < EMAIL_OUTBOX_POLICY.maxAttempts - 3; attempt++) {
-      now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
-      const result = await drainCustomerEmailOutbox(env, { now });
-      assert.equal(result.retried, 1, 'attempt ' + (attempt + 3) + ' stays inside the retry budget');
-      assert.equal(result.failed, 0);
-    }
     now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
-    const exhausted = await drainCustomerEmailOutbox(env, { now });
-    assert.equal(exhausted.retried, 0, 'the budget is exhausted, not rescheduled again');
-    assert.equal(exhausted.failed, 1, 'an authentication failure terminates through the shared policy');
+    const permanent = await drainCustomerEmailOutbox(env, { now });
+    assert.equal(permanent.retried, 0, 'an authentication failure is not rescheduled');
+    assert.equal(permanent.failed, 1, 'it retires immediately instead of exhausting the budget');
     const status = db.prepare("SELECT status, encrypted_payload FROM customer_email_outbox WHERE template = 'verify_email'").get();
     assert.equal(status.status, 'failed');
     assert.equal(status.encrypted_payload, '', 'the terminal row keeps no readable payload');
+
+    let laterRequests = 0;
+    globalThis.fetch = async () => {
+      laterRequests += 1;
+      return new Response('{"id":"unexpected"}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
+    const later = await drainCustomerEmailOutbox(env, { now });
+    assert.equal(laterRequests, 0, 'a permanently failed row is not sent again');
+    assert.equal(later.delivered, 0);
+    assert.equal(later.retried, 0);
+    assert.equal(later.failed, 0);
     db.close();
   } finally {
     globalThis.fetch = originalFetch;

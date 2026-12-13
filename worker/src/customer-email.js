@@ -171,10 +171,11 @@ export async function queueCustomerEmail(env, { customerId, template, idempotenc
   return Boolean(result && result.meta && Number(result.meta.changes) === 1);
 }
 
-// Hand one decrypted message to the adapter chosen for this environment. The outbox owns retries and the row
+// Hand one decrypted message to the adapter selected for this environment. The outbox owns retries and the row
 // keeps its stable idempotency_key, which the adapter may use for provider-side deduplication; that is why this
-// call may happen more than once per row and adapters must tolerate it. The only adapter registered today is the
-// local stub, whose hook/sink seam is what the retry and lease-expiry tests drive.
+// call may happen more than once per row and adapters must tolerate it. An adapter may set error.permanent = true
+// for a fault that retrying cannot fix; the outbox retires that row immediately. The local stub's hook/sink seam
+// is what the retry and lease-expiry tests drive.
 async function deliverViaAdapter(env, adapter, message, row) {
   return adapter.send(env, message, row);
 }
@@ -250,18 +251,20 @@ export async function processCustomerEmailOutbox(env, { now = Date.now(), limit 
 
     try {
       await deliverViaAdapter(env, adapter, message, row);
-    } catch (_) {
-      // Transient delivery fault: reuse this exact row (same idempotency key and message) on the next attempt,
-      // backing off, and only give up once the attempt budget is exhausted. Retiring erases the ciphertext so an
-      // abandoned row cannot keep readable content in the database. Only the row id, the attempt count and the
-      // outcome are logged; the adapter error text may contain provider detail, so it is deliberately not logged.
+    } catch (error) {
+      // A permanent fault (for example a non-retryable 4xx response, or invalid adapter configuration) cannot
+      // succeed on another identical attempt, so retire it now. A transient fault reuses this exact row (same
+      // idempotency key and message) on the next attempt, backing off until the attempt budget is exhausted.
+      // Retiring erases the ciphertext so an abandoned row cannot keep readable content in the database. Only the
+      // row id, the attempt count and the outcome are logged; adapter error text may contain provider detail.
       const attempts = Number(row.attempt_count) || 0;
+      const permanent = Boolean(error && error.permanent === true);
       const exhausted = attempts >= EMAIL_OUTBOX_MAX_ATTEMPTS;
-      console.error('zarbang: customer email row ' + row.id + ' delivery attempt ' + attempts + ' failed (' + (exhausted ? 'budget exhausted, retired)' : 'scheduled for retry') + ')');
+      const retire = permanent || exhausted;
+      console.error('zarbang: customer email row ' + row.id + ' delivery attempt ' + attempts + ' failed (' + (permanent ? 'permanent fault, retired' : exhausted ? 'budget exhausted, retired' : 'scheduled for retry') + ')');
       await env.DB.prepare(`UPDATE customer_email_outbox SET status = ?, encrypted_payload = ?, next_attempt_at = ?, lease_until = NULL WHERE id = ? AND status = 'processing' AND lease_until = ?`)
-        .bind(exhausted ? 'failed' : 'pending', exhausted ? '' : row.encrypted_payload, now + EMAIL_OUTBOX_BACKOFF_MS, row.id, leaseUntil).run();
-      // A transient fault that stays retryable is counted separately from a row that has permanently failed.
-      if (exhausted) failed += 1; else retried += 1;
+        .bind(retire ? 'failed' : 'pending', retire ? '' : row.encrypted_payload, now + EMAIL_OUTBOX_BACKOFF_MS, row.id, leaseUntil).run();
+      if (retire) failed += 1; else retried += 1;
       continue;
     }
 
