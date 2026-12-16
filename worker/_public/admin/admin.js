@@ -42,10 +42,21 @@
   var adminGatewaysRequest = null;
   var adminSettingsLoadRequest = null;
   var adminSettingsSavePending = false;
+  var adminAppearanceCache = null;
+  var adminAppearanceRequest = null;
+  var adminAppearanceSavePending = false;
+  var APPEARANCE_VALUES = {
+    defaultLanguage: ['fa', 'en'],
+    persianFont: ['vazirmatn', 'estedad'],
+    englishFont: ['inter', 'manrope']
+  };
   var adminEnamadCache = null;
   var adminEnamadHasPrevious = false;
   var adminEnamadRequest = null;
   var adminEnamadSavePending = false;
+  var adminSiteModeCache = null;
+  var adminSiteModeRequest = null;
+  var adminSiteModeSavePending = false;
   var adminSummaryCache = null;
   var adminSummaryRequest = null;
   var adminDashboardRequest = null;
@@ -58,6 +69,14 @@
   var adminTotpConfirmPending = false;
   var adminRecoveryPending = false;
   var adminLogoutAllPending = false;
+  var adminContentSchema = null;
+  var adminContentBuilt = false;
+  var adminContentSaved = { fa: {}, en: {} };
+  var adminContentSavedAt = { fa: null, en: null };
+  var adminContentLoaded = false;
+  var adminContentRequest = null;
+  var adminContentSavePending = false;
+  var adminContentActivePage = 'main';
 
   /* Tab navigation only; panel data bindings remain separate. */
   function initializeAdminTabs() {
@@ -79,6 +98,8 @@
       if (selectedName === 'products') loadAdminProducts();
       if (selectedName === 'entries') loadAdminEntries();
       if (selectedName === 'pages') loadAdminPages();
+      if (selectedName === 'content') loadAdminContent();
+      if (selectedName === 'status') loadAdminSiteMode();
       if (selectedName === 'enamad') loadAdminEnamad();
       if (selectedName === 'settings') loadAdminSettings();
       if (selectedName === 'security') loadAdminSessions();
@@ -130,6 +151,9 @@
     if (entriesExportButton) entriesExportButton.addEventListener('click', downloadAdminEntriesCsv);
     var saveSettingsButton = document.getElementById('save-settings');
     if (saveSettingsButton) saveSettingsButton.addEventListener('click', saveAdminSettings);
+    var saveAppearanceButton = document.getElementById('save-appearance');
+    if (saveAppearanceButton) saveAppearanceButton.addEventListener('click', saveAdminAppearance);
+    bindAdminContentPanel();
     var enamadForm = document.getElementById('enamad-form');
     if (enamadForm) {
       enamadForm.addEventListener('submit', saveAdminEnamad);
@@ -138,6 +162,13 @@
     }
     var restoreEnamadButton = document.getElementById('restore-enamad');
     if (restoreEnamadButton) restoreEnamadButton.addEventListener('click', restoreAdminEnamad);
+    var applySiteModeButton = document.getElementById('apply-site-mode');
+    if (applySiteModeButton) applySiteModeButton.addEventListener('click', saveAdminSiteMode);
+    siteModeFields().forEach(function (field) {
+      if (field) field.addEventListener('change', highlightSiteModeChoice);
+    });
+    var refreshSiteModeButton = document.getElementById('refresh-site-mode');
+    if (refreshSiteModeButton) refreshSiteModeButton.addEventListener('click', function () { loadAdminSiteMode(true); });
     var passwordForm = document.getElementById('password-form');
     if (passwordForm) passwordForm.addEventListener('submit', submitAdminPasswordChange);
     var logoutButton = document.getElementById('logout');
@@ -662,6 +693,467 @@
     toast.hidden = false;
   }
 
+  function normalizeAdminAppearance(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('ساختار پاسخ ظاهر عمومی معتبر نیست.');
+    var clean = {};
+    Object.keys(APPEARANCE_VALUES).forEach(function (key) {
+      if (APPEARANCE_VALUES[key].indexOf(value[key]) === -1) throw new Error('مقدار تنظیمات ظاهر عمومی معتبر نیست.');
+      clean[key] = value[key];
+    });
+    return clean;
+  }
+
+  function appearanceControls() {
+    return {
+      language: document.getElementById('public-default-language'),
+      faFont: document.getElementById('public-font-fa'),
+      enFont: document.getElementById('public-font-en'),
+      button: document.getElementById('save-appearance')
+    };
+  }
+
+  function setAppearanceStatus(message, state) {
+    var status = document.getElementById('appearance-status');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle('error', state === 'error');
+    status.classList.toggle('success', state === 'success');
+  }
+
+  function renderAdminAppearance(appearance) {
+    var controls = appearanceControls();
+    if (controls.language) controls.language.value = appearance.defaultLanguage;
+    if (controls.faFont) controls.faFont.value = appearance.persianFont;
+    if (controls.enFont) controls.enFont.value = appearance.englishFont;
+    [controls.language, controls.faFont, controls.enFont].forEach(function (control) {
+      if (control) control.disabled = adminAppearanceSavePending || !adminAppearanceCache;
+    });
+    if (controls.button) controls.button.disabled = adminAppearanceSavePending || !adminAppearanceCache;
+  }
+
+  function fetchAdminAppearance() {
+    if (adminAppearanceCache) return Promise.resolve(adminAppearanceCache);
+    if (adminAppearanceRequest) return adminAppearanceRequest;
+    adminAppearanceRequest = adminSessionReady.then(function () {
+      return api('/api/admin/settings/appearance');
+    }).then(function (data) {
+      if (!data || !data.appearance) throw new Error('ساختار پاسخ ظاهر عمومی معتبر نیست.');
+      adminAppearanceCache = normalizeAdminAppearance(data.appearance);
+      return adminAppearanceCache;
+    }).then(function (appearance) {
+      adminAppearanceRequest = null;
+      return appearance;
+    }, function (error) {
+      adminAppearanceRequest = null;
+      throw error;
+    });
+    return adminAppearanceRequest;
+  }
+
+  function loadAdminAppearance(force) {
+    var controls = appearanceControls();
+    if (!controls.language || !controls.faFont || !controls.enFont) return Promise.resolve(null);
+    [controls.language, controls.faFont, controls.enFont].forEach(function (control) { control.disabled = true; });
+    if (controls.button) controls.button.disabled = true;
+    if (adminAppearanceCache) {
+      renderAdminAppearance(adminAppearanceCache);
+      setAppearanceStatus('تنظیمات ظاهر عمومی بارگذاری شد.', '');
+      return Promise.resolve(adminAppearanceCache);
+    }
+    setAppearanceStatus('در حال بارگذاری تنظیمات ظاهر…', '');
+    return fetchAdminAppearance().then(function (appearance) {
+      renderAdminAppearance(appearance);
+      setAppearanceStatus('تنظیمات ظاهر عمومی بارگذاری شد.', '');
+      return appearance;
+    }, function (error) {
+      setAppearanceStatus(error.message || 'دریافت تنظیمات ظاهر عمومی انجام نشد.', 'error');
+      return null;
+    });
+  }
+
+  function saveAdminAppearance() {
+    var controls = appearanceControls();
+    if (!controls.language || !controls.faFont || !controls.enFont || !controls.button || adminAppearanceSavePending) return;
+    var payload;
+    try {
+      payload = normalizeAdminAppearance({
+        defaultLanguage: controls.language.value,
+        persianFont: controls.faFont.value,
+        englishFont: controls.enFont.value
+      });
+    } catch (error) {
+      setAppearanceStatus(error.message, 'error');
+      return;
+    }
+    adminAppearanceSavePending = true;
+    controls.button.disabled = true;
+    controls.button.setAttribute('aria-busy', 'true');
+    [controls.language, controls.faFont, controls.enFont].forEach(function (control) { control.disabled = true; });
+    setAppearanceStatus('در حال ذخیرهٔ تنظیمات ظاهر عمومی…', '');
+    adminSessionReady.then(function () {
+      return api('/api/admin/settings/appearance', { method: 'PUT', body: payload });
+    }).then(function (data) {
+      if (!data || !data.appearance) throw new Error('ساختار پاسخ ذخیرهٔ ظاهر عمومی معتبر نیست.');
+      adminAppearanceCache = normalizeAdminAppearance(data.appearance);
+      renderAdminAppearance(adminAppearanceCache);
+      setAppearanceStatus('تنظیمات ظاهر عمومی ذخیره شد و از این پس روی صفحه‌های عمومی اعمال می‌شود.', 'success');
+    }).catch(function (error) {
+      renderAdminAppearance(adminAppearanceCache || {
+        defaultLanguage: controls.language.value,
+        persianFont: controls.faFont.value,
+        englishFont: controls.enFont.value
+      });
+      setAppearanceStatus(error.message || 'ذخیرهٔ تنظیمات ظاهر عمومی انجام نشد.', 'error');
+    }).then(function () {
+      adminAppearanceSavePending = false;
+      [controls.language, controls.faFont, controls.enFont].forEach(function (control) { control.disabled = false; });
+      controls.button.disabled = false;
+      controls.button.removeAttribute('aria-busy');
+    });
+  }
+
+  /* Editable public copy. The form is built from the schema the API serves, so a field can only appear here if the
+     write path accepts it. Every string reaches the DOM through textContent or input.value, never innerHTML. */
+  function contentLanguages() { return ['fa', 'en']; }
+
+  function contentFormatNumber(value) {
+    try { return new Intl.NumberFormat('fa-IR').format(Number(value) || 0); } catch (_) { return String(value); }
+  }
+
+  function formatContentTime(value) {
+    if (!value) return '—';
+    var date = new Date(value);
+    return isNaN(date.getTime()) ? '—' : date.toLocaleString('fa-IR');
+  }
+
+  function contentHost() { return document.getElementById('content-groups'); }
+
+  function contentInputs() {
+    var host = contentHost();
+    if (!host || typeof host.querySelectorAll !== 'function') return [];
+    return Array.prototype.slice.call(host.querySelectorAll('[data-lang][data-key]'));
+  }
+
+  function setContentStatus(message, state) {
+    var status = document.getElementById('content-status');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle('error', state === 'error');
+    status.classList.toggle('success', state === 'success');
+  }
+
+  function setContentSummary(text, isDirty) {
+    var summary = document.getElementById('content-summary');
+    if (!summary) return;
+    summary.textContent = text;
+    summary.classList.toggle('is-dirty', Boolean(isDirty));
+  }
+
+  function normalizeContentMap(value) {
+    var clean = Object.create(null);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return clean;
+    Object.keys(value).forEach(function (key) {
+      if (typeof value[key] === 'string' && value[key]) clean[key] = value[key];
+    });
+    return clean;
+  }
+
+  function contentDraft() {
+    var draft = { fa: Object.create(null), en: Object.create(null) };
+    contentInputs().forEach(function (control) {
+      var language = control.getAttribute('data-lang');
+      var key = control.getAttribute('data-key');
+      if (!draft[language] || !key) return;
+      var value = String(control.value || '').trim();
+      if (value) draft[language][key] = value;
+    });
+    return draft;
+  }
+
+  function buildContentField(field) {
+    var row = document.createElement('div');
+    row.className = 'content-field';
+    row.setAttribute('data-key', field.key);
+
+    var head = document.createElement('div');
+    head.className = 'content-field-head';
+    var label = document.createElement('span');
+    label.className = 'content-field-label';
+    label.textContent = field.label;
+    head.appendChild(label);
+    if (field.shared) {
+      var badge = document.createElement('span');
+      badge.className = 'content-badge';
+      badge.textContent = 'مشترک در هر دو صفحه';
+      head.appendChild(badge);
+    }
+    var state = document.createElement('span');
+    state.className = 'content-field-state';
+    state.textContent = 'پیش‌فرض نسخه';
+    head.appendChild(state);
+    row.appendChild(head);
+
+    var key = document.createElement('p');
+    key.className = 'content-field-key';
+    key.setAttribute('dir', 'ltr');
+    key.textContent = field.key;
+    row.appendChild(key);
+
+    var grid = document.createElement('div');
+    grid.className = 'content-field-grid';
+    contentLanguages().forEach(function (language) {
+      var wrap = document.createElement('label');
+      wrap.className = 'content-lang content-lang-' + language;
+      var caption = document.createElement('span');
+      caption.className = 'content-lang-name';
+      caption.textContent = language === 'fa' ? 'فارسی' : 'English';
+      wrap.appendChild(caption);
+      var control = document.createElement(field.multiline ? 'textarea' : 'input');
+      if (!field.multiline) control.type = 'text';
+      control.setAttribute('data-lang', language);
+      control.setAttribute('data-key', field.key);
+      control.setAttribute('maxlength', String(field.max));
+      control.setAttribute('autocomplete', 'off');
+      control.setAttribute('dir', language === 'en' ? 'ltr' : 'rtl');
+      if (field.multiline) control.rows = field.max > 600 ? 5 : 3;
+      control.placeholder = 'خالی بماند تا متن پیش‌فرض نسخه نمایش داده شود';
+      wrap.appendChild(control);
+      var counter = document.createElement('small');
+      counter.className = 'content-count';
+      counter.setAttribute('data-counter', language);
+      wrap.appendChild(counter);
+      grid.appendChild(wrap);
+    });
+    row.appendChild(grid);
+    return row;
+  }
+
+  function buildContentGroups(schema) {
+    var host = contentHost();
+    if (!host) return;
+    host.textContent = '';
+    schema.forEach(function (page) {
+      var group = document.createElement('div');
+      group.className = 'content-page';
+      group.id = 'content-group-' + page.id;
+      group.setAttribute('role', 'tabpanel');
+      group.setAttribute('aria-labelledby', 'content-tab-' + page.id);
+      group.hidden = page.id !== adminContentActivePage;
+      page.sections.forEach(function (section, index) {
+        var details = document.createElement('details');
+        details.className = 'content-section';
+        details.open = index === 0;
+        var summary = document.createElement('summary');
+        var title = document.createElement('span');
+        title.textContent = section.label;
+        var count = document.createElement('small');
+        count.textContent = contentFormatNumber(section.fields.length) + ' فیلد';
+        summary.appendChild(title);
+        summary.appendChild(count);
+        details.appendChild(summary);
+        var body = document.createElement('div');
+        body.className = 'content-section-body';
+        section.fields.forEach(function (field) { body.appendChild(buildContentField(field)); });
+        details.appendChild(body);
+        group.appendChild(details);
+      });
+      host.appendChild(group);
+    });
+    adminContentBuilt = true;
+  }
+
+  function updateContentFieldStates() {
+    var dirty = { fa: 0, en: 0 };
+    var overrides = { fa: 0, en: 0 };
+    var rowStates = [];
+    contentInputs().forEach(function (control) {
+      var language = control.getAttribute('data-lang');
+      var key = control.getAttribute('data-key');
+      var saved = adminContentSaved[language] || Object.create(null);
+      var value = String(control.value || '').trim();
+      var isDirty = value !== String(saved[key] || '');
+      if (isDirty) dirty[language] += 1;
+      if (value) overrides[language] += 1;
+      var row = control.closest ? control.closest('.content-field') : null;
+      if (!row) return;
+      var rowState = null;
+      for (var i = 0; i < rowStates.length; i += 1) { if (rowStates[i].row === row) { rowState = rowStates[i]; break; } }
+      if (!rowState) { rowState = { row: row, dirty: 0, filled: 0 }; rowStates.push(rowState); }
+      if (isDirty) rowState.dirty += 1;
+      if (value) rowState.filled += 1;
+      var counter = row.querySelector('[data-counter="' + language + '"]');
+      if (counter) {
+        var max = Number(control.getAttribute('maxlength') || 0);
+        counter.textContent = contentFormatNumber(Array.from(value).length) + ' از ' + contentFormatNumber(max) + ' نویسه';
+      }
+    });
+    /* One row holds both languages, so its badge is the union of the two. Deciding it per control let the clean
+       English half erase the dirty Persian half a moment later and leave an unsaved edit labelled «پیش‌فرض نسخه». */
+    rowStates.forEach(function (state) {
+      var rowDirty = state.dirty > 0;
+      state.row.classList.toggle('is-dirty', rowDirty);
+      state.row.classList.toggle('has-override', state.filled > 0);
+      var chip = state.row.querySelector('.content-field-state');
+      if (chip) {
+        chip.textContent = rowDirty ? 'تغییر ذخیره‌نشده' : (state.filled > 0 ? 'ذخیره‌شده' : 'پیش‌فرض نسخه');
+        chip.classList.toggle('is-dirty', rowDirty);
+        chip.classList.toggle('is-saved', !rowDirty && state.filled > 0);
+      }
+    });
+    var total = dirty.fa + dirty.en;
+    setContentSummary(total
+      ? contentFormatNumber(total) + ' تغییر ذخیره‌نشده (فارسی ' + contentFormatNumber(dirty.fa) + '، انگلیسی ' + contentFormatNumber(dirty.en) + ')'
+      : 'همه‌چیز ذخیره شده', total > 0);
+    var save = document.getElementById('save-content');
+    var revert = document.getElementById('revert-content');
+    if (save) save.disabled = adminContentSavePending || !adminContentLoaded || total === 0;
+    if (revert) revert.disabled = adminContentSavePending || !adminContentLoaded || total === 0;
+    return { dirty: dirty, overrides: overrides };
+  }
+
+  function applySavedContent() {
+    contentInputs().forEach(function (control) {
+      var stored = adminContentSaved[control.getAttribute('data-lang')] || Object.create(null);
+      control.value = stored[control.getAttribute('data-key')] || '';
+    });
+    updateContentFieldStates();
+  }
+
+  function setContentControlsDisabled(disabled) {
+    contentInputs().forEach(function (control) { control.disabled = disabled; });
+    // Re-enabling must not outvote the dirty state: only updateContentFieldStates() decides whether save/revert apply.
+    if (!disabled) { updateContentFieldStates(); return; }
+    var save = document.getElementById('save-content');
+    var revert = document.getElementById('revert-content');
+    if (revert) revert.disabled = true;
+    if (save) save.disabled = true;
+  }
+
+  function renderAdminContent(data) {
+    if (!data || !Array.isArray(data.schema) || !data.schema.length) throw new Error('ساختار پاسخ متن‌ها معتبر نیست.');
+    adminContentSchema = data.schema;
+    adminContentSaved = { fa: normalizeContentMap(data.fa), en: normalizeContentMap(data.en) };
+    if (data.savedAt) adminContentSavedAt = { fa: data.savedAt.fa || null, en: data.savedAt.en || null };
+    if (!adminContentBuilt) buildContentGroups(adminContentSchema);
+    applySavedContent();
+    adminContentLoaded = true;
+    activateContentPage(adminContentActivePage);
+  }
+
+  function contentSavedStatement() {
+    return 'متن دلخواه فارسی: ' + contentFormatNumber(countOverrides('fa')) + '، آخرین ذخیره ' + formatContentTime(adminContentSavedAt.fa) +
+      ' · متن دلخواه انگلیسی: ' + contentFormatNumber(countOverrides('en')) + '، آخرین ذخیره ' + formatContentTime(adminContentSavedAt.en);
+  }
+
+  function countOverrides(language) {
+    var map = adminContentSaved[language] || Object.create(null);
+    return Object.keys(map).length;
+  }
+
+  function loadAdminContent(force) {
+    if (!contentHost()) return Promise.resolve(null);
+    if (adminContentLoaded && !force) {
+      setContentControlsDisabled(false);
+      setContentStatus('متن‌ها آماده است. ' + contentSavedStatement(), '');
+      updateContentFieldStates();
+      return Promise.resolve(adminContentSaved);
+    }
+    if (adminContentRequest) return Promise.resolve(null);
+    setContentControlsDisabled(true);
+    setContentStatus('در حال بارگذاری متن‌ها…', '');
+    adminContentRequest = adminSessionReady.then(function () {
+      return api('/api/admin/content');
+    }).then(function (data) {
+      adminContentRequest = null;
+      renderAdminContent(data);
+      setContentControlsDisabled(false);
+      setContentStatus('متن‌ها بارگذاری شد. ' + contentSavedStatement(), '');
+      return adminContentSaved;
+    }, function (error) {
+      adminContentRequest = null;
+      setContentControlsDisabled(false);
+      setContentStatus(error.message || 'دریافت متن‌ها انجام نشد.', 'error');
+      return null;
+    });
+    return adminContentRequest;
+  }
+
+  function saveAdminContent() {
+    var button = document.getElementById('save-content');
+    if (!button || adminContentSavePending || !adminContentLoaded) return;
+    var draft = contentDraft();
+    adminContentSavePending = true;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    setContentControlsDisabled(true);
+    setContentStatus('در حال ذخیرهٔ متن‌ها…', '');
+    adminSessionReady.then(function () {
+      return api('/api/admin/content', { method: 'PUT', body: draft });
+    }).then(function (data) {
+      if (!data || !data.content) throw new Error('ساختار پاسخ ذخیرهٔ متن‌ها معتبر نیست.');
+      adminContentSaved = { fa: normalizeContentMap(data.content.fa), en: normalizeContentMap(data.content.en) };
+      if (data.savedAt) adminContentSavedAt = { fa: data.savedAt.fa || null, en: data.savedAt.en || null };
+      applySavedContent();
+      setContentStatus('متن‌ها ذخیره شد و از همین حالا در صفحه‌های عمومی نمایش داده می‌شود. ' + contentSavedStatement(), 'success');
+    }, function (error) {
+      // The typed text stays in the form so the owner can retry; only the baseline of what is stored is untouched.
+      setContentStatus(error.message || 'ذخیرهٔ متن‌ها انجام نشد. چیزی که نوشته‌اید دست‌نخورده مانده است.', 'error');
+      updateContentFieldStates();
+    }).then(function () {
+      adminContentSavePending = false;
+      setContentControlsDisabled(false);
+      updateContentFieldStates();
+      var save = document.getElementById('save-content');
+      if (save) save.removeAttribute('aria-busy');
+    });
+  }
+
+  function revertAdminContent() {
+    if (adminContentSavePending || !adminContentLoaded) return;
+    applySavedContent();
+    setContentStatus('تغییرات ذخیره‌نشده پاک شد و متن‌های ذخیره‌شده بازگردانی شد.', '');
+  }
+
+  function activateContentPage(name) {
+    if (name !== 'main' && name !== 'notice') return;
+    adminContentActivePage = name;
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('[data-content-page]'));
+    tabs.forEach(function (tab) {
+      var selected = tab.getAttribute('data-content-page') === name;
+      tab.classList.toggle('is-active', selected);
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    });
+    ['main', 'notice'].forEach(function (page) {
+      var group = document.getElementById('content-group-' + page);
+      if (group) group.hidden = page !== name;
+    });
+  }
+
+  function bindAdminContentPanel() {
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('[data-content-page]'));
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () { activateContentPage(tab.getAttribute('data-content-page')); });
+      tab.addEventListener('keydown', function (event) {
+        var index = tabs.indexOf(tab), next = index;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowLeft') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowUp' || event.key === 'ArrowRight') next = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        else return;
+        event.preventDefault();
+        activateContentPage(tabs[next].getAttribute('data-content-page'));
+        tabs[next].focus();
+      });
+    });
+    var host = contentHost();
+    if (host) host.addEventListener('input', updateContentFieldStates);
+    var saveButton = document.getElementById('save-content');
+    if (saveButton) saveButton.addEventListener('click', saveAdminContent);
+    var revertButton = document.getElementById('revert-content');
+    if (revertButton) revertButton.addEventListener('click', revertAdminContent);
+  }
+
   function enamadEmbedCodeText(id, code) {
     if (!/^\d{1,12}$/.test(String(id || '')) || !/^[A-Za-z0-9._~-]{8,128}$/.test(String(code || ''))) return 'شناسه و کد معتبر را وارد کنید تا پیش‌نمایش ساخته شود.';
     var query = 'id=' + encodeURIComponent(id) + '&amp;Code=' + encodeURIComponent(code);
@@ -818,6 +1310,151 @@
       restoreButton.removeAttribute('aria-busy');
       restoreButton.disabled = !adminEnamadHasPrevious;
       adminEnamadSavePending = false;
+    });
+  }
+
+  var SITE_MODE_LABELS = { full_site: 'سایت کامل', coming_soon: 'به‌زودی' };
+
+  // One status line carries both progress and failure text, the way the Enamad panel does, so a message can never
+  // contradict a second element that was not cleared.
+  function setSiteModeStatus(text, isError) {
+    var status = document.getElementById('site-mode-status');
+    if (!status) return;
+    status.textContent = text || '';
+    status.classList.toggle('is-error', Boolean(isError));
+  }
+
+  function selectedSiteMode() {
+    var full = document.getElementById('mode-full-site');
+    var soon = document.getElementById('mode-coming-soon');
+    if (full && full.checked) return 'full_site';
+    if (soon && soon.checked) return 'coming_soon';
+    return '';
+  }
+
+  function renderAdminSiteMode(state) {
+    var pill = document.getElementById('site-mode-current');
+    var saved = document.getElementById('site-mode-saved');
+    var warning = document.getElementById('site-mode-warning');
+    var full = document.getElementById('mode-full-site');
+    var soon = document.getElementById('mode-coming-soon');
+    if (pill) {
+      pill.textContent = SITE_MODE_LABELS[state.mode] || state.mode;
+      pill.classList.toggle('is-soon', state.mode === 'coming_soon');
+    }
+    if (saved) {
+      saved.textContent = state.stored
+        ? 'آخرین تغییر: ' + formatAdminSessionTime(state.updatedAt)
+        : 'این تنظیم هرگز ذخیره نشده است؛ وضعیت پیش‌فرض «سایت کامل» در جریان است.';
+    }
+    if (warning) warning.hidden = state.unrecognized !== true;
+    if (full) full.checked = state.mode === 'full_site';
+    if (soon) soon.checked = state.mode === 'coming_soon';
+    highlightSiteModeChoice();
+  }
+
+  // :has() is avoided because the panel targets older Chromium builds, so the selected card is marked from script.
+  function highlightSiteModeChoice() {
+    ['mode-full-site', 'mode-coming-soon'].forEach(function (id) {
+      var input = document.getElementById(id);
+      var option = input && input.closest ? input.closest('.mode-option') : null;
+      if (!option) return;
+      option.classList.toggle('is-selected', Boolean(input.checked));
+    });
+  }
+
+  function siteModeFields() {
+    return [document.getElementById('mode-full-site'), document.getElementById('mode-coming-soon')];
+  }
+
+  function loadAdminSiteMode(force) {
+    if (adminSiteModeCache && !force) {
+      renderAdminSiteMode(adminSiteModeCache);
+      return Promise.resolve(adminSiteModeCache);
+    }
+    if (adminSiteModeRequest) return adminSiteModeRequest;
+    var pill = document.getElementById('site-mode-current');
+    if (pill) pill.textContent = 'در حال خواندن…';
+    adminSiteModeRequest = adminSessionReady.then(function () {
+      return api('/api/admin/site-mode');
+    }).then(function (data) {
+      if (!data || (data.mode !== 'full_site' && data.mode !== 'coming_soon')) {
+        throw new Error('ساختار پاسخ وضعیت سایت معتبر نیست.');
+      }
+      adminSiteModeCache = {
+        mode: data.mode,
+        stored: data.stored === true,
+        unrecognized: data.unrecognized === true,
+        updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : null
+      };
+      renderAdminSiteMode(adminSiteModeCache);
+      return adminSiteModeCache;
+    }).then(function (state) {
+      adminSiteModeRequest = null;
+      return state;
+    }, function (error) {
+      adminSiteModeRequest = null;
+      setSiteModeStatus(error.message || 'دریافت وضعیت سایت انجام نشد.', true);
+      throw error;
+    });
+    return adminSiteModeRequest;
+  }
+
+  function saveAdminSiteMode() {
+    if (adminSiteModeSavePending) return;
+    var button = document.getElementById('apply-site-mode');
+    var refreshButton = document.getElementById('refresh-site-mode');
+    var fields = siteModeFields();
+    var mode = selectedSiteMode();
+    if (!button) return;
+    if (!mode) { setSiteModeStatus('یک وضعیت را انتخاب کنید.', true); return; }
+    // Re-sending the mode that is already stored is refused, except when the stored value is one this build does not
+    // recognise: there the resolved default is only a fallback, so the owner must be able to overwrite it.
+    if (adminSiteModeCache && mode === adminSiteModeCache.mode && adminSiteModeCache.unrecognized !== true) {
+      setSiteModeStatus('این وضعیت هم‌اکنون فعال است؛ تغییری اعمال نشد.', false);
+      return;
+    }
+    var confirmation = mode === 'coming_soon'
+      ? 'سایت عمومی روی حالت «به‌زودی» قرار گیرد؟ بازدیدکننده فهرست محصولات، آمار بازدیدکننده و فرم‌ها را نمی‌بیند. دسترسی مدیر و صفحهٔ قوانین باز می‌مانند.'
+      : 'سایت عمومی روی حالت «سایت کامل» قرار گیرد؟ همهٔ بخش‌های سایت برای بازدیدکننده بازمی‌گردد.';
+    if (typeof window.confirm === 'function' && !window.confirm(confirmation)) return;
+
+    adminSiteModeSavePending = true;
+    var wasDisabled = fields.map(function (field) { return field && field.disabled; });
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    if (refreshButton) refreshButton.disabled = true;
+    fields.forEach(function (field) { if (field) field.disabled = true; });
+    setSiteModeStatus('در حال ذخیرهٔ وضعیت سایت…', false);
+
+    adminSessionReady.then(function () {
+      return api('/api/admin/site-mode', { method: 'PUT', body: { mode: mode, confirm: true } });
+    }).then(function (data) {
+      if (!data || (data.mode !== 'full_site' && data.mode !== 'coming_soon')) {
+        throw new Error('پاسخ ذخیرهٔ وضعیت سایت معتبر نیست.');
+      }
+      adminSiteModeCache = {
+        mode: data.mode,
+        stored: data.stored === true,
+        unrecognized: data.unrecognized === true,
+        updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : null
+      };
+      renderAdminSiteMode(adminSiteModeCache);
+      setSiteModeStatus(data.changed === false
+        ? 'وضعیت ذخیره شد؛ همان وضعیت قبلی بازنویسی شد.'
+        : 'وضعیت سایت از «' + (SITE_MODE_LABELS[data.previousMode] || data.previousMode) + '» به «' + (SITE_MODE_LABELS[data.mode] || data.mode) + '» تغییر کرد.', false);
+    }).catch(function (error) {
+      return loadAdminSiteMode(true).then(function () {
+        setSiteModeStatus((error.message || 'ذخیرهٔ وضعیت سایت انجام نشد.') + ' وضعیت ذخیره‌شده دوباره از سرور دریافت شد.', true);
+      }).catch(function () {
+        setSiteModeStatus((error.message || 'ذخیرهٔ وضعیت سایت انجام نشد.'), true);
+      });
+    }).then(function () {
+      fields.forEach(function (field, index) { if (field) field.disabled = wasDisabled[index]; });
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      if (refreshButton) refreshButton.disabled = false;
+      adminSiteModeSavePending = false;
     });
   }
 
@@ -1092,6 +1729,7 @@
     var toast = document.getElementById('toast');
     var saveButton = document.getElementById('save-settings');
     if (saveButton) saveButton.disabled = adminSettingsSavePending;
+    loadAdminAppearance(false);
     if (adminSettingsLoadRequest) return adminSettingsLoadRequest;
     if (adminSettingsCache && adminGatewaysCache) {
       return Promise.resolve();
@@ -1137,7 +1775,13 @@
     var term = adminProductSearchText();
     var products = term
       ? adminProductsCache.filter(function (product) {
-        return String(product.title || '').toLowerCase().indexOf(term) !== -1 ||
+        var translationText = product.translations && typeof product.translations === 'object'
+          ? ['fa', 'en'].map(function (language) {
+            var value = product.translations[language];
+            return value ? String(value.title || '') + ' ' + String(value.description || '') : '';
+          }).join(' ')
+          : '';
+        return (String(product.title || '') + ' ' + translationText).toLowerCase().indexOf(term) !== -1 ||
           String(product.slug || '').toLowerCase().indexOf(term) !== -1;
       })
       : adminProductsCache;
@@ -1315,6 +1959,33 @@
     field.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   }
 
+  function specsToTextarea(specs) {
+    return Array.isArray(specs)
+      ? specs.map(function (spec) { return String(spec.label || '') + ': ' + String(spec.value || ''); }).join('\n')
+      : '';
+  }
+
+  function setProductTranslationFields(language, translation) {
+    var titleField = document.getElementById('p-title-' + language);
+    var descriptionField = document.getElementById('p-description-' + language);
+    var specsField = document.getElementById('p-specs-' + language);
+    var value = translation && typeof translation === 'object' ? translation : {};
+    if (titleField) titleField.value = String(value.title || '');
+    if (descriptionField) descriptionField.value = String(value.description || '');
+    if (specsField) specsField.value = specsToTextarea(value.specs);
+  }
+
+  function readProductTranslationFields(language) {
+    var titleField = document.getElementById('p-title-' + language);
+    var descriptionField = document.getElementById('p-description-' + language);
+    var specsField = document.getElementById('p-specs-' + language);
+    return {
+      title: titleField ? titleField.value.trim() : '',
+      description: descriptionField ? descriptionField.value : '',
+      specs: specsField ? productSpecsFromTextarea(specsField.value) : []
+    };
+  }
+
   function openProductEditor(product) {
     var editor = document.getElementById('product-editor');
     var form = document.getElementById('product-form');
@@ -1326,8 +1997,10 @@
     document.getElementById('p-slug').value = product ? String(product.slug || '') : '';
     document.getElementById('p-description').value = product ? String(product.description || '') : '';
     document.getElementById('p-specs').value = product && Array.isArray(product.specs)
-      ? product.specs.map(function (spec) { return String(spec.label || '') + ': ' + String(spec.value || ''); }).join('\n')
+      ? specsToTextarea(product.specs)
       : '';
+    setProductTranslationFields('fa', product && product.translations ? product.translations.fa : null);
+    setProductTranslationFields('en', product && product.translations ? product.translations.en : null);
     document.getElementById('p-order').value = product ? String(product.displayOrder == null ? 0 : product.displayOrder) : '0';
     document.getElementById('p-artwork').value = product ? String(product.artworkKey || 'art-orbit') : 'art-orbit';
     document.getElementById('p-base').value = product ? String(product.basePriceToman) : '';
@@ -1398,6 +2071,19 @@
         return;
       }
 
+      var translations;
+      try {
+        translations = {
+          fa: readProductTranslationFields('fa'),
+          en: readProductTranslationFields('en')
+        };
+      } catch (error) {
+        showProductFormMessage('مشخصات ترجمه‌شده: ' + error.message, true);
+        var invalidField = document.activeElement;
+        if (invalidField && typeof invalidField.focus === 'function') invalidField.focus();
+        return;
+      }
+
       var basePriceToman = Number(document.getElementById('p-base').value);
       var entryFeeToman = Number(document.getElementById('p-fee').value);
       var displayOrder = Number(document.getElementById('p-order').value || 0);
@@ -1430,6 +2116,7 @@
         slug: document.getElementById('p-slug').value.trim(),
         description: document.getElementById('p-description').value,
         specs: specs,
+        translations: translations,
         artworkKey: document.getElementById('p-artwork').value,
         basePriceToman: basePriceToman,
         entryFeeToman: entryFeeToman,

@@ -52,9 +52,12 @@
 
       <form id="register-view" hidden novalidate>
         <label>رایانامه<input id="register-email" type="email" required dir="ltr" autocomplete="email" spellcheck="false" maxlength="254"></label>
+        <label>نام نمایشی (اختیاری)<input id="register-display-name" type="text" dir="auto" autocomplete="nickname" spellcheck="false" maxlength="50"></label>
+        <p class="hint">فقط همین یک مورد اختیاری است. نام قانونی، شمارهٔ تماس، نشانی پستی یا شمارهٔ شناسایی برای ساخت حساب لازم نیست.</p>
         <label>گذرواژه<input id="register-password" type="password" required minlength="14" maxlength="128" dir="ltr" autocomplete="new-password"></label>
         <p class="hint">گذرواژه باید دست‌کم ۱۴ و دست‌بیش ۱۲۸ نویسه باشد.</p>
         <label>تکرار گذرواژه<input id="register-confirm" type="password" required minlength="14" maxlength="128" dir="ltr" autocomplete="new-password"></label>
+        <label><input id="register-terms" type="checkbox" required><span>با <a href="https://zarbang.ir/#rules" target="_blank" rel="noopener noreferrer">قوانین و شرایط زربانگ</a> موافقم و می‌پذیرم.</span></label>
         <p class="acct-error" id="register-error" role="alert" hidden></p>
         <button class="button primary" type="submit">ساخت حساب</button>
         <p class="acct-foot-links"><a href="/account/login">قبلاً ثبت‌نام کرده‌اید؟ وارد شوید</a></p>

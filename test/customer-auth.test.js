@@ -9,7 +9,7 @@ import worker from '../worker/src/index.js';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { PASSWORD_HASH_ALGORITHM, hashPassword, keyedHash, sha256, verifyPassword } from '../worker/src/security.js';
 import {
-  CUSTOMER_CSRF_COOKIE, CUSTOMER_PASSWORD_ALGORITHM, CUSTOMER_SESSION_COOKIE,
+  CUSTOMER_CSRF_COOKIE, CUSTOMER_PASSWORD_ALGORITHM, CUSTOMER_SESSION_COOKIE, CUSTOMER_TERMS_VERSION,
   customerLoginDelayMs, getCustomerSession, hashCustomerPassword, verifyCustomerPassword
 } from '../worker/src/customer-auth.js';
 import {
@@ -131,10 +131,12 @@ async function issueCsrf(env, ip = '198.51.100.10') {
   };
 }
 
-async function register(env, email, password, ip = '198.51.100.10') {
+// Stage A of the approved data policy makes consent a required part of registration, so the shared helper
+// always sends it. `extra` carries the optional handle and any deliberately invalid value a test probes.
+async function register(env, email, password, ip = '198.51.100.10', extra = {}) {
   const csrf = await issueCsrf(env, ip);
   const response = await worker.fetch(customerRequest('/api/customer/register', {
-    method: 'POST', body: { email, password }, ip, cookie: csrf.cookie, csrf: csrf.token
+    method: 'POST', body: { email, password, termsAccepted: true, ...extra }, ip, cookie: csrf.cookie, csrf: csrf.token
   }), env);
   return { csrf, response };
 }
@@ -363,7 +365,7 @@ test('email links use the canonical configured origin, not the request Host', as
       'Content-Type': 'application/json', Origin: requestOrigin,
       Cookie: cookieValue(csrfResponse, CUSTOMER_CSRF_COOKIE), 'X-CSRF-Token': csrf.csrfToken, 'CF-Connecting-IP': '198.51.100.30'
     },
-    body: JSON.stringify({ email: 'origin-a@example.test', password: customerPassword })
+    body: JSON.stringify({ email: 'origin-a@example.test', password: customerPassword, termsAccepted: true })
   }), env);
   assert.equal(response.status, 200);
   const first = await drain(env, 'verify_email');
@@ -561,7 +563,7 @@ test('customer logout and logout-all revoke the matching local sessions', async 
 test('customer state changes require exact Origin and customer-scoped CSRF', async () => {
   const { env, db } = createEnv();
   const email = 'csrf@example.test';
-  const body = { email, password: customerPassword };
+  const body = { email, password: customerPassword, termsAccepted: true };
   const csrf = await issueCsrf(env);
   assert.match(csrf.attributes, /^[^;]+; Path=\/; Max-Age=600; Secure; SameSite=Strict; HttpOnly$/);
 
@@ -2214,7 +2216,7 @@ test('the customer flag predicates are exact-match and layered', async () => {
 // them into a single shared lock, so the request is refused instead — a missing header cannot be turned into an
 // account-wide denial of service, and it cannot be used to dodge a per-address limit either.
 test('a missing client address fails closed outside local development', async () => {
-  const paths = [['POST', '/api/customer/register', { email: 'no-ip@example.test', password: customerPassword }],
+  const paths = [['POST', '/api/customer/register', { email: 'no-ip@example.test', password: customerPassword, termsAccepted: true }],
     ['POST', '/api/customer/login', { email: 'no-ip@example.test', password: customerPassword }],
     ['POST', '/api/customer/verify-email/request', { email: 'no-ip@example.test' }],
     ['POST', '/api/customer/password/forgot', { email: 'no-ip@example.test' }],
@@ -2237,7 +2239,7 @@ test('a missing client address fails closed outside local development', async ()
   const { env, db } = createEnv({ environment: 'local' });
   const localCsrf = await issueCsrf(env);
   const noIp = await worker.fetch(customerRequest('/api/customer/register', {
-    method: 'POST', body: { email: 'local-no-ip@example.test', password: customerPassword },
+    method: 'POST', body: { email: 'local-no-ip@example.test', password: customerPassword, termsAccepted: true },
     origin: root, cookie: localCsrf.cookie, csrf: localCsrf.token
   }), env);
   assert.equal(noIp.status, 200, 'local development may omit the header');

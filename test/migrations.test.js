@@ -65,7 +65,9 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0006_admin_security.sql',
     '0007_customer_accounts.sql',
     '0008_customer_email_auth.sql',
-    '0009_customer_email_hardening.sql'
+    '0009_customer_email_hardening.sql',
+    '0010_customer_data_policy.sql',
+    '0011_product_translations.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {
@@ -73,6 +75,19 @@ test('fresh store migrations apply and create the expected schema', async () => 
     const tables = tableNames(db);
     for (const table of storeTables) assert.ok(tables.has(table), `store migration must create ${table}`);
     for (const table of visitorTables) assert.equal(tables.has(table), false, `store migrations must not create ${table}`);
+
+    const productColumns = columnNames(db, 'products');
+    for (const column of ['title_fa', 'title_en', 'description_fa', 'description_en', 'specs_fa_json', 'specs_en_json']) {
+      assert.ok(productColumns.has(column), '0011 must add products.' + column);
+    }
+    db.prepare("INSERT INTO products(id, slug, title, description, specs_json, artwork_key, base_price_toman, entry_fee_toman, opens_at, closes_at, status, hidden, display_order, created_at, updated_at) VALUES ('legacy-product', 'legacy-product', 'Legacy', 'Old copy', '[]', 'art-orbit', 100, 10, NULL, NULL, 'draft', 0, 0, 1, 1)").run();
+    const legacyProduct = db.prepare("SELECT * FROM products WHERE id = 'legacy-product'").get();
+    assert.equal(legacyProduct.title, 'Legacy', '0011 must preserve the legacy title column');
+    assert.equal(legacyProduct.description, 'Old copy', '0011 must preserve the legacy description column');
+    for (const column of ['title_fa', 'title_en', 'description_fa', 'description_en', 'specs_fa_json', 'specs_en_json']) {
+      assert.equal(legacyProduct[column], null, '0011 must leave existing rows untranslated rather than inventing content');
+    }
+
 
     const adminColumns = columnNames(db, 'admins');
     assert.ok(adminColumns.has('totp_last_used_step'), '0006 must add admins.totp_last_used_step');
@@ -83,7 +98,8 @@ test('fresh store migrations apply and create the expected schema', async () => 
 
     const customerColumns = columnNames(db, 'customers');
     assert.deepEqual([...customerColumns].sort(), [
-      'created_at', 'email_normalized', 'email_verified_at', 'id', 'last_login_at', 'password_hash', 'status', 'updated_at'
+      'created_at', 'display_name', 'email_normalized', 'email_verified_at', 'id', 'last_login_at', 'password_hash',
+      'status', 'terms_accepted_at', 'terms_version', 'updated_at'
     ]);
     db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
       VALUES ('customer-1', 'Alice@Example.test', 'hash', 'pending', 1, 2, NULL)`).run();
@@ -160,12 +176,38 @@ test('fresh store migrations apply and create the expected schema', async () => 
     // in the same statement that sets status, so the legal transition is never blocked.
     assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'customers_active_requires_email_verified_update'").get(),
       '0009 must create the verified-active trigger');
-    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
-      VALUES ('trig-customer', 'trig@example.test', 'hash', 'pending', 1, 2, NULL)`).run();
+    // 0010 adds a second guard on the same transition. Each case below violates exactly one of them, so the
+    // reported message stays deterministic regardless of the order SQLite chooses to fire them in.
+    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at,
+      terms_accepted_at, terms_version) VALUES ('trig-customer', 'trig@example.test', 'hash', 'pending', 1, 2, NULL, 4, 'zarbang-terms-v1')`).run();
     assert.throws(() => db.prepare("UPDATE customers SET status = 'active' WHERE id = 'trig-customer'").run(),
       /an active customer must have a verified email address/i);
     db.prepare("UPDATE customers SET status = 'active', email_verified_at = 5 WHERE id = 'trig-customer'").run();
     assert.equal(db.prepare("SELECT status, email_verified_at FROM customers WHERE id = 'trig-customer'").get().status, 'active');
+
+    // 0010: the consent columns are nullable (older rows keep their shape), but no row may be promoted to 'active'
+    // without a recorded acceptance. INSERT is deliberately unguarded so an existing row is never rewritten, which
+    // mirrors the 0009 decision, and the legal path writes consent and status together.
+    assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'customers_active_requires_terms_acceptance_update'").get(),
+      '0010 must create the terms-acceptance trigger');
+    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at, email_verified_at)
+      VALUES ('unconsented', 'unconsented@example.test', 'hash', 'pending', 1, 2, NULL, 6)`).run();
+    assert.throws(() => db.prepare("UPDATE customers SET status = 'active' WHERE id = 'unconsented'").run(),
+      /an active customer must have accepted the terms of service/i);
+    db.prepare("UPDATE customers SET status = 'active', terms_accepted_at = 7, terms_version = 'zarbang-terms-v1', display_name = 'زربانگی' WHERE id = 'unconsented'").run();
+    const consented = db.prepare("SELECT status, terms_accepted_at, terms_version, display_name FROM customers WHERE id = 'unconsented'").get();
+    assert.equal(consented.status, 'active');
+    assert.equal(consented.terms_accepted_at, 7);
+    assert.equal(consented.terms_version, 'zarbang-terms-v1');
+    assert.equal(consented.display_name, 'زربانگی');
+    // Suspension and re-activation of a row that already consented stays legal.
+    db.prepare("UPDATE customers SET status = 'suspended' WHERE id = 'unconsented'").run();
+    db.prepare("UPDATE customers SET status = 'active' WHERE id = 'unconsented'").run();
+    assert.equal(db.prepare("SELECT status FROM customers WHERE id = 'unconsented'").get().status, 'active');
+    // No Stage A field may be a legal name, contact channel or address, and the policy adds none of them.
+    assert.deepEqual(
+      ['legal_name', 'phone', 'address', 'postal_code', 'national_id', 'date_of_birth', 'card_number'].filter((column) => customerColumns.has(column)),
+      [], 'the customer record must stay free of Stage B/C personal data');
   } finally {
     db.close();
   }

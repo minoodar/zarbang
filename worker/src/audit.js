@@ -1,9 +1,9 @@
 const ACTIONS = new Set([
-  'admin.setup', 'admin.login', 'admin.logout', 'admin.password.change', 'admin.totp.start',
+  'admin.setup', 'admin.login', 'admin.logout', 'admin.password.change', 'admin.password.local_recovery', 'admin.totp.start',
   'admin.totp.change', 'admin.recovery.regenerate', 'admin.session.logout_all',
   'admin.security.failed', 'admin.security.throttled',
   'product.create', 'product.update', 'product.hide', 'product.delete',
-  'page.update', 'settings.update', 'gateway.update', 'entry.status.update', 'entry.delete'
+  'page.update', 'settings.update', 'content.update', 'site_mode.update', 'gateway.update', 'entry.status.update', 'entry.delete'
 ]);
 const TYPES = new Set(['admin', 'product', 'page', 'settings', 'gateway', 'entry', 'session']);
 

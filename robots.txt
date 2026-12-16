@@ -1,0 +1,11 @@
+# Zarbang public origin (zarbang.ir).
+# Only the published one-page site and its styles, scripts and images live here. The owner login, the admin panel,
+# the Terms document and every API are served by the Worker on api.zarbang.ir, and each of those answers with its own
+# X-Robots-Tag header, so they are not governed by this file.
+# While the site is in the coming_soon mode the root document is delivered with "noindex, follow": the notice is
+# intentionally incomplete, so it should not be indexed, but its links stay crawlable. This file is identical in
+# both site modes on purpose — the mode restricts what visitors receive, it never rewrites the crawl policy.
+User-agent: *
+Allow: /
+
+Sitemap: https://zarbang.ir/sitemap.xml

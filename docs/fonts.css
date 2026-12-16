@@ -1,0 +1,100 @@
+/* Zarbang public fonts. Every face is served from the same origin; there is no remote or CDN request.
+   The five production files were selected and verified in fonts/ together with their OFL v1.1 licenses, which are
+   published alongside them. `font-display: swap` keeps text readable while a face loads, and the system stack is
+   the fallback if a font cannot be fetched. */
+
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("fonts/vazirmatn/Vazirmatn[wght].woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Estedad";
+  src: url("fonts/estedad/Estedad-FD[wght].woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("fonts/inter/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Manrope";
+  src: url("fonts/manrope/Manrope-latin-ext.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Manrope";
+  src: url("fonts/manrope/Manrope-latin.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  --font-fa: "Vazirmatn", Tahoma, "Segoe UI", Arial, sans-serif;
+  --font-en: "Inter", "Segoe UI", Arial, sans-serif;
+}
+
+html[data-font-fa="estedad"] {
+  --font-fa: "Estedad", "Vazirmatn", Tahoma, "Segoe UI", Arial, sans-serif;
+}
+
+html[data-font-en="manrope"] {
+  --font-en: "Manrope", "Inter", "Segoe UI", Arial, sans-serif;
+}
+
+html[lang="fa"] {
+  --font-selected: var(--font-fa);
+}
+
+html[lang="en"] {
+  --font-selected: var(--font-en);
+}
+
+body,
+button,
+input,
+textarea,
+select {
+  font-family: var(--font-selected, "Vazirmatn", Tahoma, "Segoe UI", Arial, sans-serif);
+}
+
+[lang="fa"] {
+  font-family: var(--font-fa);
+}
+
+[lang="en"] {
+  font-family: var(--font-en);
+}
+
+/* Technical labels stay monospaced while Latin, but Persian glyphs need the selected Persian face rather than an
+   arbitrary monospace fallback. The wordmark itself stays untouched. */
+html[lang="fa"] .standalone .eyebrow,
+html[lang="fa"] .standalone__tag,
+html[lang="fa"] .note-orbit-index {
+  font-family: var(--font-fa);
+}
+
+html[lang="fa"] .standalone .eyebrow,
+html[lang="fa"] .note-orbit-index {
+  letter-spacing: 0.1em;
+}
+
+html[lang="fa"] .standalone__tag {
+  letter-spacing: 0.16em;
+}

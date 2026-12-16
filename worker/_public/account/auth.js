@@ -128,10 +128,20 @@
     event.preventDefault();
     clearInvalid('register-view');
     var email = $('register-email').value.trim();
+    var displayName = $('register-display-name').value.trim();
     var password = $('register-password').value;
     var confirm = $('register-confirm').value;
+    var terms = $('register-terms');
     markInvalid('register-email', !isEmail(email));
     if (!isEmail(email)) { showError('register-error', { status: 400 }); return; }
+    // Counted in code points, not UTF-16 units, so an emoji handle the server would accept is never rejected here.
+    if (Array.from(displayName).length > 50) {
+      markInvalid('register-display-name', true);
+      var tooLong = $('register-error');
+      tooLong.textContent = 'نام نمایشی باید دست‌بیش ۵۰ نویسه باشد.';
+      tooLong.hidden = false;
+      return;
+    }
     if (password.length < 14 || password.length > 128) {
       markInvalid('register-password', true);
       var node = $('register-error');
@@ -147,7 +157,18 @@
       mismatch.hidden = false;
       return;
     }
-    submit('/api/customer/register', { email: email, password: password }, 'register-view', 'register-error', function () {
+    // Consent is collected but never assumed: an unchecked box is stopped here and cannot be sent as accepted.
+    if (!terms.checked) {
+      hideError('register-error');
+      markInvalid('register-terms', true);
+      var missing = $('register-error');
+      missing.textContent = 'برای ساخت حساب باید قوانین و شرایط زربانگ را بپذیرید.';
+      missing.hidden = false;
+      return;
+    }
+    submit('/api/customer/register', {
+      email: email, password: password, displayName: displayName, termsAccepted: true
+    }, 'register-view', 'register-error', function () {
       rememberedEmail = email;
       $('register-password').value = '';
       $('register-confirm').value = '';

@@ -37,12 +37,12 @@ test('public footer links to the Worker login page and never directly to the adm
     readFile(new URL('../docs/index.html', import.meta.url), 'utf8')
   ]);
   for (const html of pages) {
-    const footer = html.match(/<footer class="site-footer">([\s\S]*?)<\/footer>/);
+    const footer = html.match(/<footer class="site-footer"[^>]*>([\s\S]*?)<\/footer>/);
     assert.ok(footer, 'the public site footer must exist');
     const links = [...footer[1].matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)];
     const adminLink = links.find(([, href]) => href === 'https://api.zarbang.ir/login/');
     assert.ok(adminLink, 'the footer must link to the Worker login page');
-    assert.equal(adminLink[2].replace(/<[^>]*>/g, '').trim(), 'Admin access');
+    assert.equal(adminLink[2].replace(/<[^>]*>/g, '').trim(), 'دسترسی مدیر');
     assert.doesNotMatch(html, /href="[^"]*\/admin\//, 'the public site must not link directly to /admin/');
   }
 });

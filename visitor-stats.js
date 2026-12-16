@@ -9,8 +9,11 @@
   var status = document.getElementById('visitor-stats-status');
   if (!toggle || !details || !online || !active || !unique || !status) return;
 
+  var i18n = typeof window !== 'undefined' && window.ZarbangI18n ? window.ZarbangI18n : null;
   var heartbeatMs = 90 * 1000;
   var requestPending = false;
+  var lastCounts = null;
+  var lastUnavailable = false;
   var root = '';
   if (window.ZARBANG_API_BASE) {
     root = window.ZARBANG_API_BASE.replace(/\/+$/, '') + '/api/public';
@@ -20,10 +23,32 @@
     root = window.location.origin + '/api/public';
   }
 
+  function tr(key, fallbackText, vars) {
+    var text;
+    if (i18n && typeof i18n.t === 'function' && (!i18n.hasKey || i18n.hasKey(key))) {
+      text = i18n.t(key, vars);
+      if (typeof text === 'string' && text && text !== key) return text;
+    }
+    if (!vars) return fallbackText;
+    return String(fallbackText).replace(/\{(\w+)\}/g, function (match, name) {
+      return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match;
+    });
+  }
+
+  function formatCount(value) {
+    if (i18n && typeof i18n.formatNumber === 'function') return i18n.formatNumber(value);
+    return new Intl.NumberFormat('en-US').format(value);
+  }
+
   function updateToggleLabel() {
     var expanded = toggle.getAttribute('aria-expanded') === 'true';
-    toggle.setAttribute('aria-label', 'Online visitors: ' + online.textContent + '. ' +
-      (expanded ? 'Collapse visitor statistics' : 'Expand visitor statistics'));
+    var action = expanded
+      ? tr('visitor.collapse', 'Collapse visitor statistics')
+      : tr('visitor.expand', 'Expand visitor statistics');
+    toggle.setAttribute('aria-label', tr('visitor.toggle', 'Online visitors: {count}. {action}', {
+      count: online.textContent,
+      action: action
+    }));
   }
 
   toggle.addEventListener('click', function () {
@@ -33,11 +58,21 @@
     updateToggleLabel();
   });
 
+  function renderCounts(counts) {
+    online.textContent = formatCount(counts.active);
+    active.textContent = formatCount(counts.active);
+    unique.textContent = formatCount(counts.total);
+    status.textContent = '';
+    updateToggleLabel();
+  }
+
   function unavailable() {
+    lastCounts = null;
+    lastUnavailable = true;
     online.textContent = '—';
     active.textContent = '—';
     unique.textContent = '—';
-    status.textContent = 'Visitor statistics are unavailable.';
+    status.textContent = tr('visitor.unavailable', 'Visitor statistics are unavailable.');
     updateToggleLabel();
   }
 
@@ -46,12 +81,17 @@
         !Number.isSafeInteger(payload.totalUniqueVisitors) || payload.totalUniqueVisitors < 0) {
       throw new Error('Visitor statistics response is invalid');
     }
-    var formatter = new Intl.NumberFormat('en-US');
-    online.textContent = formatter.format(payload.activeVisitors);
-    active.textContent = formatter.format(payload.activeVisitors);
-    unique.textContent = formatter.format(payload.totalUniqueVisitors);
-    status.textContent = '';
-    updateToggleLabel();
+    lastUnavailable = false;
+    lastCounts = { active: payload.activeVisitors, total: payload.totalUniqueVisitors };
+    renderCounts(lastCounts);
+  }
+
+  if (i18n && typeof i18n.onLanguageChange === 'function') {
+    i18n.onLanguageChange(function () {
+      if (lastCounts) renderCounts(lastCounts);
+      else if (lastUnavailable) status.textContent = tr('visitor.unavailable', 'Visitor statistics are unavailable.');
+      updateToggleLabel();
+    });
   }
 
   updateToggleLabel();

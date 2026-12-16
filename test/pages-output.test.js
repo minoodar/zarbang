@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // The Pages bundle is the public surface of the repository: anything this builder emits is downloadable from
@@ -23,7 +23,9 @@ test('the Pages output contains exactly the allowlisted public files', async () 
   await withTempDir(async (out) => {
     const result = await buildPagesOutput({ outDir: out });
     assert.deepEqual(result.files, [...PAGES_FILES].sort());
-    assert.equal(result.files.filter((f) => f.endsWith('.html')).length, 1, 'index.html must be the only document');
+    assert.deepEqual(result.files.filter((f) => f.endsWith('.html')), ['coming-soon.html', 'index.html'],
+      'the published page and the standalone notice are the only documents');
+    assert.equal(result.files.includes('_worker.js'), true, 'the output worker is what enforces the closed mode at delivery');
     assert.deepEqual(await listFiles(out), [...PAGES_FILES].sort());
   });
 });
@@ -67,8 +69,25 @@ test('repository internals are rejected by the path guard, including a renamed o
   ];
   for (const path of mustBlock) assert.equal(isForbiddenPath(path), true, `${path} must never be publishable`);
 
-  const mustAllow = ['index.html', 'style.css', 'public.css', 'logo-dots.css', 'trust-mark.css', 'site.js', 'api-config.js', 'visitor-stats.js'];
+  const mustAllow = ['index.html', 'style.css', 'public.css', 'logo-dots.css', 'trust-mark.css', 'fonts.css', 'constellation.css', 'i18n.js', 'site.js', 'api-config.js', 'visitor-stats.js',
+    'constellation.js', '_worker.js', 'coming-soon.html', 'robots.txt', 'sitemap.xml',
+    'fonts/vazirmatn/Vazirmatn[wght].woff2', 'fonts/vazirmatn/OFL.txt', 'fonts/estedad/Estedad-FD[wght].woff2', 'fonts/estedad/OFL.txt',
+    'fonts/inter/InterVariable.woff2', 'fonts/inter/LICENSE.txt', 'fonts/manrope/Manrope-latin.woff2', 'fonts/manrope/Manrope-latin-ext.woff2', 'fonts/manrope/OFL.txt'];
   for (const path of mustAllow) assert.equal(isForbiddenPath(path), false, `${path} is part of the public site`);
+});
+
+test('the crawl policy files name only the public origin', async () => {
+  const robots = await readFile(join(repoRoot, 'robots.txt'), 'utf8');
+  const sitemap = await readFile(join(repoRoot, 'sitemap.xml'), 'utf8');
+  assert.match(robots, /^User-agent: \*$/m);
+  assert.match(robots, /^Allow: \/$/m, 'the published site stays crawlable in both modes');
+  assert.match(robots, /^Sitemap: https:\/\/zarbang\.ir\/sitemap\.xml$/m);
+  assert.equal(/Disallow:/m.test(robots), false, 'no path is disallowed by robots; the closed mode is declared with noindex instead');
+  assert.equal(/api\.zarbang\.ir|admin|login|account/i.test(robots.replace(/^#.*$/gm, '')), false,
+    'the Worker-hosted surfaces are governed by their own headers, never by this file');
+  const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+  assert.deepEqual(locs, ['https://zarbang.ir/'], 'the one-page site has exactly one URL to submit');
+  for (const url of locs) assert.match(url, /^https:\/\/zarbang\.ir\/$/);
 });
 
 test('the build refuses to publish when a required source is absent, replaced by a directory, or a symlink', async () => {
@@ -76,7 +95,11 @@ test('the build refuses to publish when a required source is absent, replaced by
     const source = join(dir, 'repo');
     const out = join(dir, 'out');
     await mkdir(source, { recursive: true });
-    for (const file of PAGES_FILES) await copyFile(join(repoRoot, file), join(source, file));
+    for (const file of PAGES_FILES) {
+      const dest = join(source, file);
+      await mkdir(dirname(dest), { recursive: true });
+      await copyFile(join(repoRoot, file), dest);
+    }
 
     await rm(join(source, 'visitor-stats.js'));
     await assert.rejects(() => buildPagesOutput({ sourceRoot: source, outDir: out }), /missing Pages source/);
