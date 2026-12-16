@@ -171,6 +171,14 @@
       $('gate-view').hidden = true;
       $('dash-view').hidden = false;
       $('fact-email').textContent = me.email || '—';
+      // The handle is optional by policy, so an account without one is reported as absent rather than blank, and
+      // the recorded terms version names which wording this customer actually agreed to.
+      $('fact-display-name').textContent = me.displayName || '—';
+      var consent = '—';
+      if (me.termsAcceptedAt) {
+        consent = stamp(me.termsAcceptedAt) + (me.termsVersion ? ' · ' + me.termsVersion : '');
+      }
+      $('fact-terms').textContent = consent;
       var status = text('chip ' + (me.status === 'active' ? 'ok' : 'warn'), me.status === 'active' ? 'فعال و تأییدشده' : 'در انتظار/غیرفعال');
       var slot = $('fact-status');
       while (slot.firstChild) slot.removeChild(slot.firstChild);

@@ -324,3 +324,100 @@ test('product search filters the cached list without another request', async () 
   assert.equal(rows.children.length, 2);
   assert.deepEqual(calls, ['/api/auth/me', '/api/admin/products'], 'filtering must not refetch the product list');
 });
+
+function runAdminAppearanceScript(fetchImpl) {
+  const tab = makeElement('nav-settings', {
+    attributes: { 'data-tab': 'settings', 'aria-controls': 'panel-settings', 'aria-selected': 'true' }
+  });
+  tab.tabIndex = 0;
+  const language = makeElement('public-default-language');
+  const faFont = makeElement('public-font-fa');
+  const enFont = makeElement('public-font-en');
+  const status = makeElement('appearance-status');
+  const saveAppearance = makeElement('save-appearance');
+  const saveSettings = makeElement('save-settings');
+  const toast = makeElement('toast');
+  const panel = makeElement('panel-settings', {
+    querySelectorAll() { return []; }
+  });
+  const elements = {
+    'panel-settings': panel,
+    'public-default-language': language,
+    'public-font-fa': faFont,
+    'public-font-en': enFont,
+    'appearance-status': status,
+    'save-appearance': saveAppearance,
+    'save-settings': saveSettings,
+    toast
+  };
+  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console };
+  const document = {
+    readyState: 'complete',
+    getElementById(id) { return elements[id] || null; },
+    querySelector() { return null; },
+    querySelectorAll(selector) { return selector === '[data-tab][aria-controls]' ? [tab] : []; },
+    createElement(tag) { return makeElement(tag); },
+    addEventListener() {}
+  };
+  vm.runInNewContext(adminSource, {
+    window, document, fetch: fetchImpl, Promise, Intl, Date, Number, String, Object, Array, Boolean, Error,
+    URLSearchParams, setTimeout, clearTimeout, console, isFinite, isNaN, encodeURIComponent
+  });
+  return { language, faFont, enFont, status, saveAppearance };
+}
+
+test('admin appearance controls load saved values, save with CSRF, and persist across a fresh admin load', async () => {
+  let stored = { defaultLanguage: 'fa', persianFont: 'vazirmatn', englishFont: 'inter' };
+  const writes = [];
+  const fetchImpl = async (url, options = {}) => {
+    if (url === '/api/auth/me') return { status: 200, ok: true, json: async () => ({ authenticated: true, csrfToken: 'csrf-token' }) };
+    if (url === '/api/admin/settings') {
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ settings: { phone: '+98-21-00000000', addressEn: 'Address', addressFa: 'نشانی', defaultGateway: 'zibal', visitorsChooseGateway: false } })
+      };
+    }
+    if (url === '/api/admin/gateways') {
+      return { status: 200, ok: true, json: async () => ({ gateways: [] }) };
+    }
+    if (url === '/api/admin/settings/appearance') {
+      if (options.method === 'PUT') {
+        writes.push({ body: JSON.parse(options.body), csrf: options.headers['X-CSRF-Token'] });
+        stored = JSON.parse(options.body);
+      }
+      return { status: 200, ok: true, json: async () => ({ appearance: stored }) };
+    }
+    throw new Error(`Unexpected admin appearance fetch: ${url}`);
+  };
+
+  const first = runAdminAppearanceScript(fetchImpl);
+  await settle();
+  await settle();
+  assert.equal(first.language.value, 'fa');
+  assert.equal(first.faFont.value, 'vazirmatn');
+  assert.equal(first.enFont.value, 'inter');
+  assert.equal(first.language.disabled, false);
+  assert.equal(first.saveAppearance.disabled, false);
+
+  first.language.value = 'en';
+  first.faFont.value = 'estedad';
+  first.enFont.value = 'manrope';
+  first.saveAppearance.handlers.click();
+  await settle();
+  await settle();
+  assert.deepEqual(writes, [{
+    body: { defaultLanguage: 'en', persianFont: 'estedad', englishFont: 'manrope' },
+    csrf: 'csrf-token'
+  }]);
+  assert.equal(first.status.textContent.includes('ذخیره شد'), true);
+  assert.equal(first.saveAppearance.disabled, false, 'controls re-enable after a successful save');
+
+  const reloaded = runAdminAppearanceScript(fetchImpl);
+  await settle();
+  await settle();
+  assert.equal(reloaded.language.value, 'en', 'saved default language survives a fresh admin load');
+  assert.equal(reloaded.faFont.value, 'estedad', 'saved Persian font survives a fresh admin load');
+  assert.equal(reloaded.enFont.value, 'manrope', 'saved English font survives a fresh admin load');
+  assert.match(reloaded.status.textContent, /بارگذاری شد/);
+});

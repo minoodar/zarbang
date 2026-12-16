@@ -1,16 +1,31 @@
-/* Dotted Zarbang logo inside the centre disc. Replaces any earlier .landing__logo rules. */
+/* Dotted Zarbang logo inside the centre disc. Replaces any earlier .landing__logo rules.
+   The mark is gold-first: the brand gold #d8b878 is the body of the matrix, a lifted gold carries the motif, a
+   deeper gold dithers the field so it never reads flat, and a rare cool star is kept only for contrast.
+   Everything here is presentation: the shipped circle count, coordinates, viewBox and the .w/.g split stay untouched.
+   The logo tokens are deliberately separate from --dot-white/--dot-gold in constellation.css, which describe the
+   particle field and the corner anchors; recolouring the mark must not recolour the sky. */
 .landing__logo {
+  --logo-gold: #d8b878;
+  --logo-gold-lit: #f2dfae;
+  --logo-gold-deep: #b8965c;
+  --logo-silver: #dfe4ea;
   position: relative;
   z-index: 1;
   display: block;
   width: 76%;
   height: auto;
   overflow: visible;
-  filter: drop-shadow(0 0 4px rgba(255, 210, 100, 0.4));
+  filter: drop-shadow(0 0 5px rgba(216, 184, 120, 0.55)) drop-shadow(0 0 16px rgba(216, 184, 120, 0.18));
 }
 
-.landing__logo .w { fill: #ffe08a; }
-.landing__logo .g { fill: #e2b94d; }
+.landing__logo circle { fill: var(--logo-gold); }
+.landing__logo .w { fill: var(--logo-gold); }
+.landing__logo .g { fill: var(--logo-gold-lit); }
+
+/* Depth first, then the cool speck last, so a dot that matches both still reads silver. nth-of-type addresses
+   siblings in the shipped order, which is fixed markup, so the pattern is stable across reloads and both pages. */
+.landing__logo .w:nth-of-type(7n+3) { fill: var(--logo-gold-deep); }
+.landing__logo .w:nth-of-type(29n+11) { fill: var(--logo-silver); }
 
 @media (prefers-reduced-motion: no-preference) {
   .landing__logo { animation: zarbang-logo-breathe 7s ease-in-out infinite alternate; }

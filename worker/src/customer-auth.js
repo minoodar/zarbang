@@ -10,7 +10,9 @@ import {
 import {
   constantTimeEqual, fromBase64Url, keyedHash, randomBytes, randomToken, toBase64Url
 } from './security.js';
-import { HttpError, validatePassword } from './validation.js';
+import {
+  HttpError, validateCustomerDisplayName, validatePassword, validateTermsAcceptance
+} from './validation.js';
 
 const encoder = new TextEncoder();
 
@@ -21,6 +23,12 @@ export const CUSTOMER_ABSOLUTE_MS = 30 * 24 * 60 * 60 * 1000;
 export const CUSTOMER_CSRF_MS = 10 * 60 * 1000;
 export const CUSTOMER_SESSION_COOKIE = '__Host-zarbang_customer_session';
 export const CUSTOMER_CSRF_COOKIE = '__Host-zarbang_customer_csrf';
+
+// Names the Terms of Service a customer agreed to. The text itself is the public site's rules page, which the
+// registration form links to; this identifier is what each consent row records. Changing the terms means bumping
+// this constant, so an older account keeps showing the version it actually accepted instead of being quietly
+// re-bound to new wording.
+export const CUSTOMER_TERMS_VERSION = 'zarbang-terms-v1';
 
 const CUSTOMER_PASSWORD_SALT_BYTES = 16;
 const CUSTOMER_PASSWORD_DERIVED_BYTES = 32;
@@ -418,6 +426,10 @@ async function registerCustomer(request, env) {
   await assertCustomerRateNotLocked(env, signupKey);
   const email = normalizeCustomerEmail(body.email);
   const password = validatePassword(body.password);
+  // Consent and the optional handle are validated alongside the credentials, before any database read, so a
+  // rejected payload looks identical for an existing and a never-seen address and cannot be used to probe accounts.
+  validateTermsAcceptance(body.termsAccepted);
+  const displayName = validateCustomerDisplayName(body.displayName);
 
   const existing = await env.DB.prepare('SELECT id FROM customers WHERE email_normalized = ? LIMIT 1').bind(email).first();
   if (existing) {
@@ -433,8 +445,10 @@ async function registerCustomer(request, env) {
   const passwordHash = await hashCustomerPassword(env, password);
   const id = randomToken(16);
   try {
-    await env.DB.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
-      VALUES (?, ?, ?, 'pending', ?, ?, NULL)`).bind(id, email, passwordHash, now, now).run();
+    await env.DB.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at,
+      display_name, terms_accepted_at, terms_version)
+      VALUES (?, ?, ?, 'pending', ?, ?, NULL, ?, ?, ?)`)
+      .bind(id, email, passwordHash, now, now, displayName, now, CUSTOMER_TERMS_VERSION).run();
   } catch (error) {
     if (isDuplicateCustomerEmail(error)) {
       await recordCustomerRegisterFailure(env, rateKey);
@@ -528,7 +542,8 @@ export async function getCustomerSession(request, env) {
   if (!token || token.length > 120) return null;
   const tokenHash = await keyedHash(env.HASH_KEY, CUSTOMER_SESSION_NAMESPACE + token);
   const row = await env.DB.prepare(`SELECT s.id, s.customer_id, s.created_at, s.last_seen_at, s.absolute_expires_at, s.revoked_at,
-      c.email_normalized, c.status, c.email_verified_at, c.created_at AS customer_created_at, c.last_login_at
+      c.email_normalized, c.status, c.email_verified_at, c.created_at AS customer_created_at, c.last_login_at,
+      c.display_name, c.terms_accepted_at, c.terms_version
     FROM customer_sessions AS s
     JOIN customers AS c ON c.id = s.customer_id
     WHERE s.token_hash = ? LIMIT 1`).bind(tokenHash).first();
@@ -564,6 +579,9 @@ async function customerMe(request, env) {
     status: session.status,
     createdAt: session.customer_created_at,
     lastLoginAt: session.last_login_at,
+    displayName: session.display_name || null,
+    termsAcceptedAt: session.terms_accepted_at,
+    termsVersion: session.terms_version || null,
     sessionExpiresAt: session.absolute_expires_at
   });
 }

@@ -680,3 +680,173 @@ a:hover {
     max-width:calc(100vw - 18px)
   }
 }
+
+/* ---------- Managed Site Mode: the coming-soon view ----------
+   Rendered only when the Worker reports siteMode "coming_soon": site.js reads it from /api/public/site, adds the body
+   class and un-hides #coming-soon. While the mode is full_site (the default, and the fallback whenever the script
+   cannot run or the API is unreachable) none of these rules match, so the published design is untouched. The hidden
+   attribute, not a class, owns the announcement's visibility. */
+.coming-soon {
+  --gold:#e2b94d;
+  --gold-hi:#ffe08a;
+  display:grid;
+  gap:26px;
+  justify-items:center
+}
+/* The layout rules above out-specify the browser's [hidden] default, so the hidden attribute needs its own rule or the
+   announcement paints on the full site. Kept adjacent to .coming-soon so the two cannot drift apart. */
+.coming-soon[hidden] {
+  display:none
+}
+body.is-coming-soon .visitor-stats,
+body.is-coming-soon #products,
+body.is-coming-soon #join,
+body.is-coming-soon #how,
+body.is-coming-soon .placeholder-anchor,
+body.is-coming-soon .landing__cta,
+body.is-coming-soon [data-nav="information"],
+body.is-coming-soon [data-service="account"] {
+  display:none
+}
+/* The notice is the whole point of this mode, so it must be readable without scrolling past a full-height hero.
+   Both rules are keyed on the mode class, so the published full-site spacing is untouched. */
+body.is-coming-soon .landing {
+  min-height:52vh
+}
+body.is-coming-soon .coming-soon {
+  padding-block:56px 96px
+}
+.coming-soon>* {
+  margin:0;
+  width:min(100%,720px)
+}
+.coming-soon .eyebrow {
+  color:var(--gold)
+}
+.coming-soon__notes {
+  list-style:none;
+  display:grid;
+  gap:10px;
+  width:min(100%,640px)
+}
+.coming-soon__notes li {
+  padding:13px 16px;
+  border:1px solid var(--line);
+  border-inline-start:2px solid var(--gold);
+  background:rgba(255,255,255,.018);
+  color:var(--paper);
+  font-size:14px
+}
+.coming-soon__status {
+  width:min(100%,640px);
+  color:var(--muted);
+  font-size:13px;
+  text-align:center
+}
+.coming-soon__links {
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:center;
+  gap:8px 22px
+}
+.coming-soon__links a {
+  display:inline-flex;
+  align-items:center;
+  min-height:44px;
+  color:var(--silver);
+  font-size:13px;
+  text-decoration:none;
+  border-block-end:1px solid transparent
+}
+.coming-soon__links a:hover {
+  color:var(--gold-hi);
+  border-block-end-color:rgba(226,185,77,.4)
+}
+@media (max-width:640px) {
+  .coming-soon__notes li {
+    padding:12px 14px;
+    font-size:13px
+  }
+}
+
+/* ---------- Managed Site Mode: the standalone notice document ----------
+   The Pages output worker answers / and /index.html with coming-soon.html while the mode is coming_soon, so the bytes
+   a crawler or a no-script visitor receives contain no catalog markup at all. That document reuses .page-section,
+   .coming-soon and .site-footer above. Everything the notice adds on top — the wordmark stack, the morphing panels and
+   the constellation material — lives in constellation.css, which is the stylesheet the notice was designed against.
+   Nothing in that file may reach this page's published layout, so its notice-only rules are scoped to .standalone. */
+
+/* ---------- Public language selector ----------
+   A single discreet control shared by the landing page and the standalone notice. Fixed to the physical top-right so
+   it never collides with the visitor counter at the top-left, while its own direction stays LTR for the two language
+   endonyms. Text, attributes and fonts change in place; nothing reloads and scroll or form state is untouched. */
+.lang-switch {
+  position: fixed;
+  z-index: 11;
+  top: 14px;
+  right: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(16, 19, 24, .88);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .22);
+  backdrop-filter: blur(12px);
+  direction: ltr;
+  font-size: 12px;
+  line-height: 1;
+}
+.lang-switch__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  min-width: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.lang-switch__button:hover {
+  color: var(--paper);
+}
+.lang-switch__button.is-active {
+  background: rgba(226, 185, 77, .16);
+  color: var(--gold-hi, #ffe08a);
+}
+.lang-switch__button[lang="fa"] {
+  font-family: var(--font-fa);
+  letter-spacing: 0;
+}
+.lang-switch__button[lang="en"] {
+  font-family: var(--font-en);
+  letter-spacing: 0;
+}
+@media (max-width: 520px) {
+  .lang-switch {
+    top: 9px;
+    right: 9px;
+  }
+  .lang-switch__button {
+    min-height: 32px;
+    min-width: 40px;
+    padding: 0 8px;
+  }
+}
+
+/* Mixed-direction catalogue values stay isolated so Latin identifiers and Persian labels never reorder each other. */
+.object-card h3,
+.object-card p,
+.card-facts dd,
+.product-details h3,
+.product-details dd,
+.spec-list dd,
+.price-value {
+  unicode-bidi: isolate;
+}

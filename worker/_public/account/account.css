@@ -240,6 +240,20 @@ input[aria-invalid="true"] { border-color: var(--danger-line); background: rgba(
 input:-webkit-autofill { -webkit-box-shadow: 0 0 0 60px var(--night) inset; -webkit-text-fill-color: var(--paper); }
 .hint { margin: -10px 0 16px; color: var(--muted); font-size: 11.5px; }
 
+/* The consent line is the only field whose text sits beside its control rather than above it. It is styled from
+   the markup structure instead of a class so the "one label per field" rule stays a plain <label> count. */
+input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin-block: 0;
+  margin-inline: 0 10px;
+  vertical-align: -3px;
+  accent-color: var(--gold);
+}
+label > input[type="checkbox"] + span { color: var(--paper); font-size: 12.5px; line-height: 1.8; }
+label > input[type="checkbox"] + span a { color: var(--gold-hi); text-decoration: none; border-block-end: 1px solid var(--gold-line); }
+label > input[type="checkbox"] + span a:hover { color: var(--gold); }
+
 .acct-error, .notice-error {
   margin: 16px 0 0;
   padding: 12px 14px;

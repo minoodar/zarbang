@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The published site is a single document. Its anchor sections are fragments of that same URL, the draft Terms
+     page lives on api.zarbang.ir and carries noindex until the owner accepts the text, and the admin, login and
+     account paths are never listed anywhere. The list is identical in both site modes; in coming_soon the root
+     document answers with "noindex, follow" instead. -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://zarbang.ir/</loc>
+  </url>
+</urlset>

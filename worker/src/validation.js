@@ -1,3 +1,5 @@
+import { CONTENT_LANGUAGES, CONTENT_MAX_BLOB_LENGTH, contentField } from './content-schema.js';
+
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -14,10 +16,52 @@ export function validatePassword(value) {
   return value;
 }
 
+// Stage A of the approved customer data policy: consent is an explicit opt-in, never a default. Anything other
+// than the boolean true is refused, so an omitted or pre-checked field cannot create an account.
+export function validateTermsAcceptance(value) {
+  if (value !== true) throw new HttpError(400, 'Acceptance of the Terms of Service is required');
+  return true;
+}
+
+// A display name is the only optional identity field, and it is a handle rather than a legal name. Invisible and
+// directional formatting characters are dropped rather than rejected, so a pasted name cannot reorder or spoof how
+// the dashboard and the admin panel render it. Two format characters are deliberately kept: U+200C ZWNJ, without
+// which ordinary Persian text renders wrongly, and U+200D ZWJ, used for cursive joining and emoji sequences.
+// Length is counted in code points so astral characters are not halved.
+export const CUSTOMER_DISPLAY_NAME_MAX = 50;
+const DISPLAY_NAME_STRIP = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu;
+
+export function validateCustomerDisplayName(value) {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string') throw new HttpError(400, 'Display name must be text');
+  const clean = value.normalize('NFC').replace(DISPLAY_NAME_STRIP, '').trim();
+  if (clean === '') return null;
+  if (Array.from(clean).length > CUSTOMER_DISPLAY_NAME_MAX) throw new HttpError(400, 'Display name is too long');
+  return clean;
+}
+
 export function validateSlug(value) {
   const slug = requireString(value, 'Slug', 2, 80);
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new HttpError(400, 'Slug format is invalid');
   return slug;
+}
+
+function validateSpecs(value, label) {
+  const specs = value == null ? [] : value;
+  if (!Array.isArray(specs) || specs.length > 30) throw new HttpError(400, 'Specifications must be a short list');
+  return specs.map((spec) => {
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new HttpError(400, 'Specification is invalid');
+    return { label: requireString(spec.label, 'Specification label', 1, 80), value: requireString(spec.value, 'Specification value', 1, 240) };
+  });
+}
+
+function validateProductTranslation(value, language) {
+  if (typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'Product translation must be an object');
+  const allowed = ['title', 'description', 'specs'];
+  if (Object.keys(value).some((key) => !allowed.includes(key))) throw new HttpError(400, 'Product translation contains unsupported fields');
+  const title = value.title == null || value.title === '' ? '' : requireString(value.title, 'Translated title (' + language + ')', 0, 120);
+  const description = value.description == null || value.description === '' ? '' : requireString(value.description, 'Translated description (' + language + ')', 0, 5000);
+  return { title, description, specs: validateSpecs(value.specs, language) };
 }
 
 export function validateProduct(input) {
@@ -36,16 +80,27 @@ export function validateProduct(input) {
   const allowedArtwork = ['art-orbit', 'art-fold', 'art-still'];
   const artworkKey = input.artworkKey == null ? 'art-orbit' : String(input.artworkKey);
   if (!allowedArtwork.includes(artworkKey)) throw new HttpError(400, 'Artwork key is not allowed');
-  const specs = input.specs == null ? [] : input.specs;
-  if (!Array.isArray(specs) || specs.length > 30) throw new HttpError(400, 'Specifications must be a short list');
-  const cleanSpecs = specs.map((spec) => {
-    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new HttpError(400, 'Specification is invalid');
-    return { label: requireString(spec.label, 'Specification label', 1, 80), value: requireString(spec.value, 'Specification value', 1, 240) };
-  });
+  const cleanSpecs = validateSpecs(input.specs, 'specs');
+  const translations = validateProductTranslations(input.translations);
   const opensAt = parseDate(input.opensAt, 'Opening time');
   const closesAt = parseDate(input.closesAt, 'Closing time');
   if (opensAt != null && closesAt != null && closesAt <= opensAt) throw new HttpError(400, 'Closing time must be after opening time');
-  return { title, slug, description, specs: cleanSpecs, artworkKey, basePriceToman, entryFeeToman, opensAt, closesAt, status, hidden, displayOrder };
+  return { title, slug, description, specs: cleanSpecs, translations, artworkKey, basePriceToman, entryFeeToman, opensAt, closesAt, status, hidden, displayOrder };
+}
+
+// Optional bilingual product fields. The legacy title/description/specs stay untouched and are the fallback, so an
+// omitted translation never deletes existing content; only a language explicitly supplied in the request is written.
+function validateProductTranslations(value) {
+  if (value == null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'Product translations must be an object');
+  if (Object.keys(value).some((key) => !['fa', 'en'].includes(key))) throw new HttpError(400, 'Product translations contain unsupported languages');
+  const clean = {};
+  for (const language of ['fa', 'en']) {
+    if (Object.prototype.hasOwnProperty.call(value, language) && value[language] != null) {
+      clean[language] = validateProductTranslation(value[language], language);
+    }
+  }
+  return clean;
 }
 
 function parseDate(value, label) {
@@ -84,6 +139,94 @@ export function validateEnamadSettings(input) {
   if (!/^[A-Za-z0-9._~-]{8,128}$/.test(code)) throw new HttpError(400, 'Enamad code format is invalid');
   if (typeof input.enabled !== 'boolean') throw new HttpError(400, 'Enamad enabled state must be a boolean');
   return { id, code, enabled: input.enabled };
+}
+
+// Managed Site Mode. `full_site` is the published one-page site and also the backward-compatible default, so a
+// database that has never had the setting written behaves exactly as it did before this feature existed.
+// `coming_soon` only ever restricts what visitors see; it can never enable a customer, entry or payment surface.
+export const SITE_MODES = Object.freeze(['full_site', 'coming_soon']);
+export const SITE_MODE_DEFAULT = 'full_site';
+
+export function validateSiteMode(value) {
+  if (typeof value !== 'string' || !SITE_MODES.includes(value)) throw new HttpError(400, 'Site mode is not recognized');
+  return value;
+}
+
+// The write path demands an explicit confirmation flag so a stray request or a doubled click cannot take the public
+// site down. Anything other than the boolean true is refused, mirroring validateTermsAcceptance.
+export function validateSiteModeRequest(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Site mode settings must be an object');
+  if (Object.keys(input).some((key) => !['mode', 'confirm'].includes(key))) throw new HttpError(400, 'Site mode settings contain unsupported fields');
+  const mode = validateSiteMode(input.mode);
+  if (input.confirm !== true) throw new HttpError(400, 'Switching the site mode must be confirmed');
+  return { mode, confirm: true };
+}
+
+export const PUBLIC_LANGUAGES = Object.freeze(['fa', 'en']);
+export const PERSIAN_FONTS = Object.freeze(['vazirmatn', 'estedad']);
+export const ENGLISH_FONTS = Object.freeze(['inter', 'manrope']);
+export const APPEARANCE_DEFAULTS = Object.freeze({ defaultLanguage: 'fa', persianFont: 'vazirmatn', englishFont: 'inter' });
+
+export function validateAppearanceSettings(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Appearance settings must be an object');
+  const allowed = ['defaultLanguage', 'persianFont', 'englishFont'];
+  if (Object.keys(input).some((key) => !allowed.includes(key))) throw new HttpError(400, 'Appearance settings contain unsupported fields');
+  if (typeof input.defaultLanguage !== 'string' || !PUBLIC_LANGUAGES.includes(input.defaultLanguage)) throw new HttpError(400, 'Default public language is invalid');
+  if (typeof input.persianFont !== 'string' || !PERSIAN_FONTS.includes(input.persianFont)) throw new HttpError(400, 'Persian font is invalid');
+  if (typeof input.englishFont !== 'string' || !ENGLISH_FONTS.includes(input.englishFont)) throw new HttpError(400, 'English font is invalid');
+  return { defaultLanguage: input.defaultLanguage, persianFont: input.persianFont, englishFont: input.englishFont };
+}
+
+// Editable public copy. Every value is plain visitor-facing text, so markup is refused rather than stored: the
+// renderer only ever writes textContent, but a rejected write tells the owner why instead of keeping a string that
+// could be pasted into a different surface. Invisible and directional characters are dropped the way a display name
+// is, while ZWNJ survives because Persian text renders wrongly without it. A field supplied empty or null means
+// "use the shipped copy", so an omission can never delete text the page needs, and only the languages present in
+// the request are written, which keeps Persian and English independently editable.
+const CONTENT_INVISIBLE = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu;
+
+function normalizeContentValue(value, item) {
+  if (value == null || value === '') return '';
+  if (typeof value !== 'string') throw new HttpError(400, 'Content field ' + item.key + ' must be text');
+  const collapsed = value.replace(/\r\n?/g, '\n').replace(CONTENT_INVISIBLE, '');
+  const text = item.multiline
+    ? collapsed.replace(/\n{3,}/g, '\n\n').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').trim()
+    : collapsed.replace(/\s+/g, ' ').trim();
+  if (/[<>]/.test(text)) throw new HttpError(400, 'Content field ' + item.key + ' must not contain markup');
+  if (!text) return '';
+  if (Array.from(text).length > item.max) throw new HttpError(400, 'Content field ' + item.key + ' is too long');
+  return text;
+}
+
+function validateContentLanguage(value, language) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'Content for ' + language + ' must be an object');
+  const clean = {};
+  for (const [key, raw] of Object.entries(value)) {
+    const item = contentField(key);
+    if (!item) throw new HttpError(400, 'Unknown content field: ' + key);
+    const text = normalizeContentValue(raw, item);
+    if (text) clean[key] = text;
+  }
+  return clean;
+}
+
+export function validateContentSettings(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Content must be an object');
+  if (Object.keys(input).some((key) => !CONTENT_LANGUAGES.includes(key))) {
+    throw new HttpError(400, 'Content settings contain unsupported languages');
+  }
+  const output = {};
+  for (const language of CONTENT_LANGUAGES) {
+    if (!Object.prototype.hasOwnProperty.call(input, language) || input[language] == null) continue;
+    output[language] = validateContentLanguage(input[language], language);
+  }
+  if (!Object.keys(output).length) throw new HttpError(400, 'Content must include at least one language');
+  for (const language of Object.keys(output)) {
+    if (JSON.stringify(output[language]).length > CONTENT_MAX_BLOB_LENGTH) {
+      throw new HttpError(400, 'Content for ' + language + ' is too large');
+    }
+  }
+  return output;
 }
 
 export function validateSettings(input) {

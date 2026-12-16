@@ -13,6 +13,7 @@ import { customerSurfaceLive } from './customer-flags.js';
 import { drainCustomerEmailOutbox } from './customer-email.js';
 import { simulatorAdapter } from './gateways/simulator.js';
 import { toPublicProduct } from './public-catalog.js';
+import { CONTENT_LANGUAGES, CONTENT_SETTING_KEYS, contentSchema, filterContentMap } from './content-schema.js';
 import { ZIBAL_DOCS_VERIFIED } from './gateways/zibal.js';
 import {
   constantTimeEqual, decryptSecret, encryptSecret, hashRecoveryCode, keyedHash, newTotpSecret,
@@ -20,7 +21,9 @@ import {
 } from './security.js';
 import {
   HttpError, parseCsvCell, requireString, validateEntry, validateGateway,
-  validateContactSettings, validateEnamadSettings, validateMarkdown, validatePageKey, validateProduct, validateSettings
+  validateContactSettings, validateEnamadSettings, validateMarkdown, validatePageKey, validateProduct, validateSettings,
+  validateAppearanceSettings, APPEARANCE_DEFAULTS, PUBLIC_LANGUAGES, PERSIAN_FONTS, ENGLISH_FONTS, validateContentSettings,
+  SITE_MODES, SITE_MODE_DEFAULT, validateSiteMode, validateSiteModeRequest
 } from './validation.js';
 
 const SECURITY_HEADERS = {
@@ -41,6 +44,11 @@ const VISITOR_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
 const VISITOR_RATE_WINDOW_MS = 60 * 60 * 1000;
 const VISITOR_NEW_ID_LIMIT = 500;
 const ENAMAD_DEFAULT = Object.freeze({ id: '26727', code: 'qnBLcFM2jMY3t8TbLl1y', enabled: true });
+// The Terms text still holds pending clauses and the owner has not accepted it, so it must not be indexed while it is
+// a draft even though it stays publicly readable. Flipping this to false is the owner's acceptance step, not a
+// discovery the code may make on its own: nothing here reads a stored value, so the crawl policy cannot drift away
+// from the document it describes.
+const TERMS_IS_DRAFT = true;
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), { status, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, headers) });
@@ -87,11 +95,27 @@ async function readJson(request, maxBytes = 32 * 1024) {
   return body;
 }
 
+function parseStoredSpecs(value) {
+  try {
+    const parsed = JSON.parse(value || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
 function productFromRow(row) {
-  let specs = [];
-  try { specs = JSON.parse(row.specs_json || '[]'); } catch (_) { specs = []; }
+  const translations = {};
+  for (const language of ['fa', 'en']) {
+    translations[language] = {
+      title: row['title_' + language] || '',
+      description: row['description_' + language] || '',
+      specs: parseStoredSpecs(row['specs_' + language + '_json'])
+    };
+  }
   return {
-    id: row.id, slug: row.slug, title: row.title, description: row.description, specs,
+    id: row.id, slug: row.slug, title: row.title, description: row.description, specs: parseStoredSpecs(row.specs_json),
+    translations,
     artworkKey: row.artwork_key, basePriceToman: row.base_price_toman, entryFeeToman: row.entry_fee_toman,
     opensAt: row.opens_at, closesAt: row.closes_at, status: row.status,
     hidden: Boolean(row.hidden), displayOrder: row.display_order
@@ -140,26 +164,65 @@ function maskPhone(phone) {
   }).join('');
 }
 
+// Whether the catalogue may be delivered to a caller that has no admin session. It is derived from the stored mode
+// alone and applied inside the handler, so a visitor, a crawler and a hand-written curl request all receive the same
+// empty list while the site is closed — there is no second door through a JSON endpoint. The check is deliberately
+// mode-derived and never user-agent-derived: answering a crawler differently from a person is cloaking, and a
+// User-Agent header is free to forge. The admin endpoints read listProducts directly, so closing the public catalogue
+// leaves the owner's own catalog, orders and payment configuration untouched.
+function catalogClosed(siteMode) { return siteMode.mode !== 'full_site'; }
+
 async function handlePublic(request, env, url) {
   const path = url.pathname;
+  if (request.method === 'GET' && path === '/api/public/appearance') {
+    return json(await readAppearanceSettings(env));
+  }
+  // Editable visitor-facing copy. Same shape the browser layer expects: a per-language map of dictionary keys to
+  // overrides. Keys the owner has never customised are absent, which is what lets the shipped copy stay the fallback.
+  if (request.method === 'GET' && path === '/api/public/content') {
+    const content = await readContentState(env);
+    return json({ fa: content.fa, en: content.en });
+  }
   if (request.method === 'GET' && path === '/api/public/enamad') {
     const { id, code, enabled } = await readEnamadSettings(env);
     return json({ id, code, enabled });
   }
   if (request.method === 'GET' && path === '/api/public/site') {
-    const products = (await listProducts(env, true)).map((product) => toPublicProduct(product));
-    const [pageRows, settingRows] = await Promise.all([
+    const [pageRows, settingRows, siteMode] = await Promise.all([
       env.DB.prepare('SELECT page_key, title, markdown FROM site_pages ORDER BY page_key').all(),
-      env.DB.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key IN ('phone','address_en','address_fa')").all()
+      env.DB.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key IN ('phone','address_en','address_fa')").all(),
+      readSiteMode(env)
     ]);
+    const closed = catalogClosed(siteMode);
+    // A closed site is not a shop with a hidden sign: the catalog rows and the content pages are simply not queried,
+    // so nothing sensitive can leak through a future column added to either projection.
+    const products = closed ? [] : (await listProducts(env, true)).map((product) => toPublicProduct(product));
     const pages = Object.create(null), settings = Object.create(null);
-    (pageRows.results || []).forEach((row) => { pages[row.page_key] = { title: row.title, markdown: row.markdown }; });
+    if (!closed) (pageRows.results || []).forEach((row) => { pages[row.page_key] = { title: row.title, markdown: row.markdown }; });
     (settingRows.results || []).forEach((row) => { settings[row.setting_key] = row.setting_value; });
-    return json({ products, pages, settings, apiVersion: 1 });
+    // The mode is the only switch the public page reads from here. Both new fields are additive: an older bundle that
+    // ignores them keeps the full site, and a newer bundle meeting a response without them also keeps the full site.
+    return json({ products, pages, settings, siteMode: siteMode.mode, catalogOpen: !closed, apiVersion: 1 });
   }
-  if (request.method === 'GET' && path === '/api/public/products') return json({ products: (await listProducts(env, true)).map((product) => toPublicProduct(product)) });
+  if (request.method === 'GET' && path === '/api/public/products') {
+    const siteMode = await readSiteMode(env);
+    const closed = catalogClosed(siteMode);
+    return json({ products: closed ? [] : (await listProducts(env, true)).map((product) => toPublicProduct(product)), catalogOpen: !closed });
+  }
+  // Read by the Pages output worker before it chooses which document to deliver, and by nothing in the shipped page.
+  // It answers with the mode and nothing else — no product, price, address or content page — so the endpoint that
+  // drives the gate can never itself become the leak the gate closes. Short public caching is intentional: every
+  // edge request consults it, and the store is the only writer.
+  if (request.method === 'GET' && path === '/api/public/status') {
+    const siteMode = await readSiteMode(env);
+    return json({ siteMode: siteMode.mode, catalogOpen: !catalogClosed(siteMode), apiVersion: 1 }, 200,
+      { 'Cache-Control': 'public, max-age=15, stale-while-revalidate=60' });
+  }
   if (request.method === 'GET' && path.startsWith('/api/public/pages/')) {
     const key = validatePageKey(path.slice('/api/public/pages/'.length));
+    // A content page is full-site content like the catalog, so a closed site answers it exactly as it answers a page
+    // that does not exist. The row is not queried, and nothing about the response distinguishes the two cases.
+    if (catalogClosed(await readSiteMode(env))) throw new HttpError(404, 'Page not found');
     const row = await env.DB.prepare('SELECT page_key, title, markdown FROM site_pages WHERE page_key = ?').bind(key).first();
     if (!row) throw new HttpError(404, 'Page not found');
     return json({ key: row.page_key, title: row.title, markdown: row.markdown });
@@ -453,10 +516,18 @@ async function handleAdmin(request, env, url, session) {
   if (method === 'POST' && path === '/api/admin/products') {
     const body = validateProduct(await readJson(request));
     const id = randomToken(16), now = Date.now();
+    const fa = body.translations && body.translations.fa;
+    const en = body.translations && body.translations.en;
+    const translationValue = (translation, field) => {
+      if (!translation) return null;
+      if (field === 'specs') return translation.specs.length ? JSON.stringify(translation.specs) : null;
+      return translation[field] || null;
+    };
     try {
-      await env.DB.prepare(`INSERT INTO products(id, slug, title, description, specs_json, artwork_key, base_price_toman, entry_fee_toman, opens_at, closes_at, status, hidden, display_order, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(id, body.slug, body.title, body.description, JSON.stringify(body.specs), body.artworkKey, body.basePriceToman, body.entryFeeToman, body.opensAt, body.closesAt, body.status, body.hidden ? 1 : 0, body.displayOrder, now, now).run();
+      await env.DB.prepare(`INSERT INTO products(id, slug, title, description, specs_json, artwork_key, base_price_toman, entry_fee_toman, opens_at, closes_at, status, hidden, display_order, created_at, updated_at, title_fa, title_en, description_fa, description_en, specs_fa_json, specs_en_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(id, body.slug, body.title, body.description, JSON.stringify(body.specs), body.artworkKey, body.basePriceToman, body.entryFeeToman, body.opensAt, body.closesAt, body.status, body.hidden ? 1 : 0, body.displayOrder, now, now,
+          translationValue(fa, 'title'), translationValue(en, 'title'), translationValue(fa, 'description'), translationValue(en, 'description'), translationValue(fa, 'specs'), translationValue(en, 'specs')).run();
     } catch (error) {
       if (isDuplicateSlugError(error)) throw new HttpError(409, 'This slug is already in use');
       throw error;
@@ -468,10 +539,29 @@ async function handleAdmin(request, env, url, session) {
   const productMatch = path.match(/^\/api\/admin\/products\/([A-Za-z0-9_-]{1,80})$/);
   if (productMatch && method === 'PUT') {
     const body = validateProduct(await readJson(request)); const id = productMatch[1]; const now = Date.now();
+    const hasTranslation = (language) => Boolean(body.translations && Object.prototype.hasOwnProperty.call(body.translations, language));
+    const fa = hasTranslation('fa') ? body.translations.fa : null;
+    const en = hasTranslation('en') ? body.translations.en : null;
+    const translationValue = (translation, field) => {
+      if (!translation) return null;
+      if (field === 'specs') return translation.specs.length ? JSON.stringify(translation.specs) : null;
+      return translation[field] || null;
+    };
+    const faFlag = hasTranslation('fa') ? 1 : 0;
+    const enFlag = hasTranslation('en') ? 1 : 0;
     let result;
     try {
-      result = await env.DB.prepare(`UPDATE products SET slug=?, title=?, description=?, specs_json=?, artwork_key=?, base_price_toman=?, entry_fee_toman=?, opens_at=?, closes_at=?, status=?, hidden=?, display_order=?, updated_at=? WHERE id=?`)
-        .bind(body.slug, body.title, body.description, JSON.stringify(body.specs), body.artworkKey, body.basePriceToman, body.entryFeeToman, body.opensAt, body.closesAt, body.status, body.hidden ? 1 : 0, body.displayOrder, now, id).run();
+      result = await env.DB.prepare(`UPDATE products SET slug=?, title=?, description=?, specs_json=?, artwork_key=?, base_price_toman=?, entry_fee_toman=?, opens_at=?, closes_at=?, status=?, hidden=?, display_order=?, updated_at=?,
+        title_fa=CASE WHEN ?=1 THEN ? ELSE title_fa END,
+        description_fa=CASE WHEN ?=1 THEN ? ELSE description_fa END,
+        specs_fa_json=CASE WHEN ?=1 THEN ? ELSE specs_fa_json END,
+        title_en=CASE WHEN ?=1 THEN ? ELSE title_en END,
+        description_en=CASE WHEN ?=1 THEN ? ELSE description_en END,
+        specs_en_json=CASE WHEN ?=1 THEN ? ELSE specs_en_json END
+        WHERE id=?`)
+        .bind(body.slug, body.title, body.description, JSON.stringify(body.specs), body.artworkKey, body.basePriceToman, body.entryFeeToman, body.opensAt, body.closesAt, body.status, body.hidden ? 1 : 0, body.displayOrder, now,
+          faFlag, translationValue(fa, 'title'), faFlag, translationValue(fa, 'description'), faFlag, translationValue(fa, 'specs'),
+          enFlag, translationValue(en, 'title'), enFlag, translationValue(en, 'description'), enFlag, translationValue(en, 'specs'), id).run();
     } catch (error) {
       if (isDuplicateSlugError(error)) throw new HttpError(409, 'This slug is already in use');
       throw error;
@@ -518,11 +608,57 @@ async function handleAdmin(request, env, url, session) {
     return json({ settings });
   }
   if (method === 'GET' && path === '/api/admin/settings') return json({ settings: await readSettings(env) });
+  if (method === 'GET' && path === '/api/admin/settings/appearance') return json({ appearance: await readAppearanceSettings(env) });
+  if (method === 'PUT' && path === '/api/admin/settings/appearance') {
+    const appearance = validateAppearanceSettings(await readJson(request)); const now = Date.now();
+    const statements = Object.entries({
+      public_default_language: appearance.defaultLanguage,
+      public_font_fa: appearance.persianFont,
+      public_font_en: appearance.englishFont
+    }).map(([key, value]) => env.DB.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at').bind(key, value, now));
+    await env.DB.batch(statements);
+    await auditAction(env, 'settings.update', 'settings', 'appearance');
+    return json({ appearance });
+  }
+  // The panel is built from contentSchema(), the same module the validator consults, so a field cannot appear in the
+  // admin form unless the API accepts it, and it cannot be accepted unless it is already a shipped dictionary key.
+  if (method === 'GET' && path === '/api/admin/content') {
+    const state = await readContentState(env);
+    return json({ schema: contentSchema(), fa: state.fa, en: state.en, savedAt: state.savedAt });
+  }
+  if (method === 'PUT' && path === '/api/admin/content') {
+    const content = validateContentSettings(await readJson(request));
+    const now = Date.now();
+    const statements = Object.entries(content).map(([language, values]) => env.DB.prepare(
+      'INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at'
+    ).bind(CONTENT_SETTING_KEYS[language], JSON.stringify(values), now));
+    await env.DB.batch(statements);
+    // One audit event per language actually written, with an opaque id. The copy itself is visitor-facing text and is
+    // deliberately not recorded, so the audit log keeps carrying no page content and no personal data.
+    for (const language of Object.keys(content)) await auditAction(env, 'content.update', 'settings', 'content_' + language);
+    const savedAt = { fa: null, en: null };
+    for (const language of Object.keys(content)) savedAt[language] = now;
+    return json({ content, savedAt });
+  }
   if (method === 'PUT' && path === '/api/admin/settings') {
     const settings = validateSettings(await readJson(request)); const now = Date.now();
     const statements = Object.entries({ phone: settings.phone, address_en: settings.addressEn, address_fa: settings.addressFa, default_gateway: settings.defaultGateway, visitors_choose_gateway: settings.visitorsChooseGateway ? '1' : '0' })
       .map(([key, value]) => env.DB.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at').bind(key, value, now));
     await env.DB.batch(statements); await auditAction(env, 'settings.update', 'settings', 'site'); return json({ settings });
+  }
+  if (method === 'GET' && path === '/api/admin/site-mode') {
+    const state = await readSiteMode(env);
+    return json(Object.assign({ modes: SITE_MODES.slice() }, siteModePayload(state)));
+  }
+  if (method === 'PUT' && path === '/api/admin/site-mode') {
+    const body = validateSiteModeRequest(await readJson(request));
+    const before = await readSiteMode(env);
+    const now = Date.now();
+    await env.DB.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at')
+      .bind('site_mode', body.mode, now).run();
+    await auditAction(env, 'site_mode.update', 'settings', body.mode);
+    const after = await readSiteMode(env);
+    return json(Object.assign(siteModePayload(after), { previousMode: before.mode, changed: before.mode !== after.mode }));
   }
   if (method === 'GET' && path === '/api/admin/gateways') return json({ gateways: await listGateways(env) });
   if (method === 'GET' && path === '/api/admin/enamad') {
@@ -805,6 +941,72 @@ async function readSettings(env) {
   return { phone: values.phone || '', addressEn: values.address_en || '', addressFa: values.address_fa || '', defaultGateway: values.default_gateway || 'zibal', visitorsChooseGateway: values.visitors_choose_gateway === '1' };
 }
 
+// Public appearance lives in the same key/value settings table as the other site settings. Each stored value is
+// validated independently and falls back to the Persian-first defaults, so a missing or damaged row can never break
+// either public page or throw inside the public API.
+async function readAppearanceSettings(env) {
+  const rows = await env.DB.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key IN ('public_default_language','public_font_fa','public_font_en')").all();
+  const values = Object.create(null);
+  (rows.results || []).forEach((row) => { values[row.setting_key] = row.setting_value; });
+  return {
+    defaultLanguage: PUBLIC_LANGUAGES.includes(values.public_default_language) ? values.public_default_language : APPEARANCE_DEFAULTS.defaultLanguage,
+    persianFont: PERSIAN_FONTS.includes(values.public_font_fa) ? values.public_font_fa : APPEARANCE_DEFAULTS.persianFont,
+    englishFont: ENGLISH_FONTS.includes(values.public_font_en) ? values.public_font_en : APPEARANCE_DEFAULTS.englishFont
+  };
+}
+
+// Editable public copy lives in the same key/value settings table as appearance and site mode, which is why
+// customising a headline needs no migration and no deploy. One JSON document per language, so Persian and English
+// are stored, saved and timestamped independently of each other.
+// Deliberately, this function never throws: a row written by an older build, damaged by hand, or holding keys this
+// build no longer knows about resolves to "no usable override" instead of turning a public page into a 500. The
+// browser then falls back to the shipped copy, which is the same behaviour as a database that never used the feature.
+function parseContentOverrides(value) {
+  try {
+    return filterContentMap(JSON.parse(value));
+  } catch (_) {
+    return {};
+  }
+}
+
+async function readContentState(env) {
+  const rows = await env.DB.prepare('SELECT setting_key, setting_value, updated_at FROM site_settings WHERE setting_key IN (?, ?)')
+    .bind(CONTENT_SETTING_KEYS.fa, CONTENT_SETTING_KEYS.en).all();
+  const found = Object.create(null);
+  (rows.results || []).forEach((row) => { found[row.setting_key] = row; });
+  const state = { fa: {}, en: {}, savedAt: { fa: null, en: null } };
+  for (const language of CONTENT_LANGUAGES) {
+    const row = found[CONTENT_SETTING_KEYS[language]];
+    if (!row) continue;
+    state[language] = parseContentOverrides(row.setting_value);
+    state.savedAt[language] = Number.isSafeInteger(row.updated_at) ? row.updated_at : null;
+  }
+  return state;
+}
+
+// The public site mode lives in the same key/value settings table as the contact details, so switching modes is a
+// data change the owner makes in the admin panel rather than a code change or a redeploy. Two cases must never
+// surprise the owner: no row at all (every database predating this feature) and a row holding a value this build
+// does not know. Both resolve to SITE_MODE_DEFAULT, i.e. exactly what the site did before the setting existed, and
+// the second one is reported as `unrecognized` so the panel can say so out loud instead of hiding the drift.
+// Deliberately, this function never throws: a damaged setting row must not turn the public catalog endpoint into a
+// 500 and take the live site down.
+async function readSiteMode(env) {
+  const row = await env.DB.prepare('SELECT setting_value, updated_at FROM site_settings WHERE setting_key = ?').bind('site_mode').first();
+  if (!row) return { mode: SITE_MODE_DEFAULT, updatedAt: null, stored: false, unrecognized: false };
+  let mode;
+  try {
+    mode = validateSiteMode(row.setting_value);
+  } catch (_) {
+    return { mode: SITE_MODE_DEFAULT, updatedAt: Number.isSafeInteger(row.updated_at) ? row.updated_at : null, stored: true, unrecognized: true };
+  }
+  return { mode, updatedAt: Number.isSafeInteger(row.updated_at) ? row.updated_at : null, stored: true, unrecognized: false };
+}
+
+function siteModePayload(state) {
+  return { mode: state.mode, stored: state.stored, unrecognized: state.unrecognized, updatedAt: state.updatedAt };
+}
+
 async function readEnamadSettings(env) {
   const row = await env.DB.prepare('SELECT setting_value FROM site_settings WHERE setting_key = ?').bind('enamad_config').first();
   if (!row) return { ...ENAMAD_DEFAULT };
@@ -909,6 +1111,25 @@ async function serveAssets(request, env) {
     response.headers.set('X-Robots-Tag', 'noindex, nofollow');
     return response;
   }
+  // Public legal documents, Worker-hosted for the same reason /account/ is: they belong to the durable service, not
+  // to the static Pages bundle. Deliberately outside every gate in this handler — no session, no site mode, no
+  // feature flag is consulted — so the Terms page stays reachable while the shop is closed and never reveals an
+  // admin surface. It is the only non-admin asset path exempted from the blanket noindex, nofollow, because the
+  // document is meant to be readable; while its text is a draft it still carries noindex, follow below.
+  if (path === '/terms') return Response.redirect(new URL('/terms/', request.url), 302);
+  if (path === '/terms/' || path.startsWith('/terms/')) {
+    const allowed = new Set(['/terms/terms.css', '/terms/terms.js']);
+    const assetPath = path === '/terms/' ? '/terms/' : path;
+    if (path !== '/terms/' && !allowed.has(assetPath)) return json({ error: 'Not found' }, 404);
+    const asset = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), request));
+    const response = new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers: new Headers(asset.headers) });
+    // "Follow" keeps the links out of the closed shop crawlable; "noindex" keeps unfinished legal text out of the
+    // results. Only the document carries it: a stylesheet and a script are not indexable, and the asset responses must
+    // stay byte-comparable to what they were before the gate existed. This is the whole crawl policy for the draft —
+    // the page collects no consent and promises nothing.
+    if (TERMS_IS_DRAFT && assetPath === '/terms/') response.headers.set('X-Robots-Tag', 'noindex, follow');
+    return response;
+  }
   // Customer email-link surface (verification + password reset). Worker-hosted like the admin, never copied to
   // Pages, and kept out of search indexes because its links carry single-use tokens in the URL fragment.
   if (path === '/account/' || path.startsWith('/account/')) {
@@ -966,7 +1187,12 @@ export default {
       response = json({ error: message }, status);
     }
     if (new URL(request.url).pathname.startsWith('/api/public/')) response = withCors(response, request, env);
-    return applySecurity(response, adminSurface || new URL(request.url).pathname.startsWith('/api/admin/'));
+    const finalPath = new URL(request.url).pathname;
+    // The Terms page is the one Worker-served document meant to be read by the public, so it is the one asset path
+    // exempted from the blanket noindex, nofollow that covers /login/, /admin/ and /account/ — serveAssets answers it
+    // with noindex, follow instead while the text is a draft.
+    const termsSurface = finalPath === '/terms' || finalPath.startsWith('/terms/');
+    return applySecurity(response, (adminSurface && !termsSurface) || finalPath.startsWith('/api/admin/'));
   },
 
   // The only path that drains the customer email outbox. It exists solely as a cron entry point: no route in

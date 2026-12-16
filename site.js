@@ -1,14 +1,72 @@
 (function () {
   'use strict';
 
+  var i18n = typeof window !== 'undefined' && window.ZarbangI18n ? window.ZarbangI18n : null;
   var fallback = [
-    { id: 'orbit', name: 'Orbit Vessel', sample: true, status: 'not-open', basePriceToman: 1200000, entryFeeToman: 25000, opensAt: null, closesAt: null, description: 'Fictional sample object for layout demonstration.', specifications: { material: 'Resin-like printed form (sample)', dimensions: '120 × 95 × 80 mm (sample)', quantity: 'Single fictional sample piece' }, artwork: 'art-orbit' },
-    { id: 'fold', name: 'Fold Study', sample: true, status: 'not-open', basePriceToman: 850000, entryFeeToman: 20000, opensAt: null, closesAt: null, description: 'Fictional sample object for layout demonstration.', specifications: { material: 'Printed polymer (sample)', dimensions: '105 × 70 × 65 mm (sample)', quantity: 'Single fictional sample piece' }, artwork: 'art-fold' },
-    { id: 'still', name: 'Still Form', sample: true, status: 'not-open', basePriceToman: 640000, entryFeeToman: 18000, opensAt: null, closesAt: null, description: 'Fictional sample object for layout demonstration.', specifications: { material: 'Printed polymer (sample)', dimensions: '90 × 90 × 110 mm (sample)', quantity: 'Single fictional sample piece' }, artwork: 'art-still' }
+    {
+      id: 'orbit', name: 'Orbit Vessel', sample: true, status: 'not-open', basePriceToman: 1200000, entryFeeToman: 25000, opensAt: null, closesAt: null,
+      description: 'Fictional sample object for layout demonstration.',
+      specifications: { material: 'Resin-like printed form (sample)', dimensions: '120 × 95 × 80 mm (sample)', quantity: 'Single fictional sample piece' },
+      translations: {
+        fa: { name: 'ظرف مداری', description: 'شیء نمونهٔ خیالی برای نمایش چیدمان.', specifications: { 'جنس': 'فرم چاپی شبیه رزین (نمونه)', 'ابعاد': '۱۲۰ × ۹۵ × ۸۰ میلی‌متر (نمونه)', 'تعداد': 'یک قطعهٔ نمونهٔ خیالی' } },
+        en: { name: 'Orbit Vessel', description: 'Fictional sample object for layout demonstration.', specifications: { material: 'Resin-like printed form (sample)', dimensions: '120 × 95 × 80 mm (sample)', quantity: 'Single fictional sample piece' } }
+      },
+      artwork: 'art-orbit'
+    },
+    {
+      id: 'fold', name: 'Fold Study', sample: true, status: 'not-open', basePriceToman: 850000, entryFeeToman: 20000, opensAt: null, closesAt: null,
+      description: 'Fictional sample object for layout demonstration.',
+      specifications: { material: 'Printed polymer (sample)', dimensions: '105 × 70 × 65 mm (sample)', quantity: 'Single fictional sample piece' },
+      translations: {
+        fa: { name: 'مطالعهٔ تاشو', description: 'شیء نمونهٔ خیالی برای نمایش چیدمان.', specifications: { 'جنس': 'پلیمر چاپی (نمونه)', 'ابعاد': '۱۰۵ × ۷۰ × ۶۵ میلی‌متر (نمونه)', 'تعداد': 'یک قطعهٔ نمونهٔ خیالی' } },
+        en: { name: 'Fold Study', description: 'Fictional sample object for layout demonstration.', specifications: { material: 'Printed polymer (sample)', dimensions: '105 × 70 × 65 mm (sample)', quantity: 'Single fictional sample piece' } }
+      },
+      artwork: 'art-fold'
+    },
+    {
+      id: 'still', name: 'Still Form', sample: true, status: 'not-open', basePriceToman: 640000, entryFeeToman: 18000, opensAt: null, closesAt: null,
+      description: 'Fictional sample object for layout demonstration.',
+      specifications: { material: 'Printed polymer (sample)', dimensions: '90 × 90 × 110 mm (sample)', quantity: 'Single fictional sample piece' },
+      translations: {
+        fa: { name: 'فرم ساکن', description: 'شیء نمونهٔ خیالی برای نمایش چیدمان.', specifications: { 'جنس': 'پلیمر چاپی (نمونه)', 'ابعاد': '۹۰ × ۹۰ × ۱۱۰ میلی‌متر (نمونه)', 'تعداد': 'یک قطعهٔ نمونهٔ خیالی' } },
+        en: { name: 'Still Form', description: 'Fictional sample object for layout demonstration.', specifications: { material: 'Printed polymer (sample)', dimensions: '90 × 90 × 110 mm (sample)', quantity: 'Single fictional sample piece' } }
+      },
+      artwork: 'art-still'
+    }
   ];
   var grid = document.getElementById('product-grid');
   var details = document.getElementById('product-details');
-  var number = function (value) { return new Intl.NumberFormat('en-US').format(value) + ' Toman'; };
+  // Corner nodes constellation.js joins with the particle field. They ship with the card markup rather than being
+  // injected later, so a container is never measured without its own corners. See constellation.css.
+  var cornerAnchors = '<span class="constellation-anchor tl" aria-hidden="true"></span>'
+    + '<span class="constellation-anchor tr" aria-hidden="true"></span>'
+    + '<span class="constellation-anchor bl" aria-hidden="true"></span>'
+    + '<span class="constellation-anchor br" aria-hidden="true"></span>';
+  var currentItems = null;
+  var siteClosed = false;
+
+  // Without i18n.js (for example the VM fixtures) every helper falls back to the published English copy.
+  function tr(key, fallbackText, vars) {
+    var text;
+    if (i18n && typeof i18n.t === 'function' && (!i18n.hasKey || i18n.hasKey(key))) {
+      text = i18n.t(key, vars);
+      if (typeof text === 'string' && text && text !== key) return text;
+    }
+    if (!vars) return fallbackText;
+    return String(fallbackText).replace(/\{(\w+)\}/g, function (match, name) {
+      return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match;
+    });
+  }
+
+  function localize(item) {
+    if (i18n && typeof i18n.localizeProduct === 'function') return i18n.localizeProduct(item);
+    return item;
+  }
+
+  function number(value) {
+    if (i18n && typeof i18n.formatPrice === 'function') return i18n.formatPrice(value);
+    return new Intl.NumberFormat('en-US').format(value) + ' Toman';
+  }
 
   function escapeHTML(value) {
     return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -18,46 +76,63 @@
     var type = item.artwork;
     var cls = type === 'art-fold' ? 'art-fold' : (type === 'art-still' ? 'art-still' : 'art-orbit');
     var shape = cls === 'art-fold' ? '<span class="fold-shape"></span><span class="fold-shadow"></span>' : (cls === 'art-still' ? '<span class="still-shape"></span><span class="still-shadow"></span>' : '<span class="orb orb-one"></span><span class="orb orb-two"></span>');
-    var label = item.sample ? 'FICTIONAL SAMPLE · NOT OPEN' : 'AUCTION OBJECT';
+    var label = item.sample
+      ? tr('product.artSampleLabel', 'FICTIONAL SAMPLE · NOT OPEN')
+      : tr('product.artAuctionLabel', 'AUCTION OBJECT');
     return '<div class="object-art ' + cls + (large ? ' large-art' : '') + '" aria-hidden="true"><span class="art-label">' + label + '</span>' + shape + '</div>';
   }
 
   function statusLabel(item) {
-    if (item.sample) return 'NOT OPEN';
-    if (item.status === 'ended') return 'ENDED';
-    if (item.status === 'open') return 'LISTED · ENTRIES OPEN SOON';
-    return 'NOT OPEN';
+    if (item.sample) return tr('status.notOpen', 'NOT OPEN');
+    if (item.status === 'ended') return tr('status.ended', 'ENDED');
+    if (item.status === 'open') return tr('status.open', 'LISTED · ENTRIES OPEN SOON');
+    return tr('status.notOpen', 'NOT OPEN');
   }
 
   function dateLabel(value, sample) {
-    if (sample || !value) return 'Not scheduled';
+    if (sample || !value) return tr('status.notScheduled', 'Not scheduled');
+    if (i18n && typeof i18n.formatDate === 'function') {
+      var localized = i18n.formatDate(value);
+      if (localized) return localized;
+    }
     var date = new Date(value);
-    return isNaN(date.getTime()) ? 'Not scheduled' : date.toLocaleString();
+    return isNaN(date.getTime()) ? tr('status.notScheduled', 'Not scheduled') : date.toLocaleString();
   }
 
   function render(items) {
     if (!Array.isArray(items)) return;
+    currentItems = items;
     if (!items.length) {
-      grid.innerHTML = '<p class="empty-catalog">No objects are listed right now.</p>';
+      grid.innerHTML = '<p class="empty-catalog">' + escapeHTML(tr('catalog.empty', 'No objects are listed right now.')) + '</p>';
       details.textContent = '';
       return;
     }
-    grid.innerHTML = items.map(function (item) {
+    grid.innerHTML = items.map(function (raw) {
+      var item = localize(raw);
       var label = statusLabel(item);
-      var aria = item.sample ? ', fictional sample, not open' : ', ' + label.toLowerCase();
-      return '<article class="object-card"><a class="object-card-link" href="#object-' + encodeURIComponent(item.id) + '" aria-label="View ' + escapeHTML(item.name) + escapeHTML(aria) + '">' + art(item, false) + '<div class="card-copy"><div class="card-top"><span>' + (item.sample ? 'FICTIONAL SAMPLE' : 'AUCTION OBJECT') + '</span><span>' + escapeHTML(label) + '</span></div><h3>' + escapeHTML(item.name) + '</h3><p>' + escapeHTML(item.description) + '</p><div class="card-facts"><span>Base price<strong>' + number(item.basePriceToman) + '</strong></span><span>Entry fee<strong>' + number(item.entryFeeToman) + '</strong></span></div><span class="text-link">View details ↗</span></div></a></article>';
+      var aria = item.sample
+        ? tr('product.ariaSample', ', fictional sample, not open')
+        : tr('product.ariaStatus', ', {status}', { status: label.toLowerCase() });
+      var viewLabel = tr('card.view', 'View {name}{status}', { name: item.name, status: aria });
+      var sampleLabel = item.sample ? tr('product.sampleLabel', 'FICTIONAL SAMPLE') : tr('product.auctionLabel', 'AUCTION OBJECT');
+      return '<article class="object-card" data-morph-node="vessel-' + encodeURIComponent(item.id) + '">' + cornerAnchors
+        + '<a class="object-card-link" href="#object-' + encodeURIComponent(item.id) + '" aria-label="' + escapeHTML(viewLabel) + '">' + art(item, false) + '<div class="card-copy"><div class="card-top"><span>' + escapeHTML(sampleLabel) + '</span><span>' + escapeHTML(label) + '</span></div><h3><bdi>' + escapeHTML(item.name) + '</bdi></h3><p><bdi>' + escapeHTML(item.description) + '</bdi></p><div class="card-facts"><span>' + escapeHTML(tr('card.basePrice', 'Base price')) + '<strong><bdi>' + escapeHTML(number(item.basePriceToman)) + '</bdi></strong></span><span>' + escapeHTML(tr('card.entryFee', 'Entry fee')) + '<strong><bdi>' + escapeHTML(number(item.entryFeeToman)) + '</bdi></strong></span></div><span class="text-link">' + escapeHTML(tr('card.viewDetails', 'View details ↗')) + '</span></div></a></article>';
     }).join('');
 
-    details.innerHTML = items.map(function (item) {
+    details.innerHTML = items.map(function (raw) {
+      var item = localize(raw);
       var specs = Object.keys(item.specifications || {}).map(function (key) {
-        return '<div><dt>' + escapeHTML(key) + '</dt><dd>' + escapeHTML(item.specifications[key]) + '</dd></div>';
+        return '<div><dt><bdi>' + escapeHTML(key) + '</bdi></dt><dd><bdi>' + escapeHTML(item.specifications[key]) + '</bdi></dd></div>';
       }).join('');
-      var status = item.sample ? 'Fictional sample · entries not open' : statusLabel(item);
-      var note = item.sample ? 'This fictional sample is not a live auction. No countdown is shown.' : 'The entry and payment flow is not connected yet. Entries open soon.';
+      var status = item.sample ? tr('detail.sampleStatus', 'Fictional sample · entries not open') : statusLabel(item);
+      var note = item.sample
+        ? tr('detail.sampleNote', 'This fictional sample is not a live auction. No countdown is shown.')
+        : tr('detail.connectedNote', 'The entry and payment flow is not connected yet. Entries open soon.');
       var localTest = !item.sample && item.status === 'open' && ['localhost', '127.0.0.1'].indexOf(window.location.hostname) !== -1
-        ? '<button class="button button-muted" type="button" data-test-start="' + escapeHTML(item.id) + '">Start local test checkout</button><p class="fine-print">Local simulator only · no real payment or personal data.</p><div class="test-payment-result" aria-live="polite"></div>'
-        : '<a class="button button-muted" href="#join">Entries open soon</a>';
-      return '<section class="item-detail" id="object-' + encodeURIComponent(item.id) + '" aria-labelledby="title-' + encodeURIComponent(item.id) + '"><a class="breadcrumb" href="#products">← Back to objects</a><div class="item-layout">' + art(item, true) + '<div class="item-copy"><p class="eyebrow">' + (item.sample ? 'FICTIONAL SAMPLE · NOT OPEN' : 'AUCTION OBJECT') + '</p><h2 id="title-' + encodeURIComponent(item.id) + '">' + escapeHTML(item.name) + '</h2><p class="lead">' + escapeHTML(item.description) + '</p><dl class="fact-list"><div><dt>Status</dt><dd>' + escapeHTML(status) + '</dd></div><div><dt>Base price</dt><dd>' + number(item.basePriceToman) + '</dd></div><div><dt>Entry fee</dt><dd>' + number(item.entryFeeToman) + '</dd></div><div><dt>Opens</dt><dd>' + escapeHTML(dateLabel(item.opensAt, item.sample)) + '</dd></div><div><dt>Closes</dt><dd>' + escapeHTML(dateLabel(item.closesAt, item.sample)) + '</dd></div></dl><p class="fine-print">' + escapeHTML(note) + '</p>' + localTest + '<dl class="spec-list">' + specs + '</dl></div></div></section>';
+        ? '<button class="button button-muted" type="button" data-test-start="' + escapeHTML(item.id) + '">' + escapeHTML(tr('detail.localCheckout', 'Start local test checkout')) + '</button><p class="fine-print">' + escapeHTML(tr('detail.localFinePrint', 'Local simulator only · no real payment or personal data.')) + '</p><div class="test-payment-result" aria-live="polite"></div>'
+        : '<a class="button button-muted" href="#join">' + escapeHTML(tr('detail.entriesSoon', 'Entries open soon')) + '</a>';
+      var eyebrow = item.sample ? tr('product.artSampleLabel', 'FICTIONAL SAMPLE · NOT OPEN') : tr('product.artAuctionLabel', 'AUCTION OBJECT');
+      return '<section class="item-detail" id="object-' + encodeURIComponent(item.id) + '" aria-labelledby="title-' + encodeURIComponent(item.id) + '" data-morph-node="detail-' + encodeURIComponent(item.id) + '">' + cornerAnchors + '<a class="breadcrumb" href="#products">' + escapeHTML(tr('detail.back', '← Back to objects')) + '</a><div class="item-layout">' + art(item, true) + '<div class="item-copy"><p class="eyebrow">' + escapeHTML(eyebrow) + '</p><h2 id="title-' + encodeURIComponent(item.id) + '"><bdi>' + escapeHTML(item.name) + '</bdi></h2><p class="lead"><bdi>' + escapeHTML(item.description) + '</bdi></p><dl class="fact-list"><div><dt>' + escapeHTML(tr('detail.status', 'Status')) + '</dt><dd><bdi>' + escapeHTML(status) + '</bdi></dd></div><div><dt>' + escapeHTML(tr('detail.basePrice', 'Base price')) + '</dt><dd><bdi>' + escapeHTML(number(item.basePriceToman)) + '</bdi></dd></div><div><dt>' + escapeHTML(tr('detail.entryFee', 'Entry fee')) + '</dt><dd><bdi>' + escapeHTML(number(item.entryFeeToman)) + '</bdi></dd></div><div><dt>' + escapeHTML(tr('detail.opens', 'Opens')) + '</dt><dd><bdi>' + escapeHTML(dateLabel(item.opensAt, item.sample)) + '</bdi></dd></div><div><dt>' + escapeHTML(tr('detail.closes', 'Closes')) + '</dt><dd><bdi>' + escapeHTML(dateLabel(item.closesAt, item.sample)) + '</bdi></dd></div></dl><p class="fine-print">' + escapeHTML(note) + '</p>' + localTest + '<dl class="spec-list">' + specs + '</dl></div></div></section>';
     }).join('');
   }
 
@@ -124,18 +199,65 @@
     });
   }
 
+  // Managed Site Mode. The owner switches this in the admin panel and the value is stored in the site database, so
+  // no redeploy and no edit of this bundle is ever needed to open or close the public site. Only the exact string
+  // 'coming_soon' changes what is rendered: an absent field, an unknown value, a failed request or a browser that
+  // never runs this script all keep the delivered full site, which is the behaviour the site had before the
+  // setting existed.
+  function applySiteMode(value) {
+    if (value !== 'coming_soon') return;
+    var announcement = document.getElementById('coming-soon');
+    if (!announcement || !document.body || !document.body.classList) return;
+    document.body.classList.add('is-coming-soon');
+    announcement.hidden = false;
+    siteClosed = true;
+    currentItems = null;
+    // The inline sample cards exist so the published page shows a catalog before the API answers. Behind a closed
+    // site they would be fictional products, hidden only by a stylesheet: a visitor who disables CSS, a crawler that
+    // reads the rendered DOM, or a later edit to the hiding rules would all reveal them. The markup is removed
+    // instead, and the real catalog is re-rendered by the caller whenever the mode is not closed.
+    ['product-grid', 'product-details'].forEach(function (id) {
+      var node = document.getElementById(id);
+      if (node) node.innerHTML = '';
+    });
+    // The hero disc invites the visitor into the catalog, which this mode hides, so it points at the notice instead.
+    var disc = document.querySelector('.landing__disc');
+    if (disc && disc.getAttribute('href') === '#products') {
+      disc.setAttribute('href', '#coming-soon');
+      disc.setAttribute('aria-label', tr('landing.statusAria', 'Zarbang — collection status'));
+    }
+    // A shared deep link points at a section that is now hidden, so it is rewritten to the top of the page instead of
+    // leaving the visitor on an empty scroll position.
+    var hash = window.location.hash;
+    if (hash && hash !== '#main' && window.history && window.history.replaceState) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search + '#main');
+    }
+  }
+
   render(fallback);
   if (window.location.protocol !== 'file:') {
     loadEnamadSettings();
     var endpoint = apiUrl();
     if (endpoint) {
       requestJson(endpoint, 3500).then(function (payload) {
+        applySiteMode(payload && payload.siteMode);
         var products = validApiProducts(payload);
         if (products.length) render(products);
       }).catch(function () {
         if (window.console && window.console.warn) window.console.warn('Zarbang catalog API unavailable; keeping the local sample catalog.');
       });
     }
+  }
+
+  if (i18n && typeof i18n.onLanguageChange === 'function') {
+    i18n.onLanguageChange(function () {
+      if (siteClosed) return;
+      if (currentItems) render(currentItems);
+      var disc = document.querySelector('.landing__disc');
+      if (disc && disc.getAttribute('href') === '#products') {
+        disc.setAttribute('aria-label', tr('landing.aria', 'Zarbang — explore objects'));
+      }
+    });
   }
 
   var form = document.getElementById('join-form');
@@ -159,27 +281,29 @@
       ? target.parentNode : target.parentNode.querySelector('.test-payment-result');
     if (slug) {
       target.disabled = true;
-      result.textContent = 'Creating a local test order…';
+      result.textContent = tr('payment.creating', 'Creating a local test order…');
       publicPost('/test-payments', { productSlug: slug }).then(function (order) {
         pendingTestPayment = order;
-        result.innerHTML = 'Test order ' + escapeHTML(order.reference) + ' · ' + number(order.amountToman) + ' <button class="button button-muted" type="button" data-test-outcome="success">Simulate success</button> <button class="button button-muted" type="button" data-test-outcome="failure">Simulate failure</button>';
-      }).catch(function () { result.textContent = 'Local simulator unavailable. No payment was made.'; target.disabled = false; });
+        result.innerHTML = escapeHTML(tr('payment.orderPrefix', 'Test order ')) + escapeHTML(order.reference) + ' · ' + escapeHTML(number(order.amountToman)) + ' <button class="button button-muted" type="button" data-test-outcome="success">' + escapeHTML(tr('payment.simulateSuccess', 'Simulate success')) + '</button> <button class="button button-muted" type="button" data-test-outcome="failure">' + escapeHTML(tr('payment.simulateFailure', 'Simulate failure')) + '</button>';
+      }).catch(function () { result.textContent = tr('payment.unavailable', 'Local simulator unavailable. No payment was made.'); target.disabled = false; });
     } else if (outcome && pendingTestPayment) {
       target.disabled = true;
       publicPost('/test-payments/' + encodeURIComponent(pendingTestPayment.orderId) + '/complete', { outcome: outcome, callbackToken: pendingTestPayment.callbackToken }).then(function (done) {
-        result.textContent = 'Local test result: ' + done.status + ' · reference ' + pendingTestPayment.reference;
+        result.textContent = tr('payment.resultPrefix', 'Local test result: ') + done.status + tr('payment.reference', ' · reference ') + pendingTestPayment.reference;
         pendingTestPayment = null;
-      }).catch(function () { result.textContent = 'Test verification failed. No real payment was made.'; target.disabled = false; });
+      }).catch(function () { result.textContent = tr('payment.verifyFailed', 'Test verification failed. No real payment was made.'); target.disabled = false; });
     }
   });
   form.addEventListener('submit', function (event) {
     event.preventDefault();
     var message = document.getElementById('form-message');
     if (!form.checkValidity()) {
-      message.textContent = 'Please correct the highlighted fields. No information has been sent or saved.';
+      message.textContent = tr('join.invalidMessage', 'Please correct the highlighted fields. No information has been sent or saved.');
+      if (message.setAttribute) message.setAttribute('data-i18n', 'join.invalidMessage');
       form.reportValidity();
       return;
     }
-    message.textContent = 'Entries open soon. This preview does not send or save your information.';
+    message.textContent = tr('join.previewMessage', 'Entries open soon. This preview does not send or save your information.');
+    if (message.setAttribute) message.setAttribute('data-i18n', 'join.previewMessage');
   });
 }());

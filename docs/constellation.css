@@ -1,0 +1,732 @@
+/* Zarbang constellation system — the two-tone dotted-matrix particle language, the star-to-UI morph stages, and the
+   layout of the standalone coming-soon notice. Loaded by index.html and coming-soon.html; nothing here depends on a
+   library, a build step or an inline style, because the public origin ships a strict CSP without inline scripts and
+   the notice must stay readable when JavaScript never runs.
+   Two rules make this safe to stand under the whole site:
+     1. [data-morph-node] renders its FINAL (material) look with no state attribute at all, so a visitor whose browser
+        never runs constellation.js sees the complete page. The engine adds data-morph-state="scatter" as its first
+        action, and the choreography then walks each node scatter -> blueprint -> material.
+     2. Every animated property here is either a transform/opacity on a compositor-friendly element or a canvas draw,
+        and prefers-reduced-motion removes the motion while keeping the same final appearance. */
+
+:root {
+  --bg-obsidian: #101318;
+  --bg-surface: rgba(20, 25, 34, 0.72);
+  --bg-surface-hover: rgba(27, 33, 45, 0.85);
+  --bg-surface-flat: #171c25;
+  --dot-white: #f3f4f6;
+  --dot-gold: #d8b878;
+  --dot-gold-dim: rgba(216, 184, 120, 0.25);
+  --mesh-gold: rgba(216, 184, 120, 0.34);
+  --mesh-silver: rgba(243, 244, 246, 0.22);
+  --text-primary: #f3f4f6;
+  --text-secondary: #98a2b3;
+  --text-muted: #667085;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-gold: rgba(216, 184, 120, 0.32);
+  --ease-morph: cubic-bezier(0.16, 1, 0.3, 1);
+  --morph-duration: 0.9s;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* ---------- 1. The viewport layers: canvas starfield + nebula glow ---------- */
+
+/* The canvas is fixed and behind everything, so it never intercepts a click and never becomes a containing block for
+   the Enamad seal, which must stay a direct child of <body> with no transformed ancestor. */
+#constellation-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.ambient-nebula {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 50% 14%, rgba(216, 184, 120, 0.07) 0%, transparent 45%),
+    radial-gradient(circle at 20% 60%, rgba(120, 145, 216, 0.04) 0%, transparent 50%),
+    radial-gradient(circle at 80% 75%, rgba(216, 184, 120, 0.04) 0%, transparent 50%);
+}
+
+/* Content sits above the field. On the main site the sections are transparent, so the stars read through them. The
+   footer is a sibling of <main> there, so it needs the same lift. */
+main,
+.site-footer {
+  position: relative;
+  z-index: 1;
+}
+
+/* ---------- 2. Morph nodes: the three stages of one container ---------- */
+
+[data-morph-node] {
+  position: relative;
+  transition:
+    opacity var(--morph-duration) var(--ease-morph),
+    transform var(--morph-duration) var(--ease-morph),
+    background-color var(--morph-duration) var(--ease-morph),
+    border-color var(--morph-duration) var(--ease-morph),
+    box-shadow var(--morph-duration) var(--ease-morph);
+}
+
+/* Stage 1 — the container is still a loose cluster of stars: barely there, pushed down, no surface of its own. */
+[data-morph-node][data-morph-state="scatter"] {
+  opacity: 0.08;
+  transform: translateY(18px) scale(0.96);
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  pointer-events: none;
+}
+
+/* Stage 2 — the blueprint: a dashed wireframe with corner nodes lit, as if the mesh has just been surveyed. */
+[data-morph-node][data-morph-state="blueprint"] {
+  opacity: 0.72;
+  transform: translateY(0) scale(1);
+  background-color: rgba(16, 19, 24, 0.15) !important;
+  border-color: rgba(216, 184, 120, 0.35) !important;
+  border-style: dashed !important;
+  box-shadow: inset 0 0 24px rgba(216, 184, 120, 0.04) !important;
+}
+
+/* Stage 3 — material: the container is itself again. The rule is written out so the end state is explicit, and so a
+   node that was staged keeps its look after the choreography finishes instead of reverting. */
+[data-morph-node][data-morph-state="material"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+/* Corner constellation dots: the visible join between the particle field and the container it settled into. */
+.constellation-anchor {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--dot-gold);
+  box-shadow: 0 0 8px var(--dot-gold);
+  pointer-events: none;
+  opacity: 0.85;
+  transition: opacity 0.8s ease, transform 0.8s var(--ease-morph);
+}
+.constellation-anchor.tl { top: -2px; left: -2px; }
+.constellation-anchor.tr { top: -2px; right: -2px; background: var(--dot-white); box-shadow: 0 0 8px var(--dot-white); }
+.constellation-anchor.bl { bottom: -2px; left: -2px; background: var(--dot-white); box-shadow: 0 0 8px var(--dot-white); }
+.constellation-anchor.br { bottom: -2px; right: -2px; }
+
+[data-morph-node][data-morph-state="scatter"] .constellation-anchor { opacity: 0; }
+[data-morph-node][data-morph-state="blueprint"] .constellation-anchor { opacity: 1; transform: scale(1.4); }
+
+/* ---------- 3. Frosted-obsidian material for the main site's containers ---------- */
+
+/* Only the surfaces the owner named — cards, editorial blocks, the process steps and the form — gain the glass
+   treatment, and each keeps its existing geometry: the published layout is not re-cut, it is relit. */
+.object-card,
+.item-detail,
+.steps li,
+.join-form,
+.page-section .section-heading {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 14px;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* A card clips its own artwork to the rounded frame, so its corner nodes are seated inside the border instead of
+   straddling it the way every other morph container does. */
+.object-card .constellation-anchor.tl { top: 6px; left: 6px; }
+.object-card .constellation-anchor.tr { top: 6px; right: 6px; }
+.object-card .constellation-anchor.bl { bottom: 6px; left: 6px; }
+.object-card .constellation-anchor.br { bottom: 6px; right: 6px; }
+
+/* Older Chromium has no backdrop-filter: the panel becomes opaque instead of transparent-without-blur, which keeps the
+   text contrast the same rather than dropping the words onto the starfield. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .object-card,
+  .item-detail,
+  .steps li,
+  .join-form,
+  .page-section .section-heading {
+    background: var(--bg-surface-flat);
+  }
+}
+
+.object-card:hover,
+.object-card:focus-within {
+  border-color: var(--border-gold);
+  background: var(--bg-surface-hover);
+  transform: translateY(-3px);
+}
+
+.steps li:hover {
+  border-color: var(--border-gold);
+  transform: translateY(-2px);
+}
+
+.join-form {
+  padding: 22px;
+}
+
+.join-form input:not([type=radio]),
+.join-form textarea {
+  background: rgba(10, 13, 18, 0.6);
+  border-color: var(--border-hairline);
+}
+
+.join-form input:not([type=radio]):focus,
+.join-form textarea:focus {
+  border-color: var(--border-gold);
+}
+
+/* ---------- 4. The brand anchor: the dotted matrix with its orbital ring ---------- */
+
+.logo-orbit-stage {
+  position: relative;
+  width: 288px;
+  height: 268px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.8s var(--ease-morph);
+}
+
+.logo-orbit-stage:hover { transform: scale(1.03); }
+
+.logo-orbit-ring {
+  position: absolute;
+  inset: -14px;
+  border-radius: 50%;
+  border: 1px dashed rgba(216, 184, 120, 0.16);
+  animation: zarbang-slow-orbit 42s linear infinite;
+  pointer-events: none;
+}
+
+.logo-orbit-ring::after {
+  content: "";
+  position: absolute;
+  top: -2.5px;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--dot-gold);
+  box-shadow: 0 0 10px var(--dot-gold);
+}
+
+/* The Coming Soon plate adds a short warm trail to its inner guide. Both pieces ride the existing slow orbit, so the
+   new light stays entirely inside this notice and does not add another animation loop or touch the public mark. */
+.is-coming-soon .logo-orbit-ring:not(.logo-orbit-ring--outer)::before {
+  content: "";
+  position: absolute;
+  top: -0.5px;
+  left: calc(50% - 15px);
+  width: 12px;
+  height: 1px;
+  border-radius: 50%;
+  background: linear-gradient(90deg, transparent, rgba(216, 184, 120, 0.68));
+  box-shadow: 0 0 5px rgba(216, 184, 120, 0.28);
+}
+
+.is-coming-soon .logo-orbit-ring:not(.logo-orbit-ring--outer)::after {
+  top: -2px;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 4px;
+  background: #f2dfae;
+  box-shadow: 0 0 5px 1px rgba(216, 184, 120, 0.55), 0 0 11px rgba(216, 184, 120, 0.42);
+}
+
+@keyframes zarbang-slow-orbit {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* The outer guide: a wider, fainter ring walking the opposite way, carrying the rare silver star. The notice's
+   markup is the only place this element exists, and the override uses animation longhands so the reduced-motion
+   cancellation of the base ring's animation-name still stops both guides. */
+.logo-orbit-ring--outer {
+  inset: -46px;
+  border-color: rgba(243, 244, 246, 0.10);
+  animation-duration: 64s;
+  animation-direction: reverse;
+}
+
+.logo-orbit-ring--outer::after {
+  top: -1.75px;
+  width: 3.5px;
+  height: 3.5px;
+  background: var(--dot-white);
+  box-shadow: 0 0 9px rgba(243, 244, 246, 0.85);
+}
+
+/* The ripple the logo click plays: each circle carries its own delay, computed from its distance to the emblem
+   centre, so the pulse reads as a wave crossing the matrix rather than a blink. */
+.landing__logo circle {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 0.7s var(--ease-morph), opacity 0.7s ease;
+}
+
+.landing__logo.is-rippling circle {
+  transform: scale(1.85);
+  opacity: 0.45;
+  transition-duration: 0.28s;
+}
+
+/* The bands are tagged by constellation.js with data-ripple (distance from the emblem centre, 0 = nearest) and the
+   delay lives here, because a strict style-src CSP does not permit the script to write style attributes anyway. */
+.landing__logo.is-rippling circle[data-ripple="1"] { transition-delay: 0.05s; }
+.landing__logo.is-rippling circle[data-ripple="2"] { transition-delay: 0.10s; }
+.landing__logo.is-rippling circle[data-ripple="3"] { transition-delay: 0.15s; }
+.landing__logo.is-rippling circle[data-ripple="4"] { transition-delay: 0.20s; }
+.landing__logo.is-rippling circle[data-ripple="5"] { transition-delay: 0.25s; }
+.landing__logo.is-rippling circle[data-ripple="6"] { transition-delay: 0.30s; }
+.landing__logo.is-rippling circle[data-ripple="7"] { transition-delay: 0.35s; }
+
+/* ---------- 5. The standalone notice (coming-soon.html): the Star Plate ---------- */
+
+/* Everything below is scoped to .standalone so it cannot reach the published page, which keeps its own footer,
+   eyebrow and heading rules from public.css. The notice is composed as one astronomical plate: the dotted emblem
+   sits at the centre of the orbital guides, and the content hangs beneath it as a single descending constellation
+   chain — a plumb thread, three star points at increasing orbital distances, and no panels. */
+
+body.is-coming-soon {
+  background-color: var(--bg-obsidian);
+  color: var(--text-primary);
+  overflow-x: hidden;
+}
+
+/* The plate's atmosphere: a warmer, higher wash than the shared nebula, centred on the emblem. The variant class
+   is declared only in the notice's markup, so the published page keeps its own sky unchanged. */
+.ambient-nebula--plate {
+  background:
+    radial-gradient(560px circle at 50% 21%, rgba(216, 184, 120, 0.10) 0%, transparent 68%),
+    radial-gradient(circle at 50% 14%, rgba(216, 184, 120, 0.05) 0%, transparent 45%),
+    radial-gradient(circle at 84% 66%, rgba(216, 184, 120, 0.03) 0%, transparent 50%),
+    radial-gradient(circle at 12% 72%, rgba(120, 145, 216, 0.03) 0%, transparent 50%);
+}
+
+.standalone {
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 1040px;
+  margin-inline: auto;
+  padding: 3.25rem 1.5rem 4rem;
+  text-align: start;
+}
+
+.brand-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  width: 100%;
+  margin-bottom: 3.75rem;
+}
+
+/* The published disc sizes .landing__logo to 76% of a 320px stage; the notice owns its own stage instead, so the
+   same matrix anchors the top of the page as the plate's centre. The warm glow is deliberately not restated here:
+   it belongs to the shared mark in logo-dots.css, and a second value would make the notice's logo differ from the
+   published one. */
+.standalone .landing__logo {
+  width: 100%;
+  height: 100%;
+}
+
+.standalone__mark {
+  margin: 0.5rem 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  letter-spacing: 0.36em;
+  text-transform: uppercase;
+  color: var(--dot-gold);
+}
+
+.standalone__tag {
+  margin: 0.35rem 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--dot-gold);
+}
+
+.standalone .page-section {
+  width: 100%;
+  padding-block: 0;
+  border-block-start: 0;
+}
+
+/* A transparent hairline gives every notice container a surface the survey stage can engrave: the generic
+   blueprint rule paints it dashed gold with !important, and it melts back to nothing in the material stage. */
+.standalone [data-morph-node] {
+  border: 1px solid transparent;
+}
+
+/* The survey heading: no panel and no glass — the words stand directly on the obsidian. The morph anchors keep
+   marking the region the choreography surveys, and the canvas guides pass behind the type. */
+.standalone .section-heading {
+  max-width: 100%;
+  width: 100%;
+  padding: 0;
+  border-radius: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  margin-block-end: 0;
+}
+
+.standalone .section-heading h1,
+.standalone .section-heading h2 {
+  margin: 0 0 1.5rem;
+  max-width: 18ch;
+  font-size: clamp(2.45rem, 5.6vw, 3.9rem);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.07;
+  color: var(--text-primary);
+}
+
+/* The lede steps to the right of the headline, the way a plate captions its figure. */
+.standalone .section-heading p {
+  max-width: 46ch;
+  margin: 0;
+  margin-inline-start: clamp(0rem, 21vw, 14rem);
+  color: var(--text-secondary);
+  font-size: 1.04rem;
+  line-height: 1.8;
+}
+
+.standalone .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0 0 1.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 400;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--dot-gold);
+}
+
+/* One leading rule, not a bracket pair: the asymmetry starts here. */
+.standalone .eyebrow::before {
+  content: "";
+  width: 26px;
+  height: 1px;
+  background: var(--border-gold);
+}
+
+/* The constellation chain: three notes hanging from one plumb thread, each at a further orbital distance than
+   the one before it — the note's offset is its distance from the centre. No cards, no glass: a star on the
+   thread, an index, and the words. */
+.standalone .coming-soon__notes {
+  list-style: none;
+  position: relative;
+  width: 100%;
+  margin: 4.25rem 0 0;
+  padding: 0;
+}
+
+.standalone .coming-soon__notes::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 4px;
+  top: 0.4rem;
+  bottom: 0.4rem;
+  width: 1px;
+  background: linear-gradient(180deg,
+    rgba(216, 184, 120, 0.45),
+    rgba(216, 184, 120, 0.18) 62%,
+    rgba(216, 184, 120, 0.04));
+}
+
+.standalone .coming-soon__notes li {
+  --note-indent: 2.5rem;
+  position: relative;
+  max-width: 38rem;
+  padding-block: 0 3.25rem;
+  padding-inline: calc(1.7rem + var(--note-indent)) 0;
+  background: transparent;
+}
+
+.standalone .coming-soon__notes li:nth-child(2) { --note-indent: 6.5rem; }
+.standalone .coming-soon__notes li:nth-child(3) { --note-indent: 10.5rem; padding-block-end: 0.5rem; }
+
+/* The chain's own star sits on the thread; the four survey anchors of the container stay in the markup for the
+   choreography but recede here, so the note reads as a point on a line rather than a framed card. */
+.note-star {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0.42rem;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--dot-gold);
+  box-shadow: 0 0 10px rgba(216, 184, 120, 0.75), 0 0 26px rgba(216, 184, 120, 0.22);
+  transition: transform 0.8s var(--ease-morph), box-shadow 0.8s var(--ease-morph);
+}
+
+.standalone .coming-soon__notes .constellation-anchor { opacity: 0; }
+
+.standalone .coming-soon__notes li[data-morph-state="blueprint"] .note-star {
+  transform: scale(1.7);
+  box-shadow: 0 0 14px rgba(216, 184, 120, 0.95), 0 0 42px rgba(216, 184, 120, 0.4);
+}
+
+.note-orbit-index {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.2em;
+  color: var(--dot-gold);
+}
+
+.note-orbit-index::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, var(--border-gold), transparent);
+}
+
+[dir="rtl"] .note-orbit-index::after {
+  background: linear-gradient(270deg, var(--border-gold), transparent);
+}
+
+.note-text {
+  display: block;
+  max-width: 38ch;
+  margin-top: 0.6rem;
+  font-size: 1.02rem;
+  line-height: 1.7;
+  color: var(--text-primary);
+}
+
+/* The closing status: a fine engraved strip instead of a pill. */
+.standalone .coming-soon__status {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.9rem;
+  max-width: 100%;
+  margin: 1.75rem 0 0;
+  padding: 1.15rem 0 0;
+  border-radius: 0;
+  border: 1px solid transparent;
+  border-block-start: 1px solid var(--border-hairline);
+  background: transparent;
+  font-size: 0.94rem;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  text-align: start;
+}
+
+.status-beacon {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  margin-top: 0.5rem;
+  border-radius: 50%;
+  background: var(--dot-gold);
+  box-shadow: 0 0 12px var(--dot-gold);
+  animation: zarbang-pulse-beacon 2.6s ease-in-out infinite;
+}
+
+@keyframes zarbang-pulse-beacon {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.25); }
+}
+
+/* The while-closed links: quiet mono entries with a single star each, underlined only on approach. */
+.standalone .coming-soon__links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 2.25rem;
+  margin: 2.25rem 0 0;
+}
+
+.standalone .coming-soon__links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.25rem 0;
+  border-radius: 0;
+  border: 1px solid transparent;
+  border-block-end: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  letter-spacing: 0.06em;
+  text-decoration: none;
+  transition: color 0.3s ease, border-color 0.3s ease;
+}
+
+.standalone .coming-soon__links a::before {
+  content: "";
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--dot-gold);
+  opacity: 0.65;
+}
+
+.standalone .coming-soon__links a:hover,
+.standalone .coming-soon__links a:focus-visible {
+  color: var(--dot-gold);
+  border-block-end-color: var(--border-gold);
+}
+
+.standalone .site-footer {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 1rem;
+  margin-top: 4.5rem;
+  padding-top: 2rem;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.standalone .footer-mark {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  letter-spacing: 0.3em;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.standalone .site-footer nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1.25rem;
+}
+
+.standalone .site-footer nav a {
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  text-decoration: none;
+  transition: color 0.25s ease;
+}
+
+.standalone .site-footer nav a:hover { color: var(--dot-gold); }
+
+.standalone .footer-note {
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+/* ---------- 6. Choreography inspector, only when ?debug=1 is in the URL ---------- */
+
+.morph-dock {
+  position: fixed;
+  bottom: 1.25rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  display: none;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: calc(100vw - 1.5rem);
+  padding: 0.4rem;
+  border-radius: 999px;
+  border: 1px solid rgba(216, 184, 120, 0.28);
+  background: rgba(13, 17, 23, 0.88);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.55);
+  overflow-x: auto;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+html.is-morph-debug .morph-dock { display: flex; }
+
+.morph-dock__btn {
+  flex: 0 0 auto;
+  padding: 0.48rem 0.85rem;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.25s ease;
+}
+
+.morph-dock__btn:hover { color: var(--text-primary); }
+
+.morph-dock__btn.is-active {
+  background: rgba(216, 184, 120, 0.16);
+  color: var(--dot-gold);
+  box-shadow: inset 0 0 0 1px rgba(216, 184, 120, 0.4);
+}
+
+.morph-dock__sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 16px;
+  margin: 0 0.15rem;
+  background: var(--border-hairline);
+}
+
+/* ---------- 7. Responsive and motion preferences ---------- */
+
+@media (max-width: 760px) {
+  .standalone .coming-soon__notes { grid-template-columns: 1fr; }
+  .object-grid { grid-template-columns: 1fr; }
+  .logo-orbit-stage { width: 190px; height: 176px; }
+  .logo-orbit-ring--outer { inset: -30px; }
+  .standalone .section-heading h1,
+  .standalone .section-heading h2 { max-width: 100%; }
+  .standalone .section-heading p { margin-inline-start: 0; }
+  .standalone .coming-soon__notes li { --note-indent: 1.25rem; padding-bottom: 2.5rem; }
+  .standalone .coming-soon__notes li:nth-child(2) { --note-indent: 3rem; }
+  .standalone .coming-soon__notes li:nth-child(3) { --note-indent: 4.75rem; padding-bottom: 0.5rem; }
+}
+
+/* Reduced motion never means "no design": the containers start and stay in the material stage, the field is drawn
+   once as a still frame, and nothing translates, orbits or pulses. */
+@media (prefers-reduced-motion: reduce) {
+  [data-morph-node] { transition: none; }
+  .logo-orbit-ring { animation: none; }
+  .status-beacon { animation: none; opacity: 1; }
+  .landing__logo circle { transition: none; }
+  .landing__logo.is-rippling circle { transform: none; opacity: 1; }
+  .note-star { transition: none; }
+  .object-card:hover,
+  .steps li:hover,
+  .logo-orbit-stage:hover { transform: none; }
+  [data-morph-node][data-morph-state="scatter"],
+  [data-morph-node][data-morph-state="blueprint"] {
+    opacity: 1;
+    transform: none;
+    border-style: solid;
+    background-color: var(--bg-surface) !important;
+    box-shadow: none !important;
+    pointer-events: auto;
+  }
+  /* The plate stands directly on the obsidian in every stage, so the published page's panel fill above must not
+     appear behind the notice's words; opacity, transform and pointer events stay as written there. */
+  .standalone [data-morph-node][data-morph-state="scatter"],
+  .standalone [data-morph-node][data-morph-state="blueprint"] {
+    border-color: transparent !important;
+    border-style: solid;
+    background-color: transparent !important;
+    box-shadow: none !important;
+  }
+}

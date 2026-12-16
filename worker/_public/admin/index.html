@@ -32,6 +32,8 @@
           <button class="nav-item" type="button" role="tab" id="nav-products" aria-controls="panel-products" aria-selected="false" data-tab="products"><span aria-hidden="true">◈</span> محصولات</button>
           <button class="nav-item" type="button" role="tab" id="nav-entries" aria-controls="panel-entries" aria-selected="false" data-tab="entries"><span aria-hidden="true">◎</span> شرکت‌کنندگان</button>
           <button class="nav-item" type="button" role="tab" id="nav-pages" aria-controls="panel-pages" aria-selected="false" data-tab="pages"><span aria-hidden="true">▤</span> محتوای سایت</button>
+          <button class="nav-item" type="button" role="tab" id="nav-content" aria-controls="panel-content" aria-selected="false" data-tab="content"><span aria-hidden="true">✎</span> مدیریت محتوای سایت</button>
+          <button class="nav-item" type="button" role="tab" id="nav-status" aria-controls="panel-status" aria-selected="false" data-tab="status"><span aria-hidden="true">◑</span> وضعیت سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-enamad" aria-controls="panel-enamad" aria-selected="false" data-tab="enamad"><span aria-hidden="true">◉</span> مدیریت اینماد</button>
           <button class="nav-item" type="button" role="tab" id="nav-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings"><span aria-hidden="true">⚙</span> تنظیمات و درگاه</button>
           <button class="nav-item" type="button" role="tab" id="nav-security" aria-controls="panel-security" aria-selected="false" data-tab="security"><span aria-hidden="true">◇</span> امنیت حساب</button>
@@ -61,7 +63,19 @@
               <input type="hidden" id="p-id">
               <label>نام محصول<input id="p-title" name="title" required maxlength="120" autocomplete="off"></label>
               <label>شناسهٔ پیوند (slug)<input id="p-slug" name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="80" dir="ltr" autocomplete="off" aria-describedby="slug-hint"><small id="slug-hint">فقط حروف کوچک لاتین، عدد و خط تیره</small></label>
-              <label class="field-wide">توضیحات<textarea id="p-description" name="description" rows="4" maxlength="3000"></textarea></label><label class="field-wide">مشخصات، هر مورد در یک خط با قالب «نام: مقدار»<textarea id="p-specs" rows="3"></textarea></label><label>ترتیب نمایش<input id="p-order" type="number" min="0" step="1" value="0"></label><label>طرح<select id="p-artwork"><option value="art-orbit">مدار</option><option value="art-fold">تاخوردگی</option><option value="art-still">سکون</option></select></label>
+              <label class="field-wide">توضیحات<textarea id="p-description" name="description" rows="4" maxlength="3000"></textarea></label><label class="field-wide">مشخصات، هر مورد در یک خط با قالب «نام: مقدار»<textarea id="p-specs" rows="3"></textarea></label>
+              <div class="field-wide translation-fields">
+                <p class="translation-hint">نام، توضیحات و مشخصات اصلی بالا مرجع و جایگزین هستند. ترجمه‌ها اختیاری‌اند؛ اگر زبانی ترجمه نداشته باشد، همان محتوای اصلی نمایش داده می‌شود.</p>
+                <div class="form-grid translation-grid">
+                  <label>نام فارسی (اختیاری)<input id="p-title-fa" maxlength="120" autocomplete="off"></label>
+                  <label>نام انگلیسی (اختیاری)<input id="p-title-en" maxlength="120" dir="ltr" autocomplete="off"></label>
+                  <label>توضیحات فارسی (اختیاری)<textarea id="p-description-fa" rows="2" maxlength="5000"></textarea></label>
+                  <label>توضیحات انگلیسی (اختیاری)<textarea id="p-description-en" rows="2" maxlength="5000" dir="ltr"></textarea></label>
+                  <label>مشخصات فارسی (اختیاری)<textarea id="p-specs-fa" rows="2"></textarea></label>
+                  <label>مشخصات انگلیسی (اختیاری)<textarea id="p-specs-en" rows="2" dir="ltr"></textarea></label>
+                </div>
+              </div>
+              <label>ترتیب نمایش<input id="p-order" type="number" min="0" step="1" value="0"></label><label>طرح<select id="p-artwork"><option value="art-orbit">مدار</option><option value="art-fold">تاخوردگی</option><option value="art-still">سکون</option></select></label>
               <label>قیمت پایه (تومان)<input id="p-base" name="basePriceToman" type="number" min="0" step="1" required inputmode="numeric"></label>
               <label>هزینهٔ ورود (تومان)<input id="p-fee" name="entryFeeToman" type="number" min="0" step="1" required inputmode="numeric"></label>
               <label>زمان آغاز<input id="p-opens" name="opensAt" type="datetime-local"></label>
@@ -113,10 +127,59 @@
           <div class="info-callout"><span aria-hidden="true">i</span><p>متن قواعد، حریم خصوصی و بازپرداخت همچنان جای‌نگهدار است تا مالک محتوای نهایی را ارائه کند.</p></div>
         </section>
 
+        <section class="page-panel" id="panel-content" role="tabpanel" aria-labelledby="nav-content" hidden>
+          <div class="page-heading"><div><p class="eyebrow">متن‌های بازدیدکننده</p><h1>مدیریت محتوای سایت</h1><p class="muted">تیترها و متن‌های دو صفحهٔ عمومی، جدا برای فارسی و انگلیسی. بدون تغییر فایل و بدون انتشار دوباره اعمال می‌شود.</p></div><div class="heading-actions"><span class="content-summary" id="content-summary" role="status" aria-live="polite">در حال بارگذاری متن‌ها…</span><button class="button button-subtle" type="button" id="revert-content" disabled>بازگرداندن تغییرات ذخیره‌نشده</button><button class="button button-primary" type="button" id="save-content" disabled>ذخیرهٔ متن‌ها</button></div></div>
+          <div class="settings-grid content-layout">
+            <section class="surface settings-card content-card" aria-labelledby="content-groups-title">
+              <div class="section-heading"><div><h2 id="content-groups-title">گروه‌های محتوایی</h2><p class="muted">فیلدها بر پایهٔ صفحه و بخش دسته‌بندی شده‌اند. خالی‌گذاشتن یک فیلد یعنی همان متن پیش‌فرض نسخه نمایش داده می‌شود.</p></div><span class="settings-icon" aria-hidden="true">✎</span></div>
+              <p class="content-status" id="content-status" role="status" aria-live="polite">در حال بارگذاری متن‌ها…</p>
+              <div class="content-tabs" role="tablist" aria-label="انتخاب صفحهٔ محتوایی">
+                <button class="content-tab is-active" type="button" role="tab" id="content-tab-main" data-content-page="main" aria-controls="content-group-main" aria-selected="true">صفحهٔ اصلی سایت</button>
+                <button class="content-tab" type="button" role="tab" id="content-tab-notice" data-content-page="notice" aria-controls="content-group-notice" aria-selected="false" tabindex="-1">صفحهٔ به‌زودی</button>
+              </div>
+              <div class="content-groups" id="content-groups"></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="page-panel" id="panel-status" role="tabpanel" aria-labelledby="nav-status" hidden>
+          <div class="page-heading"><div><p class="eyebrow">نمایش عمومی</p><h1>وضعیت سایت</h1><p class="muted">انتخاب کنید بازدیدکننده کدام نسخه را ببیند. این انتخاب در پایگاه دادهٔ سایت ذخیره می‌شود و با هر بار ورود به پنل از سرور خوانده می‌شود.</p></div><button class="button button-subtle" type="button" id="refresh-site-mode">تازه‌سازی</button></div>
+          <div class="settings-grid">
+            <section class="surface settings-card mode-card" aria-labelledby="mode-current-title">
+              <div class="section-heading"><div><h2 id="mode-current-title">وضعیت ذخیره‌شده</h2><p class="muted">همین مقدار اکنون روی سرور فعال است.</p></div><span class="settings-icon" aria-hidden="true">◎</span></div>
+              <p class="mode-current"><span class="mode-pill" id="site-mode-current">در حال خواندن…</span></p>
+              <p class="mode-since" id="site-mode-saved">—</p>
+              <p class="mode-warning" id="site-mode-warning" role="alert" hidden>مقدار ذخیره‌شده در این نسخه شناخته‌شده نیست. سایت تا زمانی که یک وضعیت معتبر ذخیره نکنید، همان نسخهٔ کامل را نمایش می‌دهد.</p>
+              <p class="security-hint">وضعیت پیش‌فرض «سایت کامل» است؛ یعنی پایگاه‌داده‌ای که هرگز این تنظیم را ننوشته دقیقاً مثل پیش از این قابلیت رفتار می‌کند.</p>
+            </section>
+            <section class="surface settings-card" aria-labelledby="mode-change-title">
+              <div class="section-heading"><div><h2 id="mode-change-title">تغییر وضعیت</h2><p class="muted">پیش از اعمال، تأیید خواسته می‌شود.</p></div><span class="settings-icon" aria-hidden="true">⇄</span></div>
+              <fieldset class="mode-options">
+                <legend>بازدیدکننده کدام نسخه را ببیند؟</legend>
+                <label class="mode-option"><input type="radio" name="site-mode" id="mode-full-site" value="full_site"><span><strong>سایت کامل</strong><small>نسخهٔ کنونی زربانگ: معرفی مجموعه، فهرست محصولات و فرم پیش‌نمایش.</small></span></label>
+                <label class="mode-option"><input type="radio" name="site-mode" id="mode-coming-soon" value="coming_soon"><span><strong>به‌زودی</strong><small>صفحهٔ اعلام آماده‌سازی برای بازدیدکننده؛ فهرست محصولات، آمار بازدیدکننده و فرم‌ها نمایش داده نمی‌شوند.</small></span></label>
+              </fieldset>
+              <p class="mode-status" id="site-mode-status" role="status" aria-live="polite"></p>
+              <div class="form-actions"><button class="button button-primary" type="button" id="apply-site-mode">اعمال وضعیت</button><a class="button button-muted" href="https://zarbang.ir/" target="_blank" rel="noopener noreferrer">دیدن سایت عمومی</a><a class="button button-muted" href="/terms/" target="_blank" rel="noopener noreferrer">صفحهٔ قوانین</a></div>
+              <p class="security-hint">تغییر این وضعیت هیچ حساب کاربری، ثبت‌نام، رایانامه، مزایده یا پرداختی را فعال نمی‌کند، ورود مدیر را در هیچ حالتی نمی‌بندد و صفحهٔ قوانین را از دسترس خارج نمی‌کند.</p>
+            </section>
+          </div>
+        </section>
+
         <section class="page-panel" id="panel-settings" role="tabpanel" aria-labelledby="nav-settings" hidden>
           <div class="page-heading"><div><p class="eyebrow">ترجیحات و راه‌های پرداخت</p><h1>تنظیمات و درگاه</h1><p class="muted">اطلاعات تماس و روش پرداخت عمومی</p></div><button class="button button-primary" type="button" id="save-settings">ذخیرهٔ تنظیمات</button></div>
           <div class="settings-grid"><section class="surface settings-card"><div class="section-heading"><div><h2>اطلاعات تماس</h2><p class="muted">در سایت عمومی نمایش داده می‌شوند.</p></div><span class="settings-icon" aria-hidden="true">⌖</span></div><label>شمارهٔ تلفن<input id="site-phone" type="tel" dir="ltr" autocomplete="tel"></label><label>نشانی انگلیسی<input id="site-address-en" type="text" dir="ltr" autocomplete="street-address"></label><label>نشانی فارسی<input id="site-address-fa" type="text" autocomplete="street-address"></label></section>
-            <section class="surface settings-card"><div class="section-heading"><div><h2>درگاه‌های پرداخت</h2><p class="muted">اطلاعات محرمانه هرگز دوباره نمایش داده نمی‌شوند.</p></div><span class="settings-icon" aria-hidden="true">▧</span></div><div class="gateway-row"><div class="gateway-logo">Z</div><div class="gateway-name"><strong>زیبال</strong><small>آداپتر آزمایشی در حال آماده‌سازی</small></div><label class="switch-label"><span>فعال</span><input id="gateway-enabled" type="checkbox" aria-label="فعال‌کردن درگاه زیبال"><i aria-hidden="true"></i></label></div><label>نام نمایشی<input id="gateway-name" type="text" value="زیبال"></label><div class="form-grid compact-grid"><label>حالت<select id="gateway-mode"><option value="test">آزمایشی</option><option value="live" disabled>واقعی (در دسترس نیست)</option></select></label><label>اولویت<input id="gateway-priority" type="number" min="1" value="1"></label><label class="field-wide">شناسهٔ پذیرنده<input id="gateway-merchant" type="password" autocomplete="new-password" placeholder="فقط برای تنظیم یا تعویض"></label></div><p class="credential-state" id="credential-state">شناسهٔ پذیرنده تنظیم نشده</p><label class="switch-line"><input id="allow-choice" type="checkbox"><span>اجازهٔ انتخاب درگاه به بازدیدکننده</span></label><label>درگاه پیش‌فرض<select id="default-gateway"><option value="zibal">زیبال</option></select></label><p class="security-hint">اعتبارنامه با کلید رمزگذاری Worker رمز می‌شود و فقط در پاسخ‌های تنظیمات به شکل «تنظیم‌شده / تنظیم‌نشده» دیده می‌شود.</p></section></div>
+            <section class="surface settings-card"><div class="section-heading"><div><h2>درگاه‌های پرداخت</h2><p class="muted">اطلاعات محرمانه هرگز دوباره نمایش داده نمی‌شوند.</p></div><span class="settings-icon" aria-hidden="true">▧</span></div><div class="gateway-row"><div class="gateway-logo">Z</div><div class="gateway-name"><strong>زیبال</strong><small>آداپتر آزمایشی در حال آماده‌سازی</small></div><label class="switch-label"><span>فعال</span><input id="gateway-enabled" type="checkbox" aria-label="فعال‌کردن درگاه زیبال"><i aria-hidden="true"></i></label></div><label>نام نمایشی<input id="gateway-name" type="text" value="زیبال"></label><div class="form-grid compact-grid"><label>حالت<select id="gateway-mode"><option value="test">آزمایشی</option><option value="live" disabled>واقعی (در دسترس نیست)</option></select></label><label>اولویت<input id="gateway-priority" type="number" min="1" value="1"></label><label class="field-wide">شناسهٔ پذیرنده<input id="gateway-merchant" type="password" autocomplete="new-password" placeholder="فقط برای تنظیم یا تعویض"></label></div><p class="credential-state" id="credential-state">شناسهٔ پذیرنده تنظیم نشده</p><label class="switch-line"><input id="allow-choice" type="checkbox"><span>اجازهٔ انتخاب درگاه به بازدیدکننده</span></label><label>درگاه پیش‌فرض<select id="default-gateway"><option value="zibal">زیبال</option></select></label><p class="security-hint">اعتبارنامه با کلید رمزگذاری Worker رمز می‌شود و فقط در پاسخ‌های تنظیمات به شکل «تنظیم‌شده / تنظیم‌نشده» دیده می‌شود.</p></section>
+            <section class="surface settings-card appearance-card" aria-labelledby="appearance-title"><div class="section-heading"><div><h2 id="appearance-title">ظاهر سایت عمومی</h2><p class="muted">زبان پیش‌فرض و قلم‌های صفحهٔ اصلی و صفحهٔ به‌زودی؛ بدون نیاز به انتشار دوباره اعمال می‌شود.</p></div><span class="settings-icon" aria-hidden="true">Aa</span></div>
+              <div class="form-grid appearance-grid">
+                <label for="public-default-language">زبان پیش‌فرض عمومی<select id="public-default-language"><option value="fa">فارسی</option><option value="en">English</option></select></label>
+                <label for="public-font-fa">قلم فارسی<select id="public-font-fa"><option value="vazirmatn">وزیرمتن (Vazirmatn)</option><option value="estedad">استعداد (Estedad)</option></select></label>
+                <label for="public-font-en">قلم انگلیسی<select id="public-font-en"><option value="inter">Inter</option><option value="manrope">Manrope</option></select></label>
+              </div>
+              <p class="muted appearance-status" id="appearance-status" role="status" aria-live="polite">در حال بارگذاری تنظیمات ظاهر…</p>
+              <div class="form-actions"><button class="button button-primary" type="button" id="save-appearance">ذخیرهٔ ظاهر عمومی</button></div>
+              <p class="security-hint">این تنظیمات فقط زبان پیش‌فرض و قلم‌های صفحه‌های عمومی را عوض می‌کند؛ انتخاب صریح بازدیدکننده اولویت دارد و پنل مدیریت همیشه فارسی و راست‌به‌چپ می‌ماند.</p>
+            </section></div>
         </section>
 
         <section class="page-panel" id="panel-enamad" role="tabpanel" aria-labelledby="nav-enamad" hidden>

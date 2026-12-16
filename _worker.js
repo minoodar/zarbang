@@ -1,0 +1,109 @@
+// Cloudflare Pages output worker — the delivery-level gate for Managed Site Mode.
+//
+// Pages runs this module before it answers from the bundle (its presence is what puts a Pages project into Advanced
+// Mode), so it is the only place `coming_soon` can hold against a visitor or a crawler that never executes the page
+// script. Three rules make it safe to stand in front of the whole public origin:
+//   1. It can only ever reduce what a page-shaped URL delivers, and it never rewrites a real file. A stylesheet, a
+//      script, an image, robots.txt or sitemap.xml is returned exactly as the bundle holds it, so the notice renders
+//      and the crawl policy stays mode-independent.
+//   2. The published site keeps its shape: in the default `full_site` mode the response for `/` and for an unmatched
+//      path is the same document Pages returns today, with the same status.
+//   3. Every doubt falls back to the published bundle: an unreachable API, a slow probe, a non-2xx answer, a
+//      malformed body or a missing notice document all serve the full site, which is how the site behaved before the
+//      setting existed. Deleting this file from the Pages output restores the previous delivery model with no change.
+// The Worker on api.zarbang.ir owns /login/, /admin/, /terms/ and every API; nothing here can gate or expose them.
+
+const DEFAULT_API_ORIGIN = 'https://api.zarbang.ir';
+const STATUS_PATH = '/api/public/status';
+const CLOSED_MODE = 'coming_soon';
+const ENTRY_PATHS = new Set(['/', '/index.html']);
+const NOTICE_ASSET = '/coming-soon.html';
+const NOTICE_ALIASES = new Set([NOTICE_ASSET, '/coming-soon']);
+const MODE_CACHE_MS = 15000;
+const MODE_FAIL_CACHE_MS = 5000;
+const MODE_PROBE_MS = 400;
+
+// Memoised per isolate and keyed by the status URL, so a preview deployment or a test never reads another origin's
+// answer. A good answer is kept for the window the status endpoint advertises; a failed probe is remembered for less
+// time, so a switch still lands as soon as the API is reachable again.
+const modeCache = new Map();
+
+function statusUrl(env) {
+  const configured = (env && env.ZARBANG_API_ORIGIN) || DEFAULT_API_ORIGIN;
+  return String(configured).replace(/\/+$/, '') + STATUS_PATH;
+}
+
+async function probeMode(env) {
+  const url = statusUrl(env);
+  const hit = modeCache.get(url);
+  if (hit && hit.expiresAt > Date.now()) return hit.mode;
+  let mode = null;
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json', 'User-Agent': 'zarbang-pages-edge/1' },
+      signal: AbortSignal.timeout(MODE_PROBE_MS)
+    });
+    if (response && response.ok) {
+      const payload = await response.json();
+      // Only the exact closed value changes what is delivered; an unknown mode or a foreign body keeps the site open.
+      mode = payload && payload.siteMode === CLOSED_MODE ? CLOSED_MODE : 'full_site';
+    }
+  } catch (_) {
+    mode = null;
+  }
+  const resolved = mode || 'full_site';
+  modeCache.set(url, { mode: resolved, expiresAt: Date.now() + (mode ? MODE_CACHE_MS : MODE_FAIL_CACHE_MS) });
+  return resolved;
+}
+
+// The notice is a different document than the URL it is served from, so only the headers that describe this response
+// are set: no ETag or Last-Modified from another path may be reused, and no-store is what makes a reopen visible on
+// the very next request instead of after a cached page ages out.
+async function serveNotice(request, env) {
+  const asset = await env.ASSETS.fetch(new Request(new URL(NOTICE_ASSET, request.url), { method: 'GET', headers: { Accept: 'text/html' } }));
+  if (!asset || asset.status !== 200) return null;
+  const headers = new Headers();
+  headers.set('Content-Type', asset.headers.get('Content-Type') || 'text/html; charset=utf-8');
+  headers.set('Cache-Control', 'no-store');
+  // "noindex" keeps an intentionally incomplete page out of the results; "follow" keeps the links on the notice —
+  // Void Galaxy, the extension, the draft Terms, and the owner's own login entry — crawlable in either mode.
+  headers.set('X-Robots-Tag', 'noindex, follow');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Referrer-Policy', 'no-referrer');
+  headers.set('X-Frame-Options', 'DENY');
+  return new Response(request.method === 'HEAD' ? null : await asset.arrayBuffer(), { status: 200, headers });
+}
+
+// Pages answers a path that matches no file with the site document (verified on the live origin: /deep-link-xyz,
+// /favicon.ico and /missing-file.html all return 200 text/html). The gate has to own that fallback as well, or a
+// crawler that guesses a URL receives the catalog markup while the shop is closed.
+async function serveIndex(request, env) {
+  const asset = await env.ASSETS.fetch(new Request(new URL('/', request.url), { method: 'GET', headers: { Accept: 'text/html' } }));
+  if (!asset || asset.status !== 200) return null;
+  const headers = new Headers();
+  headers.set('Content-Type', asset.headers.get('Content-Type') || 'text/html; charset=utf-8');
+  return new Response(request.method === 'HEAD' ? null : await asset.arrayBuffer(), { status: 200, headers });
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') return env.ASSETS.fetch(request);
+    const path = new URL(request.url).pathname;
+    // The notice is not a second public address: it is the body the page-shaped URLs are answered with, and the only
+    // way to reach it directly is a redirect to the site root, so no crawler ever finds two URLs for one document.
+    if (NOTICE_ALIASES.has(path)) return Response.redirect(new URL('/', request.url), 301);
+    if (!ENTRY_PATHS.has(path)) {
+      const found = await env.ASSETS.fetch(request);
+      // A real file wins over the gate and over the fallback, untouched — status, headers and body as stored.
+      if (found.status !== 404) return found;
+    }
+    if ((await probeMode(env)) === CLOSED_MODE) {
+      const notice = await serveNotice(request, env);
+      if (notice) return notice;
+    }
+    if (ENTRY_PATHS.has(path)) return env.ASSETS.fetch(request);
+    const index = await serveIndex(request, env);
+    return index || new Response('not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+  }
+};

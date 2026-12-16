@@ -12,18 +12,51 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-// The runtime closure of the published page, measured from the live site: index.html loads these four stylesheets
-// and three scripts, and no other Pages-origin file is ever requested. `auctions.json` is deliberately absent —
-// the page keeps its sample cards inline and does not fetch it.
+// The runtime closure of the published page, measured from the live site: index.html loads these stylesheets and
+// scripts, and no other Pages-origin file is ever requested. `auctions.json` is deliberately absent — the page
+// keeps its sample cards inline and does not fetch it.
+//
+// `i18n.js` and `fonts.css` are the shared localisation and font layer for both public documents. The five WOFF2
+// faces are the selected production cuts and their OFL v1.1 license files ship alongside them, so every font request
+// stays same-origin under the strict CSP. The original `fonts/` inventory stays in the repository, but only these
+// named files are published.
+//
+// `constellation.css` and `constellation.js` are shared by both documents: they carry the particle field, the
+// star-to-UI morph stages and the notice layout, and they stay in the allowlist because the closed-site notice
+// needs them to render at all.
+//
+// The last four entries are not referenced by index.html and are listed here on purpose:
+//   `_worker.js` is the Pages output worker (Advanced Mode) that enforces the coming_soon mode before any byte of the
+//     published page is delivered. Its presence in the output is what makes Pages run it first.
+//   `coming-soon.html` is the document that worker answers `/` with while the site is closed.
+//   `robots.txt` and `sitemap.xml` are the crawl policy for the origin, which a crawler requests without ever
+//     loading the page, so they cannot be discovered from any reference in the markup.
 export const PAGES_FILES = Object.freeze([
   'index.html',
   'style.css',
   'public.css',
   'logo-dots.css',
   'trust-mark.css',
+  'fonts.css',
+  'constellation.css',
+  'i18n.js',
   'site.js',
   'api-config.js',
-  'visitor-stats.js'
+  'visitor-stats.js',
+  'constellation.js',
+  'fonts/vazirmatn/Vazirmatn[wght].woff2',
+  'fonts/vazirmatn/OFL.txt',
+  'fonts/estedad/Estedad-FD[wght].woff2',
+  'fonts/estedad/OFL.txt',
+  'fonts/inter/InterVariable.woff2',
+  'fonts/inter/LICENSE.txt',
+  'fonts/manrope/Manrope-latin.woff2',
+  'fonts/manrope/Manrope-latin-ext.woff2',
+  'fonts/manrope/OFL.txt',
+  '_worker.js',
+  'coming-soon.html',
+  'robots.txt',
+  'sitemap.xml'
 ]);
 
 // Segments and extensions that identify repository internals. Re-checked against the produced tree so an

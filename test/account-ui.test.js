@@ -172,7 +172,7 @@ test('a second click during an in-flight verification sends exactly one request'
 // --- dashboard: every failure path must give the control back to the customer -------------------------------
 
 const DASHBOARD_IDS = ['dash-error', 'sessions-list', 'sessions-empty', 'dash-view', 'gate-view', 'fact-email',
-  'fact-status', 'fact-created', 'fact-last-login', 'fact-expires', 'logout-current', 'logout-all',
+  'fact-status', 'fact-created', 'fact-last-login', 'fact-expires', 'fact-display-name', 'fact-terms', 'logout-current', 'logout-all',
   'confirm-all', 'confirm-actions', 'confirm-no', 'confirm-yes'];
 const NOW = Date.UTC(2026, 11, 12, 9, 30);
 
@@ -246,7 +246,7 @@ test('the dashboard renders both sessions and gives the other one a working revo
   const page = await runDashboard({ fetchImpl: dashFetch() });
   assert.equal(page.elements['dash-view'].hidden, false, 'a signed-in customer sees the dashboard');
   assert.equal(page.elements['gate-view'].hidden, true);
-  assert.equal(page.elements['fact-email'].textContent, 'dash@example.test');
+  assert.equal(page.elements['fact-email'].textContent, 'dash@example.test');  // A profile without the optional handle or a recorded acceptance reports the absence rather than inventing one.  assert.equal(page.elements['fact-display-name'].textContent, '—');  assert.equal(page.elements['fact-terms'].textContent, '—');
   assert.equal(page.elements['sessions-list'].children.length, 2, 'both rows render');
   assert.equal(page.revokeButtons.length, 1, 'only the non-current session offers a revoke button');
   assert.equal(page.revokeButtons[0].textContent, 'خروج');
@@ -380,4 +380,29 @@ test('the dashboard releases its guard even when the CSRF fetch itself fails', a
   assert.equal(button.disabled, false, 'a failure before the mutation still has to release the button');
   assert.equal(button.getAttribute('aria-busy'), null);
   assert.equal(page.calls.filter((c) => c.url === '/api/customer/sessions/revoke').length, 0, 'no mutation is attempted without a token');
+});
+
+// Stage A of the customer data policy: the dashboard must show the handle the customer chose and name the terms
+// version they accepted, because a consent record that cannot be read back is not evidence to the customer.
+test('the dashboard renders the optional handle and the recorded terms acceptance', async () => {
+  const accepted = Date.UTC(2026, 11, 10, 8, 15);
+  const page = await runDashboard({
+    fetchImpl: async (url, options) => {
+      const method = (options && options.method) || 'GET';
+      if (url === '/api/customer/me') {
+        return ok({
+          authenticated: true, email: 'handle@example.test', status: 'active', displayName: 'Zarbang Handle',
+          termsAcceptedAt: accepted, termsVersion: 'zarbang-terms-v1',
+          createdAt: accepted, lastLoginAt: NOW - 60000, sessionExpiresAt: NOW + 3600000
+        });
+      }
+      if (url === '/api/customer/sessions' && method === 'GET') return ok(dashboardSessions());
+      if (url === '/api/customer/csrf') return ok({ csrfToken: 'csrf-value' });
+      return ok({ ok: true });
+    }
+  });
+  assert.equal(page.elements['fact-display-name'].textContent, 'Zarbang Handle');
+  assert.match(page.elements['fact-terms'].textContent, /zarbang-terms-v1/);
+  assert.equal(page.elements['fact-terms'].textContent.includes('undefined'), false,
+    'the consent line must render as a date and version, never as raw undefined');
 });
