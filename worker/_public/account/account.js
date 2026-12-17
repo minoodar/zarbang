@@ -2,33 +2,49 @@
 // Zarbang token landing page: email verification and password reset. The one-time token is read from the URL
 // fragment only (never a query string, so it cannot reach logs, Referers or the server on the initial GET), is
 // dropped from the address bar immediately, and is submitted exclusively through POST + X-CSRF-Token. Server
-// error bodies are deliberately not rendered; the Persian text is chosen from the HTTP status so an internal
-// English message can never leak into the customer-facing surface.
+// error bodies are deliberately not rendered; the text is chosen from the HTTP status and the selected language
+// so an internal English message can never leak into the customer-facing surface.
 (function () {
+  var I18n = window.ZarbangAccountI18n;
   var token = '';
   var csrfToken = '';
   var mode = 'verify';
   var busy = false;
+  var resultKey = '';
+  var lastError = null;
 
   function $(id) { return document.getElementById(id); }
 
   var MESSAGES = {
-    400: 'این پیوند معتبر نیست. لطفاً تازه‌ترین پیام رایانامه خود را باز کنید.',
-    403: 'اعتبار درخواست تأیید نشد. صفحه را تازه‌سازی کنید و دوباره تلاش کنید.',
-    404: 'سرویس حساب کاربری در دسترس نیست.',
-    409: 'این پیوند قبلاً استفاده شده است. لطفاً پیام تازه‌ای درخواست کنید.',
-    429: 'تلاش‌ها بیش از حد مجاز شده است. کمی بعد دوباره امتحان کنید.',
-    default: 'درخواست انجام نشد. لطفاً دوباره تلاش کنید.'
+    400: 'account.error.400',
+    403: 'account.error.403',
+    404: 'account.error.404',
+    409: 'account.error.409',
+    429: 'account.error.429',
+    default: 'account.error.default'
   };
 
-  function showError(message) { var node = $('form-error'); node.textContent = message; node.hidden = false; }
-  function hideError() { $('form-error').hidden = true; }
+  function renderError() {
+    var node = $('form-error');
+    if (!node) return;
+    if (!lastError) { node.hidden = true; return; }
+    var key = lastError.key || MESSAGES[lastError.error && lastError.error.status] || MESSAGES.default;
+    node.textContent = I18n.t(key);
+    node.hidden = false;
+  }
+  function showErrorKey(key) { lastError = { key: key }; renderError(); }
+  function showError(error) { lastError = { error: error }; renderError(); }
+  function hideError() { lastError = null; var node = $('form-error'); if (node) node.hidden = true; }
+  function renderResult() {
+    if (!resultKey) return;
+    var node = $('result-message');
+    if (node) node.textContent = I18n.t(resultKey);
+  }
   function markInvalid(id, invalid) {
     var node = $(id);
     if (!node) return;
     if (invalid) node.setAttribute('aria-invalid', 'true'); else node.removeAttribute('aria-invalid');
   }
-  function message(error) { return MESSAGES[error && error.status] || MESSAGES.default; }
   function setBusy(formId, buttonId, value) {
     busy = value;
     var button = $(buttonId);
@@ -49,7 +65,7 @@
     var match = /(?:^|[#&])token=([A-Za-z0-9_-]{20,})/.exec(window.location.hash || '');
     token = match ? match[1] : '';
     if (window.location.hash && window.history && window.history.replaceState) {
-      try { window.history.replaceState(null, '', window.location.pathname); } catch (error) { /* history may be locked */ }
+      try { window.history.replaceState(null, '', I18n.withLanguage(window.location.pathname)); } catch (error) { /* history may be locked */ }
     }
   }
 
@@ -76,24 +92,25 @@
     });
   }
 
-  function showResult(messageText) {
+  function showResult(key) {
+    resultKey = key;
     $('verify-form').hidden = true;
     $('reset-form').hidden = true;
-    $('result-message').textContent = messageText;
+    renderResult();
     $('result').hidden = false;
   }
 
   function fail(formId, buttonId) {
     return function (error) {
-      showError(message(error));
+      showError(error);
       setBusy(formId, buttonId, false);
     };
   }
 
   // The result box hides the form, but the busy state still has to be released: a control left with aria-busy after a
   // finished request keeps announcing "working", and a stuck `busy` flag would block any later submission.
-  function succeed(formId, buttonId, messageText) {
-    showResult(messageText);
+  function succeed(formId, buttonId, key) {
+    showResult(key);
     setBusy(formId, buttonId, false);
   }
 
@@ -101,10 +118,10 @@
     event.preventDefault();
     hideError();
     if (busy) return;
-    if (!token) { showError('این پیوند کد یک‌بارمصرف خود را ندارد. لطفاً تازه‌ترین پیام را باز کنید.'); return; }
+    if (!token) { showErrorKey('account.error.noTokenVerify'); return; }
     setBusy('verify-form', 'verify-button', true);
     csrf().then(function () { return post('/api/customer/verify-email/confirm', { token: token }); })
-      .then(function () { succeed('verify-form', 'verify-button', 'حساب شما فعال شد. اکنون می‌توانید با رایانامه و گذرواژهٔ خود وارد شوید.'); })
+      .then(function () { succeed('verify-form', 'verify-button', 'account.success.verify'); })
       .catch(fail('verify-form', 'verify-button'));
   }
 
@@ -114,28 +131,38 @@
     if (busy) return;
     markInvalid('new-password', false);
     markInvalid('confirm-password', false);
-    if (!token) { showError('این پیوند کد یک‌بارمصرف خود را ندارد. لطفاً پیام تازه‌ای درخواست کنید.'); return; }
+    if (!token) { showErrorKey('account.error.noTokenReset'); return; }
     var password = $('new-password').value;
     var confirm = $('confirm-password').value;
-    if (password.length < 14 || password.length > 128) { markInvalid('new-password', true); showError('گذرواژهٔ تازه باید دست‌کم ۱۴ و دست‌بیش ۱۲۸ نویسه باشد.'); return; }
-    if (password !== confirm) { markInvalid('confirm-password', true); showError('دو گذرواژه یکسان نیستند.'); return; }
+    if (password.length < 14 || password.length > 128) { markInvalid('new-password', true); showErrorKey('account.error.passwordLength'); return; }
+    if (password !== confirm) { markInvalid('confirm-password', true); showErrorKey('account.error.passwordMismatch'); return; }
     setBusy('reset-form', 'reset-button', true);
     csrf().then(function () { return post('/api/customer/password/reset', { token: token, password: password }); })
       .then(function () {
-        succeed('reset-form', 'reset-button', 'گذرواژهٔ شما تغییر کرد و همهٔ نشست‌های پیشین بسته شدند. با گذرواژهٔ تازه وارد شوید.');
+        succeed('reset-form', 'reset-button', 'account.success.reset');
         token = '';
       })
       .catch(fail('reset-form', 'reset-button'));
+  }
+
+  function applyModeText() {
+    if (mode === 'reset') {
+      document.title = I18n.t('doc.reset');
+      $('acct-title').textContent = I18n.t('account.reset.title');
+      $('acct-intro').textContent = I18n.t('account.reset.intro');
+    } else {
+      document.title = I18n.t('doc.verify');
+      $('acct-title').textContent = I18n.t('account.verify.title');
+      $('acct-intro').textContent = I18n.t('account.verify.intro');
+    }
   }
 
   function init() {
     readTokenFromFragment();
     var last = (window.location.pathname.split('/').pop() || '').toLowerCase();
     mode = last === 'reset' ? 'reset' : 'verify';
+    applyModeText();
     if (mode === 'reset') {
-      document.title = 'بازیابی گذرواژه · زربانگ';
-      $('acct-title').textContent = 'ساخت گذرواژهٔ تازه برای زربانگ';
-      $('acct-intro').textContent = 'گذرواژهٔ تازهٔ خود را انتخاب کنید. این پیوند یک‌بارمصرف است و پس از ذخیره، باید دوباره وارد شوید.';
       $('reset-form').hidden = false;
       $('reset-form').addEventListener('submit', submitReset);
       if (token) $('new-password').focus();
@@ -144,12 +171,15 @@
       $('verify-form').addEventListener('submit', submitVerify);
     }
     if (!token) {
-      showError(mode === 'reset'
-        ? 'کد بازیابی در این پیوند پیدا نشد. لطفاً پیوند را از رایانامهٔ خود باز کنید یا پیام تازه‌ای بگیرید.'
-        : 'کد تأیید در این پیوند پیدا نشد. لطفاً پیوند را از رایانامهٔ خود باز کنید.');
+      showErrorKey(mode === 'reset' ? 'account.error.missingReset' : 'account.error.missingVerify');
       var button = $(mode === 'reset' ? 'reset-button' : 'verify-button');
       if (button) button.disabled = true;
     }
+    I18n.onChange(function () {
+      applyModeText();
+      renderError();
+      renderResult();
+    });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

@@ -8,51 +8,56 @@
   <meta name="theme-color" content="#101318">
   <title>تأیید حساب · زربانگ</title>
   <link rel="stylesheet" href="/account/account.css">
+  <script src="/account/i18n.js" defer></script>
   <script src="/account/account.js" defer></script>
 </head>
-<body>
-  <a class="skip-link" href="#acct-main">پرش به محتوا</a>
+<body data-i18n-doc-title="doc.verify">
+  <a class="skip-link" href="#acct-main" data-i18n="common.skip">پرش به محتوا</a>
   <main class="acct-shell" id="acct-main">
     <header class="masthead">
       <a class="brand" href="/account/" aria-label="زربانگ">
         <span class="brand-mark" aria-hidden="true">ز</span>
-        <span class="brand-text"><strong>زربانگ</strong><small>گام خصوصی</small></span>
+        <span class="brand-text"><strong>زربانگ</strong><small data-i18n="common.brandPrivate">گام خصوصی</small></span>
       </a>
-      <nav class="acct-nav" aria-label="بخش‌های حساب">
-        <a href="/account/login">ورود</a>
-        <a href="https://zarbang.ir/" rel="noopener">پایگاه زربانگ</a>
+      <nav class="acct-nav" aria-label="بخش‌های حساب" data-i18n-aria-label="nav.account">
+        <a href="/account/login" data-i18n="nav.signin">ورود</a>
+        <a href="https://zarbang.ir/" rel="noopener" data-i18n="common.home">پایگاه زربانگ</a>
+        <span class="lang-switch" role="group" aria-label="زبان" data-i18n-aria-label="nav.language">
+          <button type="button" class="lang-button" data-account-lang="fa" lang="fa" aria-pressed="true">فارسی</button>
+          <button type="button" class="lang-button" data-account-lang="en" lang="en" aria-pressed="false">EN</button>
+        </span>
       </nav>
     </header>
 
     <section class="acct-card" aria-labelledby="acct-title">
       <div class="acct-orbit" aria-hidden="true">◎</div>
-      <p class="eyebrow">فضای خصوصی</p>
-      <h1 id="acct-title">تأیید حساب کاربری</h1>
-      <p class="muted" id="acct-intro">با پیوند امنی که در رایانامه خود دریافت کرده‌اید ادامه دهید. این صفحه پیش از زدن دکمهٔ زیر، هیچ بخشی از پیوند را به کارگاه نمی‌فرستد.</p>
+      <p class="eyebrow" data-i18n="account.eyebrow">فضای خصوصی</p>
+      <h1 id="acct-title" data-i18n="account.verify.title">تأیید حساب کاربری</h1>
+      <p class="muted" id="acct-intro" data-i18n="account.verify.intro">با پیوند امنی که در رایانامه خود دریافت کرده‌اید ادامه دهید. این صفحه پیش از زدن دکمهٔ زیر، هیچ بخشی از پیوند را به کارگاه نمی‌فرستد.</p>
 
       <form id="verify-form" hidden novalidate>
-        <p id="verify-detail" class="detail">برای فعال شدن حساب، روی <strong>تأیید حساب من</strong> بزنید. ربات‌های پویش‌کنندهٔ رایانامه این دکمه را نمی‌زنند، بنابراین باز کردن پیام به‌تنهایی حساب را فعال نمی‌کند.</p>
-        <button class="button primary" id="verify-button" type="submit">تأیید حساب من</button>
-        <p class="acct-foot-links"><a href="/account/login">به صفحهٔ ورود بازگردم</a></p>
+        <p id="verify-detail" class="detail"><span data-i18n="account.verify.detailPrefix">برای فعال شدن حساب، روی </span><strong data-i18n="account.verify.detailStrong">تأیید حساب من</strong><span data-i18n="account.verify.detailSuffix"> بزنید. ربات‌های پویش‌کنندهٔ رایانامه این دکمه را نمی‌زنند، بنابراین باز کردن پیام به‌تنهایی حساب را فعال نمی‌کند.</span></p>
+        <button class="button primary" id="verify-button" type="submit" data-i18n="account.verify.submit">تأیید حساب من</button>
+        <p class="acct-foot-links"><a href="/account/login" data-i18n="account.backLogin">به صفحهٔ ورود بازگردم</a></p>
       </form>
 
       <form id="reset-form" hidden novalidate>
-        <p class="detail">گذرواژهٔ تازه‌ای برای حساب خود انتخاب کنید. دست‌کم ۱۴ نویسه باشد. پس از تغییر، باید دوباره وارد شوید.</p>
-        <label>گذرواژهٔ تازه<input id="new-password" type="password" required minlength="14" maxlength="128" dir="ltr" autocomplete="new-password"></label>
-        <label>تکرار گذرواژهٔ تازه<input id="confirm-password" type="password" required minlength="14" maxlength="128" dir="ltr" autocomplete="new-password"></label>
-        <button class="button primary" id="reset-button" type="submit">ذخیرهٔ گذرواژهٔ تازه</button>
-        <p class="acct-foot-links"><a href="/account/login">به صفحهٔ ورود بازگردم</a></p>
+        <p class="detail" data-i18n="account.reset.detail">گذرواژهٔ تازه‌ای برای حساب خود انتخاب کنید. دست‌کم ۱۴ نویسه باشد. پس از تغییر، باید دوباره وارد شوید.</p>
+        <label><span data-i18n="account.reset.newPassword">گذرواژهٔ تازه</span><input id="new-password" type="password" required minlength="14" maxlength="128" dir="ltr" autocomplete="new-password"></label>
+        <label><span data-i18n="account.reset.confirmPassword">تکرار گذرواژهٔ تازه</span><input id="confirm-password" type="password" required minlength="14" maxlength="128" dir="ltr" autocomplete="new-password"></label>
+        <button class="button primary" id="reset-button" type="submit" data-i18n="account.reset.submit">ذخیرهٔ گذرواژهٔ تازه</button>
+        <p class="acct-foot-links"><a href="/account/login" data-i18n="account.backLogin">به صفحهٔ ورود بازگردم</a></p>
       </form>
 
       <div id="result" hidden>
         <p class="success" id="result-message" role="status"></p>
-        <a class="button" id="result-link" href="/account/login">ورود به حساب</a>
+        <a class="button" id="result-link" href="/account/login" data-i18n="account.result.login">ورود به حساب</a>
       </div>
 
       <p class="acct-error" id="form-error" role="alert" hidden></p>
     </section>
 
-    <footer>زربانگ · تأیید حساب و بازیابی گذرواژه — <a href="https://zarbang.ir/" rel="noopener">پایگاه زربانگ</a></footer>
+    <footer><span data-i18n="account.footer">زربانگ · تأیید حساب و بازیابی گذرواژه —</span> <a href="https://zarbang.ir/" rel="noopener" data-i18n="common.home">پایگاه زربانگ</a></footer>
   </main>
 </body>
 </html>

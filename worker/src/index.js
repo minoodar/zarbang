@@ -1159,7 +1159,7 @@ async function serveAssets(request, env) {
       ['/account/index.html', '/account/'],
       ['/account/dashboard.html', '/account/dashboard']
     ]);
-    const assets = new Set(['/account/index.html', '/account/auth.html', '/account/dashboard.html', '/account/account.css', '/account/account.js', '/account/auth.js', '/account/dashboard.js']);
+    const assets = new Set(['/account/index.html', '/account/auth.html', '/account/dashboard.html', '/account/account.css', '/account/i18n.js', '/account/account.js', '/account/auth.js', '/account/dashboard.js']);
     const pagePath = pages.get(path);
     const assetPath = pagePath || (assets.has(path) ? path : null);
     if (!assetPath) return json({ error: 'Not found' }, 404);

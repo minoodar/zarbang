@@ -6,7 +6,9 @@ import vm from 'node:vm';
 // The account screens must release their busy state on every outcome. These runs execute the shipped scripts
 // against a small DOM stub, so a path that leaves aria-busy set or a guard stuck fails here rather than in a
 // browser. No worker code is loaded.
+const i18nSource = await readFile(new URL('../worker/_public/account/i18n.js', import.meta.url), 'utf8');
 const accountSource = await readFile(new URL('../worker/_public/account/account.js', import.meta.url), 'utf8');
+const authSource = await readFile(new URL('../worker/_public/account/auth.js', import.meta.url), 'utf8');
 const dashboardSource = await readFile(new URL('../worker/_public/account/dashboard.js', import.meta.url), 'utf8');
 const TOKEN = 'a'.repeat(40);
 const PASSWORD = 'account-ui-long-password';
@@ -42,7 +44,7 @@ function makeElement(id, extra = {}) {
   return Object.assign(element, extra);
 }
 
-function runAccountPage({ pathname, fetchImpl }) {
+function runAccountPage({ pathname, fetchImpl, search = '', hash = '#token=' + TOKEN }) {
   const verifyButton = makeElement('verify-button', { hidden: true });
   const newPassword = makeElement('new-password', { hidden: true });
   const confirmPassword = makeElement('confirm-password', { hidden: true });
@@ -64,16 +66,16 @@ function runAccountPage({ pathname, fetchImpl }) {
   };
   const window = {
     fetch: recordingFetch,
-    location: { pathname, hash: '#token=' + TOKEN },
+    location: { pathname, search, hash },
     history: { replaceState() { window.location.hash = ''; } },
     console
   };
   const document = { readyState: 'complete', title: '', getElementById: (id) => elements[id] || null };
-  vm.runInNewContext(accountSource, {
+  vm.runInNewContext(i18nSource + '\n' + accountSource, {
     window, document, fetch: recordingFetch, Promise, JSON, Object, Array, String, Number, Boolean, Error, Date,
-    RegExp, setTimeout, console
+    RegExp, setTimeout, console, decodeURIComponent, encodeURIComponent
   });
-  return { verifyForm, verifyButton, resetForm, resetButton, newPassword, confirmPassword, result, resultMessage, formError, calls };
+  return { verifyForm, verifyButton, resetForm, resetButton, newPassword, confirmPassword, result, resultMessage, formError, calls, window };
 }
 
 function ok(payload) {
@@ -187,7 +189,7 @@ function dashboardSessions(current) {
 
 // Runs the shipped dashboard script against a DOM stub whose GETs succeed, and returns the controls plus the
 // recorded requests so a test can assert on what the browser was told to do, not on internals.
-async function runDashboard({ fetchImpl, settleRounds = 8 } = {}) {
+async function runDashboard({ fetchImpl, settleRounds = 8, search = '' } = {}) {
   const elements = {};
   for (const id of DASHBOARD_IDS) elements[id] = makeElement(id);
   // dashboard.html starts collapsed: load() decides which view becomes visible.
@@ -210,21 +212,21 @@ async function runDashboard({ fetchImpl, settleRounds = 8 } = {}) {
     createTextNode: (value) => ({ nodeType: 3, textContent: String(value) }),
     addEventListener() {}
   };
-  const window = { fetch: recordingFetch, location: { pathname: '/account/dashboard', replace: (to) => navigations.push(to) }, console };
-  vm.runInNewContext(dashboardSource, {
+  const window = { fetch: recordingFetch, location: { pathname: '/account/dashboard', search, replace: (to) => navigations.push(to) }, console };
+  vm.runInNewContext(i18nSource + '\n' + dashboardSource, {
     window, document, fetch: recordingFetch, Promise, JSON, Object, Array, String, Number, Boolean, Error, Date,
-    RegExp, Math, isNaN, parseInt, setTimeout, console
+    RegExp, Math, isNaN, parseInt, setTimeout, console, decodeURIComponent, encodeURIComponent
   });
   await flush(settleRounds);
   const list = elements['sessions-list'];
   const walk = (node, out) => {
     for (const child of node.children || []) {
-      if (child.handlers && child.handlers.click && String(child.textContent).indexOf('خروج') === 0 && child.id.indexOf('createElement:') === 0) out.push(child);
+      if (child.handlers && child.handlers.click && child.id.indexOf('createElement:') === 0) out.push(child);
       walk(child, out);
     }
     return out;
   };
-  return { elements, calls, navigations, revokeButtons: walk(list, []) };
+  return { elements, calls, navigations, revokeButtons: walk(list, []), window };
 }
 
 function meOk() {
@@ -405,4 +407,132 @@ test('the dashboard renders the optional handle and the recorded terms acceptanc
   assert.match(page.elements['fact-terms'].textContent, /zarbang-terms-v1/);
   assert.equal(page.elements['fact-terms'].textContent.includes('undefined'), false,
     'the consent line must render as a date and version, never as raw undefined');
+});
+
+// --- bilingual account surface: ?lang= selects Persian or English without any client-side storage ----------------
+
+function loadI18n(search) {
+  const attributes = {};
+  const document = {
+    readyState: 'complete',
+    title: '',
+    documentElement: { setAttribute(name, value) { attributes[name] = value; } },
+    body: { getAttribute: (name) => (name === 'data-i18n-doc-title' ? 'doc.auth' : null) },
+    querySelectorAll: () => []
+  };
+  const window = { location: { pathname: '/account/login', search }, history: { replaceState() {} } };
+  vm.runInNewContext(i18nSource, {
+    window, document, Promise, JSON, Object, Array, String, Number, Boolean, Error, Date, RegExp, setTimeout, console,
+    decodeURIComponent, encodeURIComponent
+  });
+  return { api: window.ZarbangAccountI18n, document, attributes };
+}
+
+test('the shared account language layer defaults to Persian and switches query, direction and copy in place', () => {
+  const loaded = loadI18n('');
+  const api = loaded.api;
+  assert.equal(api.getLanguage(), 'fa');
+  assert.equal(api.t('common.home'), 'پایگاه زربانگ');
+  assert.equal(api.withLanguage('/account/login'), '/account/login');
+  assert.equal(api.t('auth.error.passwordLength').includes('۱۲۸'), true);
+  assert.equal(api.t('auth.error.passwordLength').includes('128'), false, 'Persian copy uses Persian digits');
+
+  api.setLanguage('en');
+  assert.equal(api.getLanguage(), 'en');
+  assert.equal(api.t('common.home'), 'Zarbang home');
+  assert.equal(api.withLanguage('/account/login'), '/account/login?lang=en');
+  assert.equal(api.withLanguage('/account/login?lang=fa#section'), '/account/login?lang=en#section');
+  assert.equal(api.withLanguage('https://zarbang.ir/#rules'), 'https://zarbang.ir/#rules');
+  assert.equal(loaded.attributes.lang, 'en');
+  assert.equal(loaded.attributes.dir, 'ltr');
+  assert.equal(loaded.document.title, 'Zarbang Account');
+
+  api.setLanguage('fa');
+  assert.equal(api.withLanguage('/account/login?lang=en'), '/account/login');
+  assert.equal(loaded.attributes.dir, 'rtl');
+  assert.equal(loaded.document.title, 'حساب کاربری زربانگ');
+
+  assert.equal(loadI18n('?lang=en').api.getLanguage(), 'en');
+  assert.equal(loadI18n('?lang=de').api.getLanguage(), 'fa', 'unknown languages fall back to Persian');
+  assert.equal(loadI18n('?lang=EN').api.getLanguage(), 'en');
+});
+
+test('the token landing page renders English when selected and re-renders results and errors after a switch', async () => {
+  const page = runAccountPage({ pathname: '/account/verify', fetchImpl: csrfOnly, search: '?lang=en' });
+  page.verifyForm.handlers.submit({ preventDefault() {} });
+  await flush();
+  assert.match(page.resultMessage.textContent, /Your account is active/);
+  assert.equal(/[\u0600-\u06FF]/.test(page.resultMessage.textContent), false, 'English success carries no Persian text');
+  page.window.ZarbangAccountI18n.setLanguage('fa');
+  assert.match(page.resultMessage.textContent, /حساب شما فعال شد/);
+  page.window.ZarbangAccountI18n.setLanguage('en');
+  assert.match(page.resultMessage.textContent, /Your account is active/);
+
+  const tokenless = runAccountPage({ pathname: '/account/reset', hash: '', fetchImpl: csrfOnly, search: '?lang=en' });
+  assert.equal(tokenless.formError.hidden, false, 'a tokenless reset link explains itself');
+  assert.match(tokenless.formError.textContent, /No recovery code was found/);
+  assert.equal(tokenless.resetButton.disabled, true);
+  {
+    const reset = runAccountPage({ pathname: '/account/reset', fetchImpl: csrfOnly, search: '?lang=en' });
+    reset.newPassword.value = 'short';
+    reset.confirmPassword.value = 'short';
+    reset.resetForm.handlers.submit({ preventDefault() {} });
+    assert.match(reset.formError.textContent, /must be between 14 and 128/);
+    reset.window.ZarbangAccountI18n.setLanguage('fa');
+    assert.match(reset.formError.textContent, /گذرواژهٔ تازه/);
+    assert.equal(reset.window.ZarbangAccountI18n.t('doc.reset'), 'بازیابی گذرواژه · زربانگ');
+  }
+});
+
+test('the dashboard renders English dynamically and re-renders errors and session rows on language change', async () => {
+  const page = await runDashboard({ fetchImpl: dashFetch(), search: '?lang=en' });
+  assert.equal(page.revokeButtons.length, 1);
+  assert.equal(page.revokeButtons[0].textContent, 'Sign out');
+  assert.equal(page.elements['fact-status'].children[0].textContent, 'Active and verified');
+  assert.equal(page.elements['sessions-empty'].hidden, true);
+  const currentMeta = page.elements['sessions-list'].children[0].children[0];
+  const otherMeta = page.elements['sessions-list'].children[1].children[0];
+  assert.equal(currentMeta.children[0].textContent, 'This device');
+  assert.equal(otherMeta.children[0].textContent, 'Another session');
+  const sub = otherMeta.children[1].children.map((node) => node.textContent).join('');
+  assert.match(sub, /Created: .* Last active: .* Expires:/);
+
+  const failed = await runDashboard({ fetchImpl: dashFetch({ '/api/customer/sessions/revoke:POST': fail(500) }), search: '?lang=en' });
+  const button = failed.revokeButtons[0];
+  button.handlers.click();
+  await flush();
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, 'Sign out');
+  assert.match(failed.elements['dash-error'].textContent, /The request could not be completed/);
+  assert.equal(failed.elements['dash-error'].textContent.includes('server side text'), false);
+  failed.window.ZarbangAccountI18n.setLanguage('fa');
+  assert.match(failed.elements['dash-error'].textContent, /درخواست انجام نشد/);
+  assert.equal(failed.elements['sessions-list'].children[1].children[1].children[0].textContent, 'خروج');
+  assert.equal(failed.elements['fact-status'].children[0].textContent, 'فعال و تأییدشده');
+});
+
+test('every static account translation key exists in both languages and the shared layer keeps no storage or markup', async () => {
+  assert.notEqual(i18nSource.charCodeAt(0), 0xFEFF, 'i18n.js must be UTF-8 without BOM');
+  const [faPart, enPart] = i18nSource.split(/\n    en: \{/);
+  const keySet = (part) => [...part.matchAll(/^\s+'([^']+)':/gm)].map((match) => match[1]).sort();
+  const faKeys = keySet(faPart);
+  const enKeys = keySet(enPart);
+  assert.ok(faKeys.length > 100, 'the dictionary is populated');
+  assert.deepEqual(faKeys, enKeys, 'Persian and English expose exactly the same keys');
+  const dictionaryKeys = new Set(faKeys);
+  for (const name of ['auth.html', 'index.html', 'dashboard.html']) {
+    const html = await readFile(new URL('../worker/_public/account/' + name, import.meta.url), 'utf8');
+    for (const match of html.matchAll(/data-i18n(?:-aria-label|-title|-doc-title)?="([^"]+)"/g)) {
+      assert.ok(dictionaryKeys.has(match[1]), name + ' references missing translation key ' + match[1]);
+    }
+  }
+  for (const [name, source] of [['account.js', accountSource], ['auth.js', authSource], ['dashboard.js', dashboardSource], ['i18n.js', i18nSource]]) {
+    for (const match of source.matchAll(/I18n\.t\(\s*'([^']+)'/g)) {
+      assert.ok(dictionaryKeys.has(match[1]), name + ' references missing translation key ' + match[1]);
+    }
+  }
+  const code = i18nSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.equal(/localStorage|sessionStorage|indexedDB|document\.cookie|innerHTML|outerHTML|document\.write|eval\(|new Function\(|\bfetch\(/.test(code), false,
+    'the shared language layer stores nothing, renders no markup and makes no network request');
+  assert.equal(/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i.test(i18nSource), false);
 });

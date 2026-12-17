@@ -288,7 +288,7 @@ function makeElement(id, extra = {}) {
   return Object.assign(element, extra);
 }
 
-function runRegisterPage(fetchImpl) {
+function runRegisterPage(fetchImpl, search = '') {
   const email = makeElement('register-email');
   const handle = makeElement('register-display-name');
   const pass = makeElement('register-password');
@@ -322,12 +322,12 @@ function runRegisterPage(fetchImpl) {
   const navigated = [];
   const window = {
     fetch: recordingFetch,
-    location: { pathname: '/account/register', replace(target) { navigated.push(target); } },
+    location: { pathname: '/account/register', search, replace(target) { navigated.push(target); } },
     history: { replaceState(_state, _title, url) { navigated.push(url); } },
     console
   };
   const document = { readyState: 'complete', title: '', getElementById: (id) => elements[id] || null };
-  const source = authSource;
+  const source = i18nSource + '\n' + authSource;
   vm.runInNewContext(source, {
     window, document, fetch: recordingFetch, Promise, JSON, Object, Array, String, Number, Boolean, Error, Date,
     RegExp, setTimeout, console, decodeURIComponent, encodeURIComponent
@@ -337,6 +337,7 @@ function runRegisterPage(fetchImpl) {
 
 const ok = (payload) => ({ ok: true, status: 200, json: async () => payload });
 const notFound = { ok: false, status: 401, json: async () => ({ error: 'server text' }) };
+const i18nSource = await readFile(new URL('../worker/_public/account/i18n.js', import.meta.url), 'utf8');
 const authSource = await readFile(new URL('../worker/_public/account/auth.js', import.meta.url), 'utf8');
 
 test('an unchecked consent box stops the registration before any request is made', async () => {
@@ -457,4 +458,58 @@ test('the registration form asks for consent without pre-ticking it and keeps th
     'one label per field still holds after the two additions');
   assert.match(await readFile(new URL('../worker/_public/account/auth.js', import.meta.url), 'utf8'),
     /termsAccepted: true/, 'the script sends acceptance only from a checked box');
+});
+
+test('the English registration screen still requires explicit consent and keeps the selected language on redirect', async () => {
+  const page = runRegisterPage(async (url) => (url === '/api/customer/me'
+    ? notFound
+    : ok({ csrfToken: 'csrf-value', ok: true, status: 'pending' })), '?lang=en');
+  page.elements['register-email'].value = 'english-consent@example.test';
+  page.elements['register-password'].value = password;
+  page.elements['register-confirm'].value = password;
+  page.elements['register-terms'].checked = false;
+  page.elements['register-view'].handlers.submit({ preventDefault() {} });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(page.calls.filter((call) => call.url === '/api/customer/register'), [],
+    'English copy must not bypass the consent check');
+  assert.equal(page.elements['register-error'].textContent,
+    'You must accept the Zarbang Terms and Conditions to create an account.');
+  assert.equal(page.elements['register-terms'].getAttribute('aria-invalid'), 'true');
+
+  page.elements['register-terms'].checked = true;
+  page.elements['register-view'].handlers.submit({ preventDefault() {} });
+  for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  const register = page.calls.find((call) => call.url === '/api/customer/register');
+  assert.ok(register, 'consent and account details reach the API');
+  const body = JSON.parse(register.body);
+  assert.equal(body.termsAccepted, true);
+  assert.equal(body.email, 'english-consent@example.test');
+  assert.equal(page.navigated.includes('/account/pending?lang=en'), true,
+    'the pending screen keeps the selected language');
+});
+
+test('the registration screen closes gracefully when the capability endpoint reports registration disabled', async () => {
+  const page = runRegisterPage(async (url) => {
+    if (url === '/api/customer/me') return notFound;
+    if (url === '/api/customer/config') return ok({ registrationEnabled: false, termsVersion: 'zarbang-terms-v1', languages: ['fa', 'en'] });
+    return ok({ csrfToken: 'csrf-value', ok: true });
+  });
+  for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(page.elements['register-view'].hidden, true, 'the closed registration form is not shown');
+  assert.equal(page.elements['login-view'].hidden, false, 'an existing customer still reaches sign-in');
+  assert.equal(page.elements['auth-notice'].hidden, false);
+  assert.match(page.elements['auth-notice'].textContent, /ثبت‌نام عمومی هنوز باز نشده/);
+  assert.equal(page.navigated.includes('/account/login'), true);
+  assert.equal(page.calls.some((call) => call.url === '/api/customer/register'), false);
+});
+
+test('an older Worker without the capability route leaves the registration form available', async () => {
+  const page = runRegisterPage(async (url) => {
+    if (url === '/api/customer/me') return notFound;
+    if (url === '/api/customer/config') return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
+    return ok({ csrfToken: 'csrf-value', ok: true });
+  });
+  for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(page.elements['register-view'].hidden, false, 'an unknown capability response never guesses closed');
+  assert.equal(page.navigated.length, 0);
 });

@@ -3,33 +3,73 @@
 // Security posture mirrors /login/login.js: a CSRF token is fetched then echoed in X-CSRF-Token, every state
 // change is POST with credentials:"same-origin", the session lives only in its HttpOnly cookie (never
 // localStorage), and no message is ever rendered with innerHTML. Server error text is intentionally not echoed;
-// the UI shows a Persian message chosen from the status so a localized surface never leaks internal wording.
+// the UI shows a message chosen from the status and the selected language, so a localized surface never leaks
+// internal wording.
 (function () {
+  var I18n = window.ZarbangAccountI18n;
   var csrfToken = '';
   var pending = false;
   var rememberedEmail = '';
+  var currentView = 'login';
+  var registrationOpen = true;
+  var noticeKey = '';
   var $ = function (id) { return document.getElementById(id); };
 
   var VIEWS = {
-    login: { title: 'ورود به حساب کاربری', intro: 'با رایانامه و گذرواژهٔ خود وارد شوید.', form: 'login-view', tabs: true, current: 'login' },
-    register: { title: 'ساخت حساب کاربری', intro: 'برای شروع، رایانامه و گذرواژهٔ تازهٔ خود را وارد کنید.', form: 'register-view', tabs: true, current: 'register' },
-    forgot: { title: 'بازیابی گذرواژه', intro: 'نشانی رایانامهٔ حساب خود را وارد کنید.', form: 'forgot-view', tabs: false },
-    pending: { title: 'رایانامهٔ خود را تأیید کنید', intro: 'پیوند تأیید برای شما ارسال شد.', form: 'pending-view', tabs: false }
+    login: { titleKey: 'auth.login.title', introKey: 'auth.login.intro', form: 'login-view', tabs: true, current: 'login' },
+    register: { titleKey: 'auth.register.title', introKey: 'auth.register.intro', form: 'register-view', tabs: true, current: 'register' },
+    forgot: { titleKey: 'auth.forgot.title', introKey: 'auth.forgot.intro', form: 'forgot-view', tabs: false },
+    pending: { titleKey: 'auth.pending.title', introKey: 'auth.pending.intro', form: 'pending-view', tabs: false }
   };
   var MESSAGES = {
-    400: 'اطلاعات وارد شده معتبر نیست. لطفاً دوباره تلاش کنید.',
-    401: 'رایانامه یا گذرواژه درست نیست.',
-    403: 'اعتبار درخواست تأیید نشد. صفحه را تازه‌سازی کنید و دوباره تلاش کنید.',
-    404: 'سرویس حساب کاربری در دسترس نیست.',
-    409: 'این درخواست انجام نشد. لطفاً دوباره تلاش کنید.',
-    415: 'قالب درخواست پشتیبانی نمی‌شود.',
-    429: 'تلاش‌ها بیش از حد مجاز شده است. کمی بعد دوباره امتحان کنید.',
-    default: 'درخواست انجام نشد. لطفاً دوباره تلاش کنید.'
+    400: 'auth.error.400',
+    401: 'auth.error.401',
+    403: 'auth.error.403',
+    404: 'auth.error.404',
+    409: 'auth.error.409',
+    415: 'auth.error.415',
+    429: 'auth.error.429',
+    default: 'auth.error.default'
   };
+  var ERROR_IDS = ['login-error', 'register-error', 'resend-error', 'forgot-error'];
+  var errors = {};
 
-  function message(error) { return MESSAGES[error && error.status] || MESSAGES.default; }
-  function showError(id, error) { var node = $(id); node.textContent = message(error); node.hidden = false; }
-  function hideError(id) { var node = $(id); if (node) node.hidden = true; }
+  function errorKey(error) {
+    var key = MESSAGES[error && error.status];
+    return key || MESSAGES.default;
+  }
+  function renderError(id) {
+    var node = $(id);
+    if (!node) return;
+    var state = errors[id];
+    if (!state) { node.hidden = true; return; }
+    node.textContent = I18n.t(state.key || errorKey(state.error));
+    node.hidden = false;
+  }
+  function showErrorByKey(id, key) {
+    errors[id] = { key: key };
+    renderError(id);
+  }
+  function showError(id, error) {
+    errors[id] = { error: error };
+    renderError(id);
+  }
+  function hideError(id) {
+    delete errors[id];
+    var node = $(id);
+    if (node) node.hidden = true;
+  }
+  function renderNotice() {
+    var node = $('auth-notice');
+    if (!node) return;
+    if (!noticeKey) { node.hidden = true; return; }
+    node.textContent = I18n.t(noticeKey);
+    node.hidden = false;
+  }
+  function setNotice(key) {
+    noticeKey = key;
+    renderNotice();
+  }
   // aria-invalid is the only field-level error signal, so the stylesheet never needs a class the JS invents and a
   // screen reader announces the exact field at fault instead of only the summary line.
   function markInvalid(id, invalid) {
@@ -52,6 +92,11 @@
     if (button) { if (value) button.setAttribute('aria-busy', 'true'); else button.removeAttribute('aria-busy'); }
   }
   function isEmail(value) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(value || '')); }
+  function eachNode(selector, visit) {
+    if (typeof document.querySelectorAll !== 'function') return;
+    var nodes = document.querySelectorAll(selector);
+    for (var i = 0; i < nodes.length; i += 1) visit(nodes[i]);
+  }
 
   function csrf() {
     return fetch('/api/customer/csrf', { method: 'GET', credentials: 'same-origin' }).then(function (response) {
@@ -86,21 +131,29 @@
     }).then(function () { pending = false; setBusy(formId, false); });
   }
 
-  function showView(name) {
-    var view = VIEWS[name] || VIEWS.login;
-    for (var key in VIEWS) { if (VIEWS.hasOwnProperty(key)) $(VIEWS[key].form).hidden = key !== name; }
-    $('auth-title').textContent = view.title;
-    $('auth-intro').textContent = view.intro;
+  function applyViewText() {
+    var view = VIEWS[currentView] || VIEWS.login;
+    $('auth-title').textContent = I18n.t(view.titleKey);
+    $('auth-intro').textContent = I18n.t(view.introKey);
     var tabs = $('auth-tabs');
     tabs.hidden = !view.tabs;
     $('tab-login').setAttribute('aria-current', view.current === 'login' ? 'page' : 'false');
     $('tab-register').setAttribute('aria-current', view.current === 'register' ? 'page' : 'false');
     $('nav-signin').setAttribute('aria-current', view.current === 'login' ? 'page' : 'false');
     $('nav-register').setAttribute('aria-current', view.current === 'register' ? 'page' : 'false');
-    if (name === 'pending' && rememberedEmail) $('resend-email').value = rememberedEmail;
+  }
+
+  function showView(name) {
+    var view = VIEWS[name] || VIEWS.login;
+    var selected = VIEWS[name] ? name : 'login';
+    currentView = selected;
+    view = VIEWS[selected];
+    for (var key in VIEWS) { if (VIEWS.hasOwnProperty(key)) $(VIEWS[key].form).hidden = key !== selected; }
+    applyViewText();
+    if (selected === 'pending' && rememberedEmail) $('resend-email').value = rememberedEmail;
     var form = $(view.form);
     var first = form.querySelector('input');
-    if (first && name !== 'pending') first.focus();
+    if (first && selected !== 'pending') first.focus();
   }
 
   function route() {
@@ -109,6 +162,18 @@
     if (last === 'forgot') return 'forgot';
     if (last === 'pending') return 'pending';
     return 'login';
+  }
+
+  function applyRegistrationState() {
+    if (registrationOpen) return;
+    eachNode('[data-registration-link]', function (node) { node.hidden = true; });
+    if (route() === 'register') {
+      showView('login');
+      setNotice('auth.notice.registrationDisabled');
+      if (window.history && typeof window.history.replaceState === 'function') {
+        try { window.history.replaceState(null, '', I18n.withLanguage('/account/login')); } catch (error) { /* history may be locked */ }
+      }
+    }
   }
 
   $('login-view').addEventListener('submit', function (event) {
@@ -120,7 +185,7 @@
     markInvalid('login-password', !password);
     if (!isEmail(email) || !password) { showError('login-error', { status: 400 }); return; }
     submit('/api/customer/login', { email: email, password: password }, 'login-view', 'login-error', function () {
-      window.location.replace('/account/dashboard');
+      window.location.replace(I18n.withLanguage('/account/dashboard'));
     });
   });
 
@@ -137,33 +202,23 @@
     // Counted in code points, not UTF-16 units, so an emoji handle the server would accept is never rejected here.
     if (Array.from(displayName).length > 50) {
       markInvalid('register-display-name', true);
-      var tooLong = $('register-error');
-      tooLong.textContent = 'نام نمایشی باید دست‌بیش ۵۰ نویسه باشد.';
-      tooLong.hidden = false;
+      showErrorByKey('register-error', 'auth.error.displayName');
       return;
     }
     if (password.length < 14 || password.length > 128) {
       markInvalid('register-password', true);
-      var node = $('register-error');
-      node.textContent = 'گذرواژه باید دست‌کم ۱۴ و دست‌بیش ۱۲۸ نویسه باشد.';
-      node.hidden = false;
+      showErrorByKey('register-error', 'auth.error.passwordLength');
       return;
     }
     if (password !== confirm) {
-      hideError('register-error');
       markInvalid('register-confirm', true);
-      var mismatch = $('register-error');
-      mismatch.textContent = 'دو گذرواژه یکسان نیستند.';
-      mismatch.hidden = false;
+      showErrorByKey('register-error', 'auth.error.passwordMismatch');
       return;
     }
     // Consent is collected but never assumed: an unchecked box is stopped here and cannot be sent as accepted.
     if (!terms.checked) {
-      hideError('register-error');
       markInvalid('register-terms', true);
-      var missing = $('register-error');
-      missing.textContent = 'برای ساخت حساب باید قوانین و شرایط زربانگ را بپذیرید.';
-      missing.hidden = false;
+      showErrorByKey('register-error', 'auth.error.terms');
       return;
     }
     submit('/api/customer/register', {
@@ -173,7 +228,7 @@
       $('register-password').value = '';
       $('register-confirm').value = '';
       showView('pending');
-      window.history.replaceState(null, '', '/account/pending');
+      window.history.replaceState(null, '', I18n.withLanguage('/account/pending'));
     });
   });
 
@@ -186,9 +241,7 @@
     submit('/api/customer/verify-email/request', { email: email }, 'resend-form', 'resend-error', function () {
       rememberedEmail = email;
       hideError('resend-error');
-      var notice = $('auth-notice');
-      notice.textContent = 'درخواست ثبت شد. اگر این نشانی منتظر تأیید باشد، پیام تازه‌ای ارسال می‌شود و پیام قبلی بازنشسته می‌گردد.';
-      notice.hidden = false;
+      setNotice('auth.notice.resend');
     });
   });
 
@@ -204,15 +257,37 @@
     });
   });
 
+  function rerender() {
+    applyRegistrationState();
+    applyViewText();
+    for (var i = 0; i < ERROR_IDS.length; i += 1) renderError(ERROR_IDS[i]);
+    renderNotice();
+  }
+
+  function loadCapabilities() {
+    return fetch('/api/customer/config', { method: 'GET', credentials: 'same-origin' }).then(function (response) {
+      if (!response.ok) return null;
+      return response.json().catch(function () { return null; });
+    }).then(function (data) {
+      // An older Worker has no capability route, so only an explicit false closes registration in the UI.
+      if (data && data.registrationEnabled === false) {
+        registrationOpen = false;
+        applyRegistrationState();
+      }
+    }).catch(function () { /* keep the form usable; the API still enforces the gate */ });
+  }
+
   function start() {
     showView(route());
+    I18n.onChange(rerender);
+    loadCapabilities();
     // A signed-in visitor never needs the entry screen. /me is a plain GET, so this probe cannot change state;
     // a 401 (no session) or 404 (surface disabled) simply leaves the form in place.
     fetch('/api/customer/me', { method: 'GET', credentials: 'same-origin' }).then(function (response) {
       if (response.ok) return response.json();
       return null;
     }).then(function (data) {
-      if (data && data.authenticated) window.location.replace('/account/dashboard');
+      if (data && data.authenticated) window.location.replace(I18n.withLanguage('/account/dashboard'));
     }).catch(function () { /* stay on the form */ });
   }
 

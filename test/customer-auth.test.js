@@ -15,7 +15,7 @@ import {
 import {
   consumeEmailToken, decryptEmailPayload, drainCustomerEmailOutbox, EMAIL_OUTBOX_POLICY,
   emailTokenOwnerSql, hashEmailToken, issueEmailToken,
-  processCustomerEmailOutbox, queueCustomerEmail
+  processCustomerEmailOutbox, queueCustomerEmail, renderEmailMessage, renderPasswordChangedMessage
 } from '../worker/src/customer-email.js';
 import { getEmailAdapter, listEmailAdapters, registerEmailAdapter } from '../worker/src/email/registry.js';
 import { isEmailAdapter } from '../worker/src/email/contract.js';
@@ -1635,7 +1635,7 @@ function stubCleanUrlAssets() {
     ['/account/auth', '/account/auth.html'], ['/account/dashboard', '/account/dashboard.html'],
     ['/account/', '/account/index.html'], ['/login/', '/login/index.html'], ['/admin/', '/admin/index.html']
   ]);
-  const files = new Set(['/account/account.css', '/account/account.js', '/account/auth.js', '/account/dashboard.js',
+  const files = new Set(['/account/account.css', '/account/i18n.js', '/account/account.js', '/account/auth.js', '/account/dashboard.js',
     '/login/login.css', '/login/login.js', '/admin/admin.css', '/admin/admin.js']);
   const cleanUrls = new Map([...documents].map(([clean, file]) => [file, clean]));
   return { ASSETS: { fetch: async (request) => {
@@ -1671,7 +1671,7 @@ function stripJs(text) { return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^
 const ACCOUNT_VIEWS = ['/account/', '/account/login', '/account/register', '/account/forgot', '/account/pending',
   '/account/verify', '/account/reset', '/account/dashboard'];
 const ACCOUNT_ASSETS = ['/account/index.html', '/account/auth.html', '/account/dashboard.html',
-  '/account/account.css', '/account/account.js', '/account/auth.js', '/account/dashboard.js'];
+  '/account/account.css', '/account/i18n.js', '/account/account.js', '/account/auth.js', '/account/dashboard.js'];
 
 test('the /account/ surface is worker-hosted, noindex, and never consumes a token on GET', async () => {
   const { env, db } = createEnv();
@@ -1696,7 +1696,7 @@ test('the /account/ surface is worker-hosted, noindex, and never consumes a toke
     assert.equal(page.headers.get('X-Robots-Tag'), 'noindex, nofollow', path + ' must stay out of search');
     assert.match(page.headers.get('Content-Security-Policy') || '', /script-src 'self'/, path + ' needs the restrictive CSP');
   }
-  for (const file of ['/account/account.css', '/account/account.js', '/account/auth.js', '/account/dashboard.js']) {
+  for (const file of ['/account/account.css', '/account/i18n.js', '/account/account.js', '/account/auth.js', '/account/dashboard.js']) {
     const asset = await walk(file, serveEnv);
     assert.equal(asset.status, 200, file + ' must load for the account pages');
     assert.equal(asset.body, 'asset:' + file, file + ' must not be shadowed by the route table');
@@ -1761,6 +1761,76 @@ test('account documents are no-store while assets and every other surface keep t
   db.close();
 });
 
+test('the capability config reports registration state without personal data, cookies or write methods', async () => {
+  for (const value of [undefined, '', 'false', 'TRUE', '1', 'true ']) {
+    const { env, db } = createEnv();
+    if (value === undefined) delete env.CUSTOMER_REGISTRATION_ENABLED; else env.CUSTOMER_REGISTRATION_ENABLED = value;
+    const response = await worker.fetch(customerRequest('/api/customer/config'), env);
+    assert.equal(response.status, 200, JSON.stringify(value));
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.match(response.headers.get('Content-Type') || '', /^application\/json; charset=utf-8$/);
+    assert.equal(response.headers.getSetCookie ? response.headers.getSetCookie().length : 0, 0, 'config sets no cookie');
+    const body = await response.json();
+    assert.deepEqual(Object.keys(body).sort(), ['languages', 'registrationEnabled', 'termsVersion']);
+    assert.equal(body.registrationEnabled, false, JSON.stringify(value));
+    assert.equal(body.termsVersion, CUSTOMER_TERMS_VERSION);
+    assert.deepEqual(body.languages, ['fa', 'en']);
+    assert.equal('csrfToken' in body, false);
+    assert.equal(/@example\.test/.test(JSON.stringify(body)), false, 'config carries no account data');
+    db.close();
+  }
+  {
+    const { env, db } = createEnv({ environment: 'production' });
+    const response = await worker.fetch(customerRequest('/api/customer/config'), env);
+    assert.equal(response.status, 200, 'flags not ENVIRONMENT govern the capability response');
+    assert.equal((await response.json()).registrationEnabled, true);
+    const post = await worker.fetch(customerRequest('/api/customer/config', { method: 'POST', body: {} }), env);
+    assert.equal(post.status, 404, 'config is GET-only');
+    db.close();
+  }
+  {
+    const { env, db } = createEnv({ email: false });
+    const response = await worker.fetch(customerRequest('/api/customer/config'), env);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).registrationEnabled, false, 'registration additionally needs the email lifecycle');
+    db.close();
+  }
+  {
+    const { env, db } = createEnv({ enabled: false });
+    assert.equal((await worker.fetch(customerRequest('/api/customer/config'), env)).status, 404, 'the auth gate hides config');
+    assert.equal((await worker.fetch(customerRequest('/api/customer/config', { method: 'POST', body: {} }), env)).status, 404);
+    db.close();
+  }
+});
+
+test('rendered customer emails carry English and Persian copy with the canonical link unchanged', async () => {
+  const { env, db } = createEnv();
+  env.CUSTOMER_EMAIL_ORIGIN = 'https://api.zarbang.test';
+  const token = 'a'.repeat(43);
+  const verify = renderEmailMessage(env, { purpose: 'verify_email', email: 'bilingual@example.test', rawToken: token });
+  assert.ok(verify.subject.includes('Verify your Zarbang account'));
+  assert.ok(verify.subject.includes('تأیید حساب زربانگ'));
+  assert.equal(verify.link, 'https://api.zarbang.test/account/verify#token=' + token);
+  assert.ok(verify.body.includes('Open this link to activate your account:'));
+  assert.ok(verify.body.includes('برای فعال کردن حساب، این پیوند را باز کنید:'));
+  assert.ok(verify.body.includes(verify.link));
+  const reset = renderEmailMessage(env, { purpose: 'password_reset', email: 'bilingual@example.test', rawToken: token });
+  assert.ok(reset.subject.includes('Reset your Zarbang password'));
+  assert.ok(reset.subject.includes('بازیابی گذرواژهٔ زربانگ'));
+  assert.equal(reset.link, 'https://api.zarbang.test/account/reset#token=' + token);
+  assert.ok(reset.body.includes('This link expires in 30 minutes:'));
+  assert.ok(reset.body.includes('این پیوند ۳۰ دقیقه معتبر است:'));
+  assert.ok(reset.body.includes(reset.link));
+  const changed = renderPasswordChangedMessage(env, { email: 'bilingual@example.test' });
+  assert.ok(changed.subject.includes('Your Zarbang password changed'));
+  assert.ok(changed.subject.includes('گذرواژهٔ زربانگ تغییر کرد'));
+  assert.equal(changed.link, 'https://api.zarbang.test/account/');
+  assert.ok(changed.body.includes('If this was not you, secure your account.'));
+  assert.ok(changed.body.includes('حساب خود را ایمن کنید'));
+  assert.equal(changed.body.includes(token), false, 'the change notice carries no token');
+  db.close();
+});
+
 test('account page assets are CSP-safe, token-in-fragment only, and never submit on load', async () => {
   const dir = new URL('../worker/_public/account/', import.meta.url);
   const html = await readFile(new URL('index.html', dir), 'utf8');
@@ -1819,7 +1889,11 @@ test('every account document is RTL Persian, CSP-safe, and free of browser-side 
     assert.equal(/javascript:/i.test(html), false, name + ' must have no javascript: URLs');
     assert.equal(/style\s*=\s*"/i.test(html), false, name + ' must keep presentation in the stylesheet for the strict CSP');
     assert.match(html, /<link rel="stylesheet" href="\/account\/account\.css">/);
-    assert.equal((html.match(/<script src="\/account\/[a-z]+\.js" defer><\/script>/g) || []).length, 1, name + ' loads exactly one deferred script');
+    const pageScript = name === 'index.html' ? 'account' : name.replace('.html', '');
+    assert.deepEqual(html.match(/<script src="\/account\/[a-z0-9]+\.js" defer><\/script>/g) || [], [
+      '<script src="/account/i18n.js" defer></script>',
+      '<script src="/account/' + pageScript + '.js" defer></script>'
+    ], name + ' loads the shared language layer then exactly its own deferred script');
   }
 
   for (const [name, source] of Object.entries(files)) {
@@ -2372,6 +2446,40 @@ test('a valid registered adapter is selected and receives the expected message',
 
 // The registered production adapter integrates with the outbox policy: a rate limit and a malformed acceptance
 // are transient and retry with the same row, while an authentication failure is permanent and retires immediately.
+test('the Resend adapter sends the rendered bilingual verification email through a mocked transport', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  try {
+    const { env, db } = createEnv({ environment: 'production' });
+    env.EMAIL_MODE = 'resend';
+    env.CUSTOMER_EMAIL_ORIGIN = 'https://api.zarbang.test';
+    env.RESEND_API_KEY = 're_local_test_key_only';
+    env.RESEND_FROM = 'Zarbang <no-reply@mail.zarbang.test>';
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url, init, body: JSON.parse(init.body) });
+      return new Response('{"id":"email_local_test"}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    const email = 'resend-bilingual@example.test';
+    assert.equal((await register(env, email, customerPassword)).response.status, 200);
+    const result = await drainCustomerEmailOutbox(env);
+    assert.equal(result.delivered, 1);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, 'https://api.resend.com/emails');
+    assert.equal(requests[0].init.headers.Authorization, 'Bearer re_local_test_key_only');
+    assert.equal(requests[0].body.from, env.RESEND_FROM);
+    assert.deepEqual(requests[0].body.to, [email]);
+    assert.ok(requests[0].body.subject.includes('Verify your Zarbang account'));
+    assert.ok(requests[0].body.subject.includes('تأیید حساب زربانگ'));
+    assert.ok(requests[0].body.text.includes('https://api.zarbang.test/account/verify#token='));
+    assert.ok(requests[0].body.text.includes('برای فعال کردن حساب، این پیوند را باز کنید:'));
+    assert.equal(JSON.stringify(requests[0].body).includes('re_local_test_key_only'), false, 'the key is only in the Authorization header');
+    assert.equal(requests[0].init.headers['Idempotency-Key'].startsWith('verify_email:'), true);
+    db.close();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('the Resend adapter retries transient faults and retires permanent ones', async () => {
   const originalFetch = globalThis.fetch;
   try {

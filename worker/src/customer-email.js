@@ -146,14 +146,29 @@ export function renderEmailMessage(env, { purpose, email, rawToken }) {
   const base = customerEmailOrigin(env);
   const link = base + LINK_PATHS[purpose] + '#token=' + rawToken;
   if (purpose === 'verify_email') {
-    return { to: email, subject: 'Verify your Zarbang account', body: 'Open this link to activate your account: ' + link, link };
+    return {
+      to: email,
+      subject: 'Verify your Zarbang account | تأیید حساب زربانگ',
+      body: 'Open this link to activate your account:\n' + link + '\n\nبرای فعال کردن حساب، این پیوند را باز کنید:\n' + link,
+      link
+    };
   }
-  return { to: email, subject: 'Reset your Zarbang password', body: 'This link expires in 30 minutes: ' + link, link };
+  return {
+    to: email,
+    subject: 'Reset your Zarbang password | بازیابی گذرواژهٔ زربانگ',
+    body: 'This link expires in 30 minutes:\n' + link + '\n\nاین پیوند ۳۰ دقیقه معتبر است:\n' + link,
+    link
+  };
 }
 
 export function renderPasswordChangedMessage(env, { email }) {
   const base = customerEmailOrigin(env);
-  return { to: email, subject: 'Your Zarbang password changed', body: 'Your Zarbang password was reset. If this was not you, secure your account.', link: base + '/account/' };
+  return {
+    to: email,
+    subject: 'Your Zarbang password changed | گذرواژهٔ زربانگ تغییر کرد',
+    body: 'Your Zarbang password was reset. If this was not you, secure your account.\n\nگذرواژهٔ حساب زربانگ شما بازنشانی شد. اگر این کار از سوی شما نبوده است، حساب خود را ایمن کنید.',
+    link: base + '/account/'
+  };
 }
 
 export async function queueCustomerEmail(env, { customerId, template, idempotencyKey, message, tokenHash = null, now = Date.now() }) {

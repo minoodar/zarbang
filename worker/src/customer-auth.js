@@ -406,6 +406,17 @@ async function issueCustomerCsrf(env) {
   return response;
 }
 
+// Read-only capability metadata for the account documents. It carries no personal data and no secret, so the UI
+// can hide registration affordances when that gate is closed while an older Worker without this route simply
+// keeps the markup it already had. The API still enforces every gate regardless of what the page renders.
+function customerConfig(env) {
+  return json({
+    registrationEnabled: customerRegistrationEnabled(env),
+    termsVersion: CUSTOMER_TERMS_VERSION,
+    languages: ['fa', 'en']
+  });
+}
+
 function isDuplicateCustomerEmail(error) {
   return /UNIQUE constraint failed: customers\.email_normalized/i.test(String((error && error.message) || ''));
 }
@@ -809,6 +820,7 @@ export async function handleCustomer(request, env, url) {
   const path = url.pathname;
   const method = request.method;
   if (method === 'GET' && path === '/api/customer/csrf') return issueCustomerCsrf(env);
+  if (method === 'GET' && path === '/api/customer/config') return customerConfig(env);
   if (method === 'POST' && path === '/api/customer/register') return registerCustomer(request, env);
   if (method === 'POST' && path === '/api/customer/login') return loginCustomer(request, env);
   if (method === 'POST' && path === '/api/customer/verify-email/request') return requestCustomerVerification(request, env);
