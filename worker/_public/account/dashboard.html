@@ -8,68 +8,73 @@
   <meta name="theme-color" content="#101318">
   <title>داشبورد حساب کاربری · زربانگ</title>
   <link rel="stylesheet" href="/account/account.css">
+  <script src="/account/i18n.js" defer></script>
   <script src="/account/dashboard.js" defer></script>
 </head>
-<body>
-  <a class="skip-link" href="#acct-main">پرش به محتوا</a>
+<body data-i18n-doc-title="doc.dashboard">
+  <a class="skip-link" href="#acct-main" data-i18n="common.skip">پرش به محتوا</a>
   <main class="acct-shell wide" id="acct-main">
     <header class="masthead">
       <a class="brand" href="/account/dashboard" aria-label="زربانگ">
         <span class="brand-mark" aria-hidden="true">ز</span>
-        <span class="brand-text"><strong>زربانگ</strong><small>داشبورد حساب</small></span>
+        <span class="brand-text"><strong>زربانگ</strong><small data-i18n="common.brandDashboard">داشبورد حساب</small></span>
       </a>
-      <nav class="acct-nav" aria-label="بخش‌های حساب">
-        <a href="/account/dashboard" aria-current="page">داشبورد</a>
-        <a href="https://zarbang.ir/" rel="noopener">پایگاه زربانگ</a>
+      <nav class="acct-nav" aria-label="بخش‌های حساب" data-i18n-aria-label="nav.account">
+        <a href="/account/dashboard" aria-current="page" data-i18n="nav.dashboard">داشبورد</a>
+        <a href="https://zarbang.ir/" rel="noopener" data-i18n="common.home">پایگاه زربانگ</a>
+        <span class="lang-switch" role="group" aria-label="زبان" data-i18n-aria-label="nav.language">
+          <button type="button" class="lang-button" data-account-lang="fa" lang="fa" aria-pressed="true">فارسی</button>
+          <button type="button" class="lang-button" data-account-lang="en" lang="en" aria-pressed="false">EN</button>
+        </span>
       </nav>
     </header>
 
     <section class="panel" id="gate-view" hidden aria-labelledby="gate-title">
-      <h2 id="gate-title">برای دیدن این صفحه وارد شوید</h2>
-      <p class="sub">نشست فعالی پیدا نشد یا سرویس حساب کاربری در این محیط فعال نیست.</p>
-      <p class="row-actions"><a class="button primary narrow" href="/account/login">ورود به حساب</a></p>
+      <h2 id="gate-title" data-i18n="dash.gate.title">برای دیدن این صفحه وارد شوید</h2>
+      <p class="sub" data-i18n="dash.gate.sub">نشست فعالی پیدا نشد یا سرویس حساب کاربری در این محیط فعال نیست.</p>
+      <p class="row-actions"><a class="button primary narrow" href="/account/login" data-i18n="dash.gate.button">ورود به حساب</a></p>
     </section>
 
     <div class="acct-grid" id="dash-view" hidden>
       <p class="notice-error" id="dash-error" role="alert" hidden></p>
 
       <section class="panel" aria-labelledby="account-title">
-        <h2 id="account-title">حساب کاربری شما</h2>
-        <p class="sub">اطلاعات پایهٔ حساب و وضعیت نشست جاری.</p>
+        <h2 id="account-title" data-i18n="dash.account.title">حساب کاربری شما</h2>
+        <p class="sub" data-i18n="dash.account.sub">اطلاعات پایهٔ حساب و وضعیت نشست جاری.</p>
         <dl class="facts">
-          <div><dt>رایانامه</dt><dd class="mono" id="fact-email">—</dd></div>
-          <div><dt>نام نمایشی</dt><dd id="fact-display-name" dir="auto">—</dd></div>
-          <div><dt>وضعیت</dt><dd id="fact-status">—</dd></div>
-          <div><dt>پذیرش قوانین</dt><dd id="fact-terms">—</dd></div>
-          <div><dt>تاریخ ساخت</dt><dd class="mono" id="fact-created">—</dd></div>
-          <div><dt>آخرین ورود</dt><dd class="mono" id="fact-last-login">—</dd></div>
-          <div><dt>انقضای این نشست</dt><dd class="mono" id="fact-expires">—</dd></div>
+          <div><dt data-i18n="dash.fact.email">رایانامه</dt><dd class="mono" id="fact-email">—</dd></div>
+          <div><dt data-i18n="dash.fact.displayName">نام نمایشی</dt><dd id="fact-display-name" dir="auto">—</dd></div>
+          <div><dt data-i18n="dash.fact.status">وضعیت</dt><dd id="fact-status">—</dd></div>
+          <div><dt data-i18n="dash.fact.terms">پذیرش قوانین</dt><dd id="fact-terms">—</dd></div>
+          <div><dt data-i18n="dash.fact.created">تاریخ ساخت</dt><dd class="mono" id="fact-created">—</dd></div>
+          <div><dt data-i18n="dash.fact.lastLogin">آخرین ورود</dt><dd class="mono" id="fact-last-login">—</dd></div>
+          <div><dt data-i18n="dash.fact.expires">انقضای این نشست</dt><dd class="mono" id="fact-expires">—</dd></div>
         </dl>
       </section>
 
       <section class="panel" aria-labelledby="sessions-title">
-        <h2 id="sessions-title">نشست‌های فعال</h2>
-        <p class="sub">هر دستگاهی که با آن وارد شده‌اید اینجا فهرست می‌شود. با «خروج» می‌توانید یک نشست را ببندید.</p>
+        <h2 id="sessions-title" data-i18n="dash.sessions.title">نشست‌های فعال</h2>
+        <p class="sub" data-i18n="dash.sessions.sub">هر دستگاهی که با آن وارد شده‌اید اینجا فهرست می‌شود. با «خروج» می‌توانید یک نشست را ببندید.</p>
         <ul class="sessions" id="sessions-list"></ul>
-        <p class="empty" id="sessions-empty" hidden>نشست فعال دیگری ثبت نشده است.</p>
+        <p class="empty" id="sessions-empty" hidden data-i18n="dash.sessions.empty">نشست فعال دیگری ثبت نشده است.</p>
       </section>
 
       <section class="panel" aria-labelledby="actions-title">
-        <h2 id="actions-title">مدیریت دسترسی</h2>
-        <p class="sub">خروج، کوکی نشست را بازنشسته می‌کند. در صورت نیاز می‌توانید همهٔ دستگاه‌ها را خارج کنید.</p>
+        <h2 id="actions-title" data-i18n="dash.actions.title">مدیریت دسترسی</h2>
+        <p class="sub" data-i18n="dash.actions.sub">خروج، کوکی نشست را بازنشسته می‌کند. در صورت نیاز می‌توانید همهٔ دستگاه‌ها را خارج کنید.</p>
         <div class="row-actions">
-          <button class="button" id="logout-current" type="button">خروج از این دستگاه</button>
-          <button class="button danger" id="logout-all" type="button">خروج از همهٔ نشست‌ها</button>
+          <button class="button" id="logout-current" type="button" data-i18n="dash.logout.current">خروج از این دستگاه</button>
+          <button class="button danger" id="logout-all" type="button" data-i18n="dash.logout.all">خروج از همهٔ نشست‌ها</button>
         </div>
-        <p class="notice-info" id="confirm-all" hidden>همهٔ نشست‌ها، از جمله همین دستگاه، بسته می‌شوند. برای ادامه تأیید کنید.</p>
+        <p class="notice-info" id="confirm-all" hidden data-i18n="dash.confirm.text">همهٔ نشست‌ها، از جمله همین دستگاه، بسته می‌شوند. برای ادامه تأیید کنید.</p>
         <div class="row-actions" id="confirm-actions" hidden>
-          <button class="button danger" id="confirm-yes" type="button">تأیید خروج از همه</button>
-          <button class="button quiet" id="confirm-no" type="button">لغو</button>
+          <button class="button danger" id="confirm-yes" type="button" data-i18n="dash.confirm.yes">تأیید خروج از همه</button>
+          <button class="button quiet" id="confirm-no" type="button" data-i18n="dash.confirm.no">لغو</button>
         </div>
       </section>
     </div>
 
-    <footer>زربانگ · داشبورد حساب کاربری — <a href="https://zarbang.ir/" rel="noopener">پایگاه زربانگ</a></footer>
+    <footer><span data-i18n="dash.footer">زربانگ · داشبورد حساب کاربری —</span> <a href="https://zarbang.ir/" rel="noopener" data-i18n="common.home">پایگاه زربانگ</a></footer>
   </main>
 </body>
 </html>

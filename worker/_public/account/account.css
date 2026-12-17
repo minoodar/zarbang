@@ -140,6 +140,30 @@ a { color: inherit; }
 }
 .acct-nav a:hover { color: var(--silver); border-block-end-color: var(--line); }
 .acct-nav a[aria-current="page"] { color: var(--gold); border-block-end-color: var(--gold-line); }
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--line-soft);
+  background: var(--field);
+}
+.lang-button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.lang-button:hover { color: var(--silver); }
+.lang-button[aria-pressed="true"] {
+  color: var(--gold-hi);
+  border-color: var(--gold-line);
+  background: var(--gold-soft);
+}
 
 /* ---------- card ---------- */
 .acct-card {
