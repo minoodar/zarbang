@@ -33,7 +33,14 @@ function bundle(extra = {}) {
           return new Response('method not allowed', { status: 405, headers: { 'Content-Type': 'text/plain' } });
         }
         const hit = files[path];
-        if (!hit) return new Response('not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+        if (!hit) {
+          // The live Pages origin answers every unknown path with the index document at 200 text/html, not a 404.
+          const fallback = files['/index.html'] || files['/'];
+          if (fallback && (fallback.status || 200) === 200) {
+            return new Response(fallback.body, { status: 200, headers: { 'Content-Type': fallback.type || 'text/html; charset=utf-8', ETag: '"asset-fallback"' } });
+          }
+          return new Response('not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+        }
         const status = hit.status || 200;
         return new Response(status === 204 ? null : hit.body, { status, headers: { 'Content-Type': hit.type || 'text/html; charset=utf-8', ETag: '"asset-' + path + '"' } });
       }
@@ -67,7 +74,7 @@ test('the closed mode replaces the delivered document and carries no catalog', a
       const html = await response.text();
       assert.equal(response.status, 200, path);
       assert.equal(html, NOTICE, path + ' must be answered with the standalone notice document');
-      for (const leak of ['object-card', 'id="products"', 'FICTIONAL SAMPLE', 'Base price', '<form', 'id="join"', 'visitor-stats', 'auctions.json']) {
+      for (const leak of ['object-card', 'id="products"', 'FICTIONAL SAMPLE', 'Base price', '<form', 'id="join"', 'visitor-stats', 'auctions.json', 'اشیا در مدار']) {
         assert.equal(html.includes(leak), false, path + ' must not deliver ' + leak);
       }
       assert.equal(html.includes('Orbit Vessel'), false, 'no fictional sample product may appear in the delivered bytes');
@@ -169,6 +176,39 @@ test('an unmatched page-shaped URL follows the mode instead of leaking the publi
       const response = await edge.fetch(request(path), env);
       assert.equal(response.status, 200, path + ': the open site keeps the answer Pages gives today');
       assert.equal(await response.text(), INDEX, path + ' must be the published page');
+      assert.equal(response.headers.get('X-Robots-Tag'), null, path);
+    }
+  });
+});
+
+test('the closed gate covers account, admin, terms, unknown and missing-asset paths', async () => {
+  const paths = [
+    '/account/',
+    '/admin/',
+    '/terms/',
+    '/deep-link-regression-2026',
+    '/missing-file-audit.js',
+    '/fonts/missing-audit.woff2'
+  ];
+  await withEdge('https://api-deep-closed.test', closedMode, async ({ env, request }) => {
+    for (const path of paths) {
+      const response = await edge.fetch(request(path), env);
+      const html = await response.text();
+      assert.equal(response.status, 200, path);
+      assert.equal(html, NOTICE, path + ' must serve the standalone notice instead of the Pages index fallback');
+      for (const leak of ['object-card', 'id="products"', 'FICTIONAL SAMPLE', 'Base price', '<form', 'id="join"', 'visitor-stats', 'auctions.json', 'Orbit Vessel', 'اشیا در مدار']) {
+        assert.equal(html.includes(leak), false, path + ' must not deliver ' + leak);
+      }
+      assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, follow', path);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store', path);
+      assert.equal(response.headers.get('ETag'), null, path);
+    }
+  });
+  await withEdge('https://api-deep-open.test', openMode, async ({ env, request }) => {
+    for (const path of paths) {
+      const response = await edge.fetch(request(path), env);
+      assert.equal(response.status, 200, path);
+      assert.equal(await response.text(), INDEX, path + ' keeps the Pages fallback shape while the site is open');
       assert.equal(response.headers.get('X-Robots-Tag'), null, path);
     }
   });
