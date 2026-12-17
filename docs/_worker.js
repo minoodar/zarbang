@@ -75,6 +75,15 @@ async function serveNotice(request, env) {
   return new Response(request.method === 'HEAD' ? null : await asset.arrayBuffer(), { status: 200, headers });
 }
 
+// Pages answers a path that matches no file with the site document at 200 text/html, so status alone never proves a
+// file exists. Only a successful non-HTML asset response is a real bundle file; HTML from any other path is the
+// fallback the gate must own together with the entry paths.
+function isRealAsset(response) {
+  if (!response || (response.status !== 200 && response.status !== 206)) return false;
+  const type = (response.headers.get('Content-Type') || '').toLowerCase();
+  return !type.includes('text/html') && !type.includes('application/xhtml+xml');
+}
+
 // Pages answers a path that matches no file with the site document (verified on the live origin: /deep-link-xyz,
 // /favicon.ico and /missing-file.html all return 200 text/html). The gate has to own that fallback as well, or a
 // crawler that guesses a URL receives the catalog markup while the shop is closed.
@@ -93,16 +102,18 @@ export default {
     // The notice is not a second public address: it is the body the page-shaped URLs are answered with, and the only
     // way to reach it directly is a redirect to the site root, so no crawler ever finds two URLs for one document.
     if (NOTICE_ALIASES.has(path)) return Response.redirect(new URL('/', request.url), 301);
+    let found = null;
     if (!ENTRY_PATHS.has(path)) {
-      const found = await env.ASSETS.fetch(request);
-      // A real file wins over the gate and over the fallback, untouched — status, headers and body as stored.
-      if (found.status !== 404) return found;
+      found = await env.ASSETS.fetch(request);
+      // A real static file wins over the gate and over the fallback, untouched — status, headers and body as stored.
+      if (isRealAsset(found)) return found;
     }
     if ((await probeMode(env)) === CLOSED_MODE) {
       const notice = await serveNotice(request, env);
       if (notice) return notice;
     }
     if (ENTRY_PATHS.has(path)) return env.ASSETS.fetch(request);
+    if (found && found.status !== 404) return found;
     const index = await serveIndex(request, env);
     return index || new Response('not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
   }
