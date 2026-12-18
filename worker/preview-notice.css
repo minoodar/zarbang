@@ -1,0 +1,85 @@
+/* Owner-preview banner. Served only by the preview Worker, never by the public Pages bundle.
+   The bar is intentionally high-contrast and pinned: a preview of the real page must not be readable as the site. */
+.preview-notice {
+  position: sticky;
+  top: 0;
+  z-index: 2147483000;
+  display: block;
+  padding: 14px 18px;
+  border-bottom: 3px solid #d8a657;
+  background: #0b0e13;
+  color: #f6f1e7;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.preview-notice__title {
+  margin: 0;
+  color: #f4c778;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.preview-notice__detail {
+  margin: 6px 0 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.preview-notice__status {
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border: 1px dashed #d8a657;
+  border-radius: 6px;
+  color: #ffe4b5;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.preview-notice__status[hidden] {
+  display: none;
+}
+
+a[data-preview-live-link] {
+  border-bottom: 2px dashed #d8a657;
+  cursor: help;
+}
+
+/* The armed state is the only moment a live-site link behaves like a normal link, so it has to look different. */
+a[data-preview-live-link][data-preview-armed="1"] {
+  border-bottom-style: solid;
+  outline: 2px solid #d8a657;
+  cursor: pointer;
+}
+
+/* Drawn on the flagged attribute rather than as a child node: the bilingual layer rewrites the text of these links,
+   and a textContent write would delete any marker element placed inside them. */
+a[data-preview-live-link]::after {
+  content: "LIVE SITE";
+  margin-inline-start: 0.4em;
+  padding: 1px 6px;
+  border: 1px solid #d8a657;
+  border-radius: 999px;
+  color: #f4c778;
+  direction: ltr;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  unicode-bidi: isolate;
+  vertical-align: middle;
+}
+
+/* A third-party address is not the live Zarbang site, and the pill has to say so. */
+a[data-preview-live-link][data-preview-ext]::after {
+  content: "EXTERNAL";
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .preview-notice {
+    scroll-behavior: auto;
+  }
+}

@@ -1,0 +1,34 @@
+# Isolated owner-only preview Worker. Nothing in this file touches the production Worker, production D1 bindings,
+# production secrets or Cloudflare settings. Owner-side setup is required before any deployment:
+#   1. Create a separate D1 database for preview and replace the placeholder database_id below (never use the
+#      production `zarbang-store-prod` or `zarbang-db` ids).
+#   2. Create the Cloudflare Access application for `preview.zarbang.ir`, then set ACCESS_TEAM_DOMAIN to the team
+#      domain (for example `myteam.cloudflareaccess.com`) and ACCESS_AUD to the application's Audience tag.
+#   3. Set ACCESS_ALLOWED_EMAILS to the exact owner addresses permitted to open the preview, comma-separated. It is
+#      left empty here on purpose: an email address is personal data and must never be committed. Supply it on the
+#      Cloudflare dashboard (or a local .dev.vars) out of band. While it is empty, every request fails closed.
+#   4. Run `npm run build:preview`, apply `migrations/preview` to the preview database, and only then deploy under a
+#      separate explicit owner approval.
+name = "zarbang-preview"
+main = "src/preview.js"
+compatibility_date = "2026-12-06"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "preview.zarbang.ir", custom_domain = true }]
+assets = { directory = "../dist/preview", binding = "ASSETS", run_worker_first = true }
+
+[vars]
+ENVIRONMENT = "preview"
+ACCESS_TEAM_DOMAIN = ""
+ACCESS_AUD = ""
+# Exact owner emails permitted past Access, compared case-insensitively after trimming. At most 10 entries. Empty
+# here because the real addresses are personal data: the preview rejects every identity until the owner fills this
+# in, and a malformed entry fails the whole list closed.
+ACCESS_ALLOWED_EMAILS = ""
+
+[[d1_databases]]
+binding = "PREVIEW_DB"
+database_name = "zarbang-preview"
+database_id = "00000000-0000-0000-0000-000000000002"
+migrations_dir = "migrations/preview"
+migrations_pattern = "migrations/preview/*.sql"

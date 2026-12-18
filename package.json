@@ -6,6 +6,7 @@
     "dev": "wrangler dev --local --config worker/wrangler.toml",
     "test": "node --test",
     "build:pages": "node scripts/build-pages.mjs",
+    "build:preview": "node scripts/build-preview.mjs",
     "preview:pages": "node scripts/preview-pages.mjs"
   },
   "devDependencies": {
