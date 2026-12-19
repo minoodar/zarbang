@@ -2,8 +2,12 @@
 # production secrets or Cloudflare settings. Owner-side setup is required before any deployment:
 #   1. Create a separate D1 database for preview and replace the placeholder database_id below (never use the
 #      production `zarbang-store-prod` or `zarbang-db` ids).
-#   2. Create the Cloudflare Access application for `preview.zarbang.ir`, then set ACCESS_TEAM_DOMAIN to the team
-#      domain (for example `myteam.cloudflareaccess.com`) and ACCESS_AUD to the application's Audience tag.
+#   2. No routing, DNS or certificate is ever created by a deploy of this file: it declares no route or routes key and
+#      pins workers_dev and preview_urls to false, which is Cloudflare's configuration for dashboard-only routing.
+#      After the Worker exists, the Owner attaches `preview.zarbang.ir` in the Cloudflare dashboard, which creates the
+#      DNS record and orders the zone certificate, then creates the Cloudflare Access self-hosted application for
+#      exactly that hostname with one owner-only One-time PIN policy. Set ACCESS_TEAM_DOMAIN to the team domain (for
+#      example `myteam.cloudflareaccess.com`) and ACCESS_AUD to the application's Audience tag.
 #   3. Set ACCESS_ALLOWED_EMAILS to the exact owner addresses permitted to open the preview, comma-separated. It is
 #      left empty here on purpose: an email address is personal data and must never be committed. Supply it on the
 #      Cloudflare dashboard (or a local .dev.vars) out of band. While it is empty, every request fails closed.
@@ -14,7 +18,8 @@ main = "src/preview.js"
 compatibility_date = "2026-12-06"
 workers_dev = false
 preview_urls = false
-routes = [{ pattern = "preview.zarbang.ir", custom_domain = true }]
+# Dashboard-only routing (Option R). Attaching the preview hostname is an owner dashboard action, so this file declares
+# no route or routes key at all; a deploy therefore cannot touch DNS, a custom domain or a zone certificate.
 assets = { directory = "../dist/preview", binding = "ASSETS", run_worker_first = true }
 
 [vars]

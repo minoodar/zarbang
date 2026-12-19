@@ -224,7 +224,8 @@ test('the preview wrangler config is isolated from production bindings, flags an
   const productionConfig = await readFile(new URL('../worker/wrangler.production.toml', import.meta.url), 'utf8');
   const previewCode = previewConfig.split(/\r?\n/).filter((line) => !/^\s*#/.test(line)).join('\n');
   assert.match(previewCode, /main = "src\/preview\.js"/);
-  assert.match(previewCode, /routes = \[\{ pattern = "preview\.zarbang\.ir", custom_domain = true \}\]/);
+  assert.equal(/^(route|routes)\s*=/m.test(previewCode), false, 'preview config declares no routing keys: the hostname is attached from the dashboard only');
+  assert.equal(previewCode.includes('custom_domain'), false, 'preview config can never order a zone certificate at deploy time');
   assert.match(previewCode, /workers_dev = false/);
   assert.match(previewCode, /preview_urls = false/);
   assert.match(previewCode, /binding = "PREVIEW_DB"/);
@@ -236,6 +237,7 @@ test('the preview wrangler config is isolated from production bindings, flags an
   assert.match(previewCode, /ACCESS_AUD = ""/);
   assert.match(productionConfig, /name = "zarbang-api"/);
   assert.match(productionConfig, /database_name = "zarbang-store-prod"/);
+  assert.match(productionConfig, /routes = \[\{ pattern = "api\.zarbang\.ir", custom_domain = true \}\]/);
   assert.equal(productionConfig.includes('PREVIEW_DB') || productionConfig.includes('zarbang-preview'), false, 'production config is untouched by preview');
 });
 
