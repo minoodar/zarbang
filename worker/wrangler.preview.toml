@@ -34,6 +34,6 @@ ACCESS_ALLOWED_EMAILS = ""
 [[d1_databases]]
 binding = "PREVIEW_DB"
 database_name = "zarbang-preview"
-database_id = "00000000-0000-0000-0000-000000000002"
+database_id = "c3f0a492-b35f-49cc-8d63-b913b6a37f79"
 migrations_dir = "migrations/preview"
 migrations_pattern = "migrations/preview/*.sql"
