@@ -716,6 +716,18 @@ test('the admin status tab drives the confirmed API and inherits the panel secur
   assert.match(html, /id="site-mode-warning" role="alert"/);
   assert.match(html, /href="https:\/\/zarbang\.ir\/"/, 'the owner can preview the public origin from the panel');
   assert.match(html, /href="\/terms\/"/, 'the Terms preview points at the Worker-hosted document');
+  assert.match(html, /href="https:\/\/preview\.zarbang\.ir"/, 'the panel links the owner preview at exactly the host the owner named');
+  assert.match(html, /href="https:\/\/preview\.zarbang\.ir"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/, 'the preview opens isolated in a new tab');
+  assert.match(html, /پیش‌نمایش خصوصی سایت<span lang="en"> · Private site preview<\/span>/, 'the link carries the Persian label and its English equivalent');
+  assert.equal(/preview\.zarbang\.ir[^"]*[?&](token|session|code|key|jwt)=/i.test(html), false, 'the preview link hands over no credential; Cloudflare Access authenticates it');
+  const statusStart = html.indexOf('id="panel-status"');
+  const settingsStart = html.indexOf('id="panel-settings"');
+  const previewAt = html.indexOf('https://preview.zarbang.ir');
+  assert.ok(statusStart > -1 && previewAt > statusStart && previewAt < settingsStart, 'the preview link lives inside the status panel and nowhere broader');
+  const loginHtml = await readFile(new URL('../worker/_public/login/index.html', import.meta.url), 'utf8');
+  const publicHtml = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  assert.equal(loginHtml.includes('preview.zarbang.ir'), false, 'the login screen must not reveal the preview host');
+  assert.equal(publicHtml.includes('preview.zarbang.ir'), false, 'the public bundle must not reveal the preview host');
   assert.equal(/<script(?![^>]*\bsrc=)/.test(html), false, 'the CSP forbids inline script in the panel document');
   assert.equal(html.includes('<style'), false, 'the CSP forbids inline styles in the panel document');
   assert.equal(/\son(click|change|input|submit)=/.test(html), false, 'the CSP forbids inline handlers in the panel document');
