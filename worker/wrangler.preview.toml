@@ -1,12 +1,19 @@
 # Isolated owner-only preview Worker. Nothing in this file touches the production Worker, production D1 bindings,
 # production secrets or Cloudflare settings. Owner-side setup is required before any deployment:
-#   1. Create a separate D1 database for preview and replace the placeholder database_id below (never use the
-#      production `zarbang-store-prod` or `zarbang-db` ids).
-#   2. Create the Cloudflare Access application for `preview.zarbang.ir`, then set ACCESS_TEAM_DOMAIN to the team
-#      domain (for example `myteam.cloudflareaccess.com`) and ACCESS_AUD to the application's Audience tag.
-#   3. Set ACCESS_ALLOWED_EMAILS to the exact owner addresses permitted to open the preview, comma-separated. It is
-#      left empty here on purpose: an email address is personal data and must never be committed. Supply it on the
-#      Cloudflare dashboard (or a local .dev.vars) out of band. While it is empty, every request fails closed.
+#   1. Done: a separate preview D1 database (`zarbang-preview`) exists and its real database_id is recorded below,
+#      committed in `41a7f9e`, so this step is no longer outstanding. It must never carry a production id — the
+#      `zarbang-store-prod` and `zarbang-db` databases stay out of scope and no production row belongs in the preview.
+#   2. No routing, DNS or certificate is ever created by a deploy of this file: it declares no route or routes key and
+#      pins workers_dev and preview_urls to false, which is Cloudflare's configuration for dashboard-only routing.
+#      After the Worker exists, the Owner attaches `preview.zarbang.ir` in the Cloudflare dashboard, which creates the
+#      DNS record and orders the zone certificate, then creates the Cloudflare Access self-hosted application for
+#      exactly that hostname with one owner-only One-time PIN policy. Set ACCESS_TEAM_DOMAIN to the team domain (for
+#      example `myteam.cloudflareaccess.com`) and ACCESS_AUD to the application's Audience tag.
+#   3. Set ACCESS_ALLOWED_EMAILS to the exact owner addresses permitted to open the preview, comma-separated, as a
+#      Worker Secret in the Cloudflare dashboard (or in a local .dev.vars for development only). It is deliberately
+#      not declared under [vars] below: an email address is personal data that must never be committed, and a declared
+#      variable claims that binding name, which blocks a same-named secret and would be rewritten to empty on every
+#      deploy. While the value is absent, every request fails closed.
 #   4. Run `npm run build:preview`, apply `migrations/preview` to the preview database, and only then deploy under a
 #      separate explicit owner approval.
 name = "zarbang-preview"
@@ -14,21 +21,24 @@ main = "src/preview.js"
 compatibility_date = "2026-12-06"
 workers_dev = false
 preview_urls = false
-routes = [{ pattern = "preview.zarbang.ir", custom_domain = true }]
+# Dashboard-only routing (Option R). Attaching the preview hostname is an owner dashboard action, so this file declares
+# no route or routes key at all; a deploy therefore cannot touch DNS, a custom domain or a zone certificate.
 assets = { directory = "../dist/preview", binding = "ASSETS", run_worker_first = true }
 
 [vars]
 ENVIRONMENT = "preview"
 ACCESS_TEAM_DOMAIN = ""
 ACCESS_AUD = ""
-# Exact owner emails permitted past Access, compared case-insensitively after trimming. At most 10 entries. Empty
-# here because the real addresses are personal data: the preview rejects every identity until the owner fills this
-# in, and a malformed entry fails the whole list closed.
-ACCESS_ALLOWED_EMAILS = ""
+# ACCESS_ALLOWED_EMAILS is intentionally absent from [vars]. The owner addresses permitted past Access are personal
+# data and are supplied only as a Worker Secret, which no deployment deletes. Declaring the key here would create a
+# plain-text variable under the same binding name, so the secret could not be added and every deploy would reset the
+# list to empty. The value is compared case-insensitively after trimming and takes at most 10 entries; an absent,
+# blank, malformed or over-long list fails the whole preview closed with 503 before any key lookup, and an identity
+# outside it gets 403.
 
 [[d1_databases]]
 binding = "PREVIEW_DB"
 database_name = "zarbang-preview"
-database_id = "00000000-0000-0000-0000-000000000002"
+database_id = "c3f0a492-b35f-49cc-8d63-b913b6a37f79"
 migrations_dir = "migrations/preview"
 migrations_pattern = "migrations/preview/*.sql"
