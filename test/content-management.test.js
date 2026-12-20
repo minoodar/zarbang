@@ -419,8 +419,10 @@ function makeElement(attributes = {}) {
 async function loadI18n({ content, appearance, fetchImpl } = {}) {
   const nodes = {
     'notice.title': makeElement({ 'data-i18n': 'notice.title' }),
+    'notice.ownerPreview': makeElement({ 'data-i18n': 'notice.ownerPreview', href: 'https://api.zarbang.ir/login/' }),
     'join.submit': makeElement({ 'data-i18n': 'join.submit' }),
-    'footer.note': makeElement({ 'data-i18n': 'footer.note' })
+    'footer.note': makeElement({ 'data-i18n': 'footer.note' }),
+    'footer.admin': makeElement({ 'data-i18n': 'footer.admin' })
   };
   const description = makeElement({ 'data-i18n-content': 'meta.homeDescription' });
   const root = makeElement({});
@@ -495,4 +497,95 @@ test('editable copy stays out of the published Pages bundle', () => {
   for (const name of ['index.html', 'coming-soon.html', 'i18n.js']) {
     assert.ok(PAGES_FILES.includes(name), name + ' is still the shipped public bundle');
   }
+});
+
+// The owner entry on the closed page is copy, not a control: the panel may rename it in either language, while the
+// destination and the shipped label stay owned by the bundle, so no save can delete the entry or aim it elsewhere.
+test('the notice owner preview label is editable, independent of the landing entry, and can never vanish', async () => {
+  const shipped = shippedDictionary();
+  assert.equal(shipped.fa['notice.ownerPreview'], 'نمایش ویژه مدیر', 'the shipped Persian label is the fallback');
+  assert.equal(shipped.en['notice.ownerPreview'], 'Owner Preview', 'the shipped English label is the fallback');
+  assert.notEqual(shipped.fa['notice.ownerPreview'], shipped.fa['footer.admin'], 'the two entries are separate strings in Persian');
+  assert.notEqual(shipped.en['notice.ownerPreview'], shipped.en['footer.admin'], 'the two entries are separate strings in English');
+  assert.equal(contentField('notice.ownerPreview').page, 'notice', 'the field belongs to the notice page');
+  assert.equal(contentField('notice.ownerPreview').shared, false, 'the label is notice-only, unlike the shared landing entry');
+  assert.equal(contentField('footer.admin').shared, true, 'the landing entry stays the shared field it was');
+  assert.throws(() => validateContentSettings({ fa: { 'notice.ownerPreview': '<a href="//elsewhere.example">کلیک</a>' } }),
+    /must not contain markup/, 'the new field goes through the same markup refusal');
+  assert.throws(() => validateContentSettings({ fa: { 'notice.ownerPreview': 'ن'.repeat(61) } }), /is too long/,
+    'the new field carries its own length bound');
+  assert.deepEqual(filterContentMap({ 'notice.ownerPreview': '   ' }), {}, 'a whitespace-only stored value is dropped on read');
+
+  for (const name of ['../coming-soon.html', '../docs/coming-soon.html']) {
+    const html = await readFile(new URL(name, import.meta.url), 'utf8');
+    const anchor = html.match(/<a href="https:\/\/api\.zarbang\.ir\/login\/"[^>]*data-i18n="notice\.ownerPreview"[^>]*>([^<]*)<\/a>/);
+    assert.ok(anchor, name + ' must key its owner entry to the editable field');
+    assert.equal(anchor[1], 'نمایش ویژه مدیر', name + ' must ship the Persian label as the no-script fallback');
+    assert.equal((html.match(/data-i18n="notice\.ownerPreview"/g) || []).length, 1, name + ' must offer exactly one owner entry');
+    assert.equal(html.includes('data-i18n="footer.admin"'), false, name + ' must not reuse the landing key');
+  }
+  assert.equal((await readFile(new URL('../index.html', import.meta.url), 'utf8')).includes('notice.ownerPreview'), false,
+    'the landing does not use the notice label');
+
+  const { env, db } = await createEnv();
+  try {
+    const session = await adminSession(env);
+    const panel = await adminContent(env, { session });
+    assert.equal(panel.status, 200);
+    const noticeRows = panel.payload.schema.find((page) => page.id === 'notice').sections.flatMap((group) => group.fields);
+    const row = noticeRows.find((field) => field.key === 'notice.ownerPreview');
+    assert.ok(row, 'the notice tab must render a row for the owner preview label');
+    assert.equal(row.label, 'برچسب پیوند نمایش ویژه مدیر');
+    assert.equal(row.max, 60);
+    assert.equal(row.multiline, false, 'a footer link label is a single line');
+    assert.equal(row.shared, false, 'the label lives on one page, so the panel must not badge it as shared');
+    const landingRows = panel.payload.schema.find((page) => page.id === 'main').sections.flatMap((group) => group.fields);
+    assert.equal(landingRows.some((field) => field.key === 'notice.ownerPreview'), false, 'the landing tab must not gain a second owner entry');
+    assert.ok(panel.payload.schema.find((page) => page.id === 'notice').sections.find((group) => group.id === 'shared')
+      .fields.some((field) => field.key === 'footer.admin'), 'the shared landing entry keeps its own row, untouched');
+
+    const saved = await adminContent(env, {
+      method: 'PUT', session,
+      body: { fa: { 'notice.ownerPreview': '  پیش‌نمایش مالک  ' }, en: { 'notice.ownerPreview': 'Owner preview' } }
+    });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.payload.content, { fa: { 'notice.ownerPreview': 'پیش‌نمایش مالک' }, en: { 'notice.ownerPreview': 'Owner preview' } },
+      'both languages are trimmed and stored as their own documents');
+    assert.deepEqual(JSON.parse(settingRow(db, CONTENT_SETTING_KEYS.fa).setting_value), { 'notice.ownerPreview': 'پیش‌نمایش مالک' },
+      'editing the notice label stores nothing for the landing label');
+    const served = await publicContent(env);
+    assert.deepEqual(served.payload, { fa: { 'notice.ownerPreview': 'پیش‌نمایش مالک' }, en: { 'notice.ownerPreview': 'Owner preview' } },
+      'the public read hands each language its own label');
+    assert.equal(served.headers.get('Cache-Control'), 'no-store', 'a rename shows on the next visit, not after a deploy');
+
+    // A landing-only save must not rename the notice entry, and a notice-only save must not rename the landing entry.
+    await adminContent(env, { method: 'PUT', session, body: { fa: { 'footer.admin': 'ورود پنل' } } });
+    assert.deepEqual(JSON.parse(settingRow(db, CONTENT_SETTING_KEYS.fa).setting_value), { 'footer.admin': 'ورود پنل' },
+      'a language document is replaced, so the notice override returns to the shipped copy');
+    const mixed = await loadI18n({ content: JSON.parse(JSON.stringify({ fa: { 'footer.admin': 'ورود پنل' }, en: {} })) });
+    assert.equal(mixed.nodes['notice.ownerPreview'].textContent, 'نمایش ویژه مدیر', 'the landing edit never reaches the notice label');
+    assert.equal(mixed.nodes['footer.admin'].textContent, 'ورود پنل');
+
+    const edited = await loadI18n({ content: { fa: { 'notice.ownerPreview': 'پیش‌نمایش مالک' }, en: { 'notice.ownerPreview': 'Owner preview' } } });
+    assert.equal(edited.nodes['notice.ownerPreview'].textContent, 'پیش‌نمایش مالک', 'a saved edit reaches the closed page without a deploy');
+    assert.equal(edited.nodes['notice.ownerPreview'].attributes.href, 'https://api.zarbang.ir/login/',
+      'the layer writes text only, so an edit cannot repoint the owner entry');
+    assert.equal(edited.nodes['footer.admin'].textContent, 'دسترسی مدیر', 'the landing label keeps its own shipped text');
+    edited.window.ZarbangI18n.setLanguage('en');
+    assert.equal(edited.nodes['notice.ownerPreview'].textContent, 'Owner preview', 'the English edit renders in English');
+    assert.equal(edited.nodes['footer.admin'].textContent, 'Admin access', 'the shipped English landing label stays independent');
+
+    const cleared = await adminContent(env, { method: 'PUT', session, body: { fa: { 'notice.ownerPreview': '' } } });
+    assert.deepEqual(cleared.payload.content.fa, {}, 'emptying the field is the documented way back to the shipped copy');
+    assert.deepEqual(JSON.parse(settingRow(db, CONTENT_SETTING_KEYS.fa).setting_value), {});
+    const baseline = await loadI18n({});
+    assert.equal(baseline.nodes['notice.ownerPreview'].textContent, 'نمایش ویژه مدیر', 'an empty document changes nothing');
+
+    const blank = await loadI18n({ content: { fa: { 'notice.ownerPreview': '   ' }, en: { 'notice.ownerPreview': '' } } });
+    assert.equal(blank.nodes['notice.ownerPreview'].textContent, 'نمایش ویژه مدیر', 'a blank override can never delete the owner entry');
+    const malformed = await loadI18n({ content: { fa: 'not-an-object', en: null } });
+    assert.equal(malformed.nodes['notice.ownerPreview'].textContent, 'نمایش ویژه مدیر', 'a malformed document falls back');
+    const offline = await loadI18n({ fetchImpl: () => { throw new Error('offline'); } });
+    assert.equal(offline.nodes['notice.ownerPreview'].textContent, 'نمایش ویژه مدیر', 'an unreachable API must not remove the entry');
+  } finally { db.close(); }
 });

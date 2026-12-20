@@ -149,6 +149,11 @@ export const CONTENT_PAGES = Object.freeze([
         field('terms.link', 'پیوند قوانین (پیش‌نویس)', { max: 60, shared: true }),
         field('footer.admin', 'پیوند دسترسی مدیر', { max: 60, shared: true }),
         field('footer.note', 'یک‌خط پاورقی', { max: 160, shared: true })
+      ]),
+      // Only the notice labels its owner entry as a preview, and it is a text field: the destination stays the shipped
+      // login route in coming-soon.html, so an edit here can rename the entry but never redirect or remove it.
+      section('entry', 'ورود مدیر در صفحهٔ به‌زودی', [
+        field('notice.ownerPreview', 'برچسب پیوند نمایش ویژه مدیر', { max: 60 })
       ])
     ])
   })
