@@ -10,9 +10,9 @@ import { SITE_MODES, SITE_MODE_DEFAULT } from '../worker/src/validation.js';
 import { PAGES_FILES } from '../scripts/build-pages.mjs';
 
 // Managed Site Mode. Three promises are checked here against the real handler and a real SQLite database:
-// the mode is a stored setting (so the owner switches it without a redeploy), its default is exactly the behaviour
-// the site had before the setting existed (so an un-migrated database can never go dark), and nothing else moves
-// when it changes — the admin panel, the login page and the Terms document answer identically in both modes, and
+// the mode is a stored setting (so the owner switches it without a redeploy), its default is fail-closed (a database
+// with no row, or a value this build does not know, serves the notice instead of opening the shop), and nothing else
+// moves when it changes — the admin panel, the login page and the Terms document answer identically in both modes, and
 // the customer, entry and payment gates stay as closed as they were.
 // Local evidence only: no deployed database, no Cloudflare setting, no real message.
 
@@ -89,19 +89,45 @@ async function publicSite(env) {
   return { status: response.status, payload: await response.json() };
 }
 
-test('the mode contract is two named modes with the pre-feature value as its default', async () => {
+test('the mode contract is two named modes with the closed value as its fail-closed default', async () => {
   assert.deepEqual(SITE_MODES.slice(), ['full_site', 'coming_soon']);
-  assert.equal(SITE_MODE_DEFAULT, 'full_site');
+  assert.equal(SITE_MODE_DEFAULT, 'coming_soon', 'losing the stored setting must never open the shop by accident');
   const { env, db } = createEnv();
   try {
     assert.equal(countRow(db, 'SELECT COUNT(*) AS n FROM site_settings WHERE setting_key = ?', 'site_mode'), 0, 'no migration or seed may pre-select a mode');
     const session = await adminSession(env);
     const state = await modeRequest(env, { session });
     assert.equal(state.status, 200);
-    assert.deepEqual(state.payload, { modes: ['full_site', 'coming_soon'], mode: 'full_site', stored: false, unrecognized: false, updatedAt: null });
+    assert.deepEqual(state.payload, { modes: ['full_site', 'coming_soon'], mode: 'coming_soon', stored: false, unrecognized: false, updatedAt: null });
     const site = await publicSite(env);
-    assert.equal(site.payload.siteMode, 'full_site', 'a database predating the feature must serve the full site');
+    assert.equal(site.payload.siteMode, 'coming_soon', 'a database with no mode row serves the notice, not the catalog');
+    assert.equal(site.payload.catalogOpen, false);
     assert.equal(site.payload.apiVersion, 1, 'the catalog payload keeps its shape for older bundles');
+  } finally { db.close(); }
+});
+
+// The reason the default is closed: a restored backup that predates the setting, or a database that never had the
+// row written, must not hand visitors the catalog. Every public read path is checked, plus the owner's way out.
+test('a database that never stored a mode exposes no catalog on any public path', async () => {
+  const { env, db } = createEnv();
+  try {
+    seedProduct(db);
+    const site = await publicSite(env);
+    assert.deepEqual(site.payload.products, [], 'the seeded row must not survive the missing-setting case');
+    assert.deepEqual(Object.keys(site.payload.pages), []);
+    assert.equal(JSON.stringify(site.payload).includes('Orbit Vessel'), false, 'no product title in the body');
+    const catalog = await jsonGet(env, '/api/public/products');
+    assert.deepEqual(catalog.body, { products: [], catalogOpen: false }, 'a plain empty list, not an error');
+    const page = await worker.fetch(new Request(root + '/api/public/pages/rules'), env);
+    assert.equal(page.status, 404, 'a content page is indistinguishable from an unknown key while closed');
+    const status = await jsonGet(env, '/api/public/status');
+    assert.deepEqual(status.body, { siteMode: 'coming_soon', catalogOpen: false, apiVersion: 1 },
+      'the Pages edge reads the closed answer, so it delivers the notice');
+    const session = await adminSession(env);
+    const opened = await modeRequest(env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
+    assert.deepEqual({ mode: opened.payload.mode, stored: opened.payload.stored, previousMode: opened.payload.previousMode, changed: opened.payload.changed },
+      { mode: 'full_site', stored: true, previousMode: 'coming_soon', changed: true }, 'one confirmed switch opens the site');
+    assert.equal((await publicSite(env)).payload.products.length, 1, 'and the catalog returns immediately');
   } finally { db.close(); }
 });
 
@@ -109,23 +135,23 @@ test('a switch is stored once, reported with its origin and reversible', async (
   const { env, db } = createEnv();
   try {
     const session = await adminSession(env);
-    const first = await modeRequest(env, { method: 'PUT', body: { mode: 'coming_soon', confirm: true }, session });
+    const first = await modeRequest(env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
     assert.equal(first.status, 200);
-    assert.deepEqual(first.payload, { mode: 'coming_soon', stored: true, unrecognized: false, updatedAt: first.payload.updatedAt, previousMode: 'full_site', changed: true });
+    assert.deepEqual(first.payload, { mode: 'full_site', stored: true, unrecognized: false, updatedAt: first.payload.updatedAt, previousMode: 'coming_soon', changed: true });
     assert.ok(Number.isSafeInteger(first.payload.updatedAt) && first.payload.updatedAt > 0, 'the panel needs a real save time');
-    assert.equal(settingRow(db).setting_value, 'coming_soon');
+    assert.equal(settingRow(db).setting_value, 'full_site');
     assert.equal(countRow(db, 'SELECT COUNT(*) AS n FROM site_settings WHERE setting_key = ?', 'site_mode'), 1, 'the upsert must not accumulate rows');
 
     // A fresh handler over the same database: the mode is durable data, not request state.
     const reopened = { ...env, DB: createSqliteD1(db) };
     const again = await modeRequest(reopened, { session });
-    assert.equal(again.payload.mode, 'coming_soon');
+    assert.equal(again.payload.mode, 'full_site');
     assert.equal(again.payload.stored, true);
-    assert.equal((await publicSite(reopened)).payload.siteMode, 'coming_soon');
+    assert.equal((await publicSite(reopened)).payload.siteMode, 'full_site');
 
-    const back = await modeRequest(reopened, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
-    assert.equal(back.payload.mode, 'full_site');
-    assert.equal(back.payload.previousMode, 'coming_soon');
+    const back = await modeRequest(reopened, { method: 'PUT', body: { mode: 'coming_soon', confirm: true }, session });
+    assert.equal(back.payload.mode, 'coming_soon');
+    assert.equal(back.payload.previousMode, 'full_site');
     assert.equal(countRow(db, 'SELECT COUNT(*) AS n FROM site_settings WHERE setting_key = ?', 'site_mode'), 1);
   } finally { db.close(); }
 });
@@ -164,7 +190,7 @@ test('an unconfirmed or unknown mode is rejected and writes nothing', async () =
 
     assert.equal(countRow(db, 'SELECT COUNT(*) AS n FROM site_settings WHERE setting_key = ?', 'site_mode'), 0, 'a rejected switch must leave no row');
     assert.deepEqual(auditTuples(db), [], 'a rejected switch must leave no audit row');
-    assert.equal((await publicSite(env)).payload.siteMode, 'full_site');
+    assert.equal((await publicSite(env)).payload.siteMode, 'coming_soon', 'a rejected body must leave the closed default standing');
   } finally { db.close(); }
 });
 
@@ -214,23 +240,24 @@ test('every accepted switch writes one allowlisted audit row and no personal dat
   } finally { db.close(); }
 });
 
-test('an unknown stored value falls back to the pre-feature site and says so', async () => {
+test('an unknown stored value falls back to the closed site and says so', async () => {
   const { env, db } = createEnv();
   try {
     const session = await adminSession(env);
     storeMode(db, 'under_construction');
     const state = await modeRequest(env, { session });
-    assert.equal(state.payload.mode, 'full_site', 'a value this build does not know must never decide what visitors see');
+    assert.equal(state.payload.mode, 'coming_soon', 'a value this build does not know must never open the shop');
     assert.equal(state.payload.unrecognized, true, 'the panel must be able to show the drift instead of hiding it');
     assert.equal(state.payload.stored, true);
     assert.equal(state.payload.updatedAt, 1700000000000, 'the save time still belongs to the damaged row');
-    assert.equal((await publicSite(env)).payload.siteMode, 'full_site');
+    assert.equal((await publicSite(env)).payload.siteMode, 'coming_soon');
+    assert.equal((await publicSite(env)).payload.catalogOpen, false, 'the damaged row cannot leak the catalog');
     assert.equal(settingRow(db).setting_value, 'under_construction', 'reading must not silently rewrite the owner data');
 
-    const repaired = await modeRequest(env, { method: 'PUT', body: { mode: 'coming_soon', confirm: true }, session });
-    assert.equal(repaired.payload.mode, 'coming_soon');
+    const repaired = await modeRequest(env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
+    assert.equal(repaired.payload.mode, 'full_site');
     assert.equal(repaired.payload.unrecognized, false);
-    assert.equal(repaired.payload.previousMode, 'full_site');
+    assert.equal(repaired.payload.previousMode, 'coming_soon');
   } finally { db.close(); }
 });
 
@@ -434,8 +461,9 @@ test('the public catalog is withheld by the API while the site is closed', async
   try {
     seedProduct(db);
     const session = await adminSession(env);
+    await modeRequest(env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
     const opened = await publicSite(env);
-    assert.equal(opened.payload.products.length, 1, 'the default mode must still deliver the catalog');
+    assert.equal(opened.payload.products.length, 1, 'the open mode must deliver the catalog');
     assert.equal(opened.payload.catalogOpen, true, 'the flag tells the page that an empty list is real, not a closed shop');
     assert.equal(opened.payload.pages.rules.title, 'Rules', 'the content pages ride along while the site is open');
 
@@ -523,6 +551,7 @@ test('the status endpoint answers with the mode and nothing else', async () => {
   try {
     seedProduct(db);
     const session = await adminSession(env);
+    await modeRequest(env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
     const opened = await jsonGet(env, '/api/public/status');
     assert.equal(opened.status, 200, 'the Pages gate must be readable without a session in either mode');
     assert.deepEqual(Object.keys(opened.body).sort(), ['apiVersion', 'catalogOpen', 'siteMode']);
@@ -532,9 +561,9 @@ test('the status endpoint answers with the mode and nothing else', async () => {
     const closed = await jsonGet(env, '/api/public/status');
     assert.deepEqual(closed.body, { siteMode: 'coming_soon', catalogOpen: false, apiVersion: 1 });
     assert.equal(JSON.stringify(closed.body).includes('Orbit Vessel'), false, 'the endpoint that drives the gate must not itself carry the catalog');
-    // The mode is a stored setting, so a value this build does not know keeps the site open here as everywhere else.
+    // A value this build does not know closes here too, exactly as everywhere else: the gate never has to guess.
     storeMode(db, 'under_construction');
-    assert.deepEqual((await jsonGet(env, '/api/public/status')).body, { siteMode: 'full_site', catalogOpen: true, apiVersion: 1 });
+    assert.deepEqual((await jsonGet(env, '/api/public/status')).body, { siteMode: 'coming_soon', catalogOpen: false, apiVersion: 1 });
   } finally { db.close(); }
 });
 

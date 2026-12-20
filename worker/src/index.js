@@ -1135,9 +1135,10 @@ async function serveAssets(request, env) {
   if (path === '/account/' || path.startsWith('/account/')) {
     // Serve the account documents only when the customer surface is actually live, i.e. the auth and email flags
     // both hold 'true'. The flags are independent of ENVIRONMENT, so this gate behaves identically in local and
-    // production code paths; production shows nothing today only because no flag is set there. When the service is
-    // disabled the page is a plain 404 rather than a form that can only fail, so a visible page means an enabled
-    // service. Registration additionally needs CUSTOMER_REGISTRATION_ENABLED, enforced by the API itself.
+    // production code paths. Observed 2026-12-19 (read-only, credential-free): production serves these documents,
+    // which proves AUTH and EMAIL both hold 'true' there, while account creation stays closed because
+    // CUSTOMER_REGISTRATION_ENABLED is not set. A visible page therefore means an enabled service, never an open
+    // signup: creating an account additionally needs that third flag, enforced by the API itself.
     if (!customerSurfaceLive(env)) return json({ error: 'Not found' }, 404);
     // Route table maps each account URL to the single document that renders it. The token-bearing views stay on
     // their own document so a one-time link token can only ever reach the script that consumes it, and the entry

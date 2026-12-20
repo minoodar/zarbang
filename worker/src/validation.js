@@ -141,11 +141,13 @@ export function validateEnamadSettings(input) {
   return { id, code, enabled: input.enabled };
 }
 
-// Managed Site Mode. `full_site` is the published one-page site and also the backward-compatible default, so a
-// database that has never had the setting written behaves exactly as it did before this feature existed.
+// Managed Site Mode. The default is fail-closed: a database with no `site_mode` row, an empty value, or a value
+// this build does not know resolves to `coming_soon`, so a lost or damaged setting can never open the shop silently.
 // `coming_soon` only ever restricts what visitors see; it can never enable a customer, entry or payment surface.
+// Cost of the fail-closed default, stated in README: a fresh local D1 starts closed, and the owner opens it with one
+// confirmed `PUT /api/admin/site-mode` from the وضعیت سایت tab — no migration, no seed, no redeploy.
 export const SITE_MODES = Object.freeze(['full_site', 'coming_soon']);
-export const SITE_MODE_DEFAULT = 'full_site';
+export const SITE_MODE_DEFAULT = 'coming_soon';
 
 export function validateSiteMode(value) {
   if (typeof value !== 'string' || !SITE_MODES.includes(value)) throw new HttpError(400, 'Site mode is not recognized');
