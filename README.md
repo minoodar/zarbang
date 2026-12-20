@@ -337,6 +337,20 @@ The same read-only comparison was repeated against the next pushed commit, with 
 - The comparison is against the **stored blob**, which Git holds with LF terminators (338 lines, zero CRLF pairs). The working-tree copy is CRLF because `core.autocrlf` is `true` on this clone and therefore measures larger (151,108 bytes); that size difference is configured line-ending normalization, not a difference in committed content.
 - **Scope of this record:** it confirms only the content identity of one file at one commit. It carries no implication about any deployment or about Production — `main`, the Pages site and the Worker were not exercised by these reads, and their state is recorded separately above.
 
+### GitHub README byte identity at the pushed tip `201cf55` (verified 2026-12-20)
+
+The same read-only comparison was repeated against the tip produced by the next push, with one `git ls-remote` ref read and one anonymous public `raw.githubusercontent.com` GET. No Cloudflare API, Wrangler, dashboard, token or credential was used; no `fetch`, `pull` or write operation ran in the clone:
+
+- Date of the check: `2026-12-20`.
+- The remote tip of `refs/heads/phase-b-admin` read `201cf55bd5ca490444cdebea9f496f59c646889e`, which is also local `HEAD`.
+- Git blob SHA of `README.md` at that commit: `327a372c58671937d15453a1b8519faa8bbb3030`.
+- Both the blob and the GitHub response measured **152,563 bytes** (`git cat-file -s` locally; `Content-Length: 152563` and the same downloaded byte count from the fetch).
+- HTTP answer from the SHA-pinned URL `https://raw.githubusercontent.com/minoodar/zarbang/201cf55bd5ca490444cdebea9f496f59c646889e/README.md`: **`200 OK`**.
+- SHA-256 of both copies: `575051f56964f877004be0d57132006ed05167ffbe56488329cac586e9e2afa3`. `cmp` result: **IDENTICAL BYTES**.
+- **Reference used for the comparison:** the commit blob read with `git show 201cf55bd5ca490444cdebea9f496f59c646889e:README.md`, against the raw GitHub response fetched from a URL pinned to that same SHA — never against the file on disk.
+- **Working-tree difference, and why it does not affect this result:** `core.autocrlf` is `true` on this clone, so the working-tree copy observed for that commit measured 152,913 bytes with 350 CRLF pairs while the blob and the GitHub response carry LF terminators (350 line feeds, zero CRLF pairs). The 350-byte gap is configured line-ending normalization, and the comparison above involved only the blob and the GitHub copy.
+- **Scope of this record:** it confirms only the content identity of `README.md` at that commit. It makes no claim about any deployment or about Production — `main`, the Pages site, the Worker, DNS, D1 and Access were not exercised by these reads.
+
 ## Security and data handling
 
 - First-run setup token is short-lived and setup closes permanently when an admin exists. The admin must use TOTP; recovery codes are shown once.
