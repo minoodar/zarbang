@@ -325,6 +325,18 @@ After the push above, the copy of this file on GitHub was compared with the Git 
 - The comparison is against the **stored blob**, which Git holds with LF terminators (that blob: 328 lines, zero CRLF pairs). The working-tree copy carries CRLF because `core.autocrlf` is `true` on this clone, so hashing the file straight off disk differs on line endings alone — that is configured normalization, not a content difference.
 - **Result recorded on 2026-12-20: the GitHub copy of `README.md` and the blob in commit `2e9577a` were confirmed identical.** This is content identity for one file at one commit; it says nothing about any deployment, and `main`, Pages and the Worker were untouched by these reads.
 
+### README blob identity at the pushed tip `8730c8b` (verified 2026-12-20)
+
+The same read-only comparison was repeated against the next pushed commit, with one `git ls-remote` ref read and one anonymous public `raw.githubusercontent.com` GET. No Cloudflare API, Wrangler, dashboard, token or credential was used; no `fetch`, `pull` or write operation ran in the clone:
+
+- The remote tip of `refs/heads/phase-b-admin` read `8730c8b5f7530f9d36177c5860df4ba8a58d581c` — the commit carrying the record above.
+- `README.md` fetched from the SHA-pinned URL `https://raw.githubusercontent.com/minoodar/zarbang/8730c8b5f7530f9d36177c5860df4ba8a58d581c/README.md` (`HTTP 200`, `Content-Length: 150770`) was **byte-identical** to `git show 8730c8b5f7530f9d36177c5860df4ba8a58d581c:README.md`.
+- Both blobs measured **150,770 bytes** (`git cat-file -s` locally, and the byte count of the fetched copy).
+- Git blob SHA of both: `b59707314c43254cf14fb1889708dc2b600e298e` (`git rev-parse <commit>:README.md` locally, `git hash-object` on the fetched copy).
+- SHA-256 of both: `cd075413f7e12790871f08b76ffc3edd70b9da94ea4fc06174c16a4ad5fb2eeb`. `cmp` result: **IDENTICAL BYTES**.
+- The comparison is against the **stored blob**, which Git holds with LF terminators (338 lines, zero CRLF pairs). The working-tree copy is CRLF because `core.autocrlf` is `true` on this clone and therefore measures larger (151,108 bytes); that size difference is configured line-ending normalization, not a difference in committed content.
+- **Scope of this record:** it confirms only the content identity of one file at one commit. It carries no implication about any deployment or about Production — `main`, the Pages site and the Worker were not exercised by these reads, and their state is recorded separately above.
+
 ## Security and data handling
 
 - First-run setup token is short-lived and setup closes permanently when an admin exists. The admin must use TOTP; recovery codes are shown once.
