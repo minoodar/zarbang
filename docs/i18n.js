@@ -51,6 +51,8 @@
       'notice.note3': 'Nothing is listed until its details are complete.',
       'notice.status': 'Entries, accounts and payments are not open yet. They stay closed until the owner opens them.',
       'notice.linksAria': 'Available while Zarbang is preparing',
+      // The notice labels its owner entry separately because footer.admin is the published landing's wording.
+      'notice.ownerPreview': 'Owner Preview',
       'notice.tag': 'OBJECTS IN ORBIT',
       'notice.orbit1': 'ORBIT · 01',
       'notice.orbit2': 'ORBIT · 02',
@@ -170,6 +172,7 @@
       'notice.note3': 'هیچ چیزی تا تکمیل جزئیاتش فهرست نمی‌شود.',
       'notice.status': 'ثبت‌نام، حساب‌های کاربری و پرداخت‌ها هنوز باز نشده‌اند. این بخش‌ها تا زمانی که مالک آن‌ها را باز کند بسته می‌مانند.',
       'notice.linksAria': 'در دسترس در زمان آماده‌سازی زربانگ',
+      'notice.ownerPreview': 'نمایش ویژه مدیر',
       'notice.tag': 'اشیایی در مدار',
       'notice.orbit1': 'مدار · ۰۱',
       'notice.orbit2': 'مدار · ۰۲',
