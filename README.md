@@ -315,6 +315,16 @@ The 2026-12-20 push of `31408bc` (`docs: record dated pages preview and origin s
 - **Pages Production (`zarbang.ir`).** `GET /` and `GET /shop`, each with its own unique cache-busting query, returned byte-identical bodies: 108,774 bytes, MD5 `b0ed3f601cb363c6ecf531c2b6fd624b`, SHA-256 `bd758f07081b8df251fd005cb9de3fe18afadbbebaedb50be51f323a0cd35020`, with `X-Robots-Tag: noindex, follow`, `Cache-Control: no-store` and `cf-cache-status: DYNAMIC` — the same size and MD5 recorded before the push. The **Pages deployment history in the dashboard was not inspected** (no token and no Pages API read), so this shows the Production domain still serves the same document, not that no build ran.
 - **Verdict.** The Git evidence proves that only the `phase-b-admin` branch ref advanced. No change was observable in the public Worker or Pages responses. Not proven by this round: the absence of a new Pages deployment or preview build in the dashboard, and the identity of the active Worker version id — each needs its own owner-approved, separately scoped read.
 
+### GitHub content identity of the recorded README (verified 2026-12-20)
+
+After the push above, the copy of this file on GitHub was compared with the Git object it came from, using one `git ls-remote` ref read against GitHub and one anonymous public `raw.githubusercontent.com` GET. That round used no Cloudflare API, Wrangler, dashboard or Cloudflare token, made no write call against GitHub, and ran no `fetch` or `pull` in the clone:
+
+- The remote tip of `refs/heads/phase-b-admin` read `2e9577a7ff02ea3e63982cd391bdca8d7eb13269` — the commit that carries the record above.
+- `README.md` fetched from the SHA-pinned raw URL `https://raw.githubusercontent.com/minoodar/zarbang/2e9577a7ff02ea3e63982cd391bdca8d7eb13269/README.md` (`HTTP 200`) was **byte-identical** to `git show 2e9577a7ff02ea3e63982cd391bdca8d7eb13269:README.md`; `cmp` reported no difference.
+- Both copies measured **148,998 bytes**, both hash to Git blob `5e8abbf1753e74926b17f7cf50ff52653f2fe70e` (local `git rev-parse <commit>:README.md`, and `git hash-object` on the fetched copy), and both to SHA-256 `48f4e4a62550007c5d66feec973c5e25703d46f02b2c10da092b484fdec4c8ab`.
+- The comparison is against the **stored blob**, which Git holds with LF terminators (that blob: 328 lines, zero CRLF pairs). The working-tree copy carries CRLF because `core.autocrlf` is `true` on this clone, so hashing the file straight off disk differs on line endings alone — that is configured normalization, not a content difference.
+- **Result recorded on 2026-12-20: the GitHub copy of `README.md` and the blob in commit `2e9577a` were confirmed identical.** This is content identity for one file at one commit; it says nothing about any deployment, and `main`, Pages and the Worker were untouched by these reads.
+
 ## Security and data handling
 
 - First-run setup token is short-lived and setup closes permanently when an admin exists. The admin must use TOTP; recovery codes are shown once.
