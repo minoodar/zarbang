@@ -330,6 +330,22 @@ test('the preview API serves only the isolated preview database and never the st
   });
 });
 
+// The production default is fail-closed (`coming_soon`) as of 2026-12-20, so the preview must not inherit it by
+// accident. This is the case the stored-mode test above cannot cover: no `site_mode` row at all.
+test('the preview stays open on a database with no mode row, where production now serves the notice', async () => {
+  const { env, db } = createPreviewEnv();
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM site_settings WHERE setting_key = 'site_mode'").get().n, 0);
+  await withPreview(env, async ({ request }) => {
+    const site = await previewWorker.fetch(request('/api/public/site'), env);
+    const payload = await site.json();
+    assert.equal(payload.siteMode, 'full_site', 'the preview reads its own fixture, never SITE_MODE_DEFAULT');
+    assert.equal(payload.catalogOpen, true);
+    assert.equal(payload.products.length, 3);
+    const page = await previewWorker.fetch(request('/api/public/pages/rules'), env);
+    assert.equal(page.status, 200, 'a closed production default must not 404 the preview content pages');
+  });
+});
+
 test('admin, login, customer, entry, payment and write routes are unreachable even with a valid Access token', async () => {
   const { env, db } = createPreviewEnv();
   await withPreview(env, async ({ request }) => {

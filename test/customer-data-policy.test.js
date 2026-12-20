@@ -444,8 +444,10 @@ test('the registration form asks for consent without pre-ticking it and keeps th
     'the consent control is a required checkbox wrapped in its own label');
   assert.equal(/<input id="register-terms"[^>]*\bchecked\b/.test(markup), false,
     'consent must never be pre-ticked, in markup or by script');
-  assert.match(markup, /href="https:\/\/zarbang\.ir\/#rules"[^>]+rel="noopener noreferrer"/,
-    'the form links to the terms text the customer is accepting');
+  assert.match(markup, /href="https:\/\/api\.zarbang\.ir\/terms\/"[^>]+target="_blank"[^>]+rel="noopener noreferrer"/,
+    'the consent link names the Worker-hosted Terms document, which is served in both site modes');
+  assert.equal(markup.includes('zarbang.ir/#rules'), false,
+    'the landing-page anchor is not a consent target: the gate never delivers that document to a visitor');
   // The browser bound and the server bound must be one number, otherwise the form would advertise a limit the API disagrees with.
   assert.match(markup, new RegExp('<input id="register-display-name" type="text" dir="auto" autocomplete="nickname" spellcheck="false" maxlength="'
     + CUSTOMER_DISPLAY_NAME_MAX + '">'), 'the handle field is optional, labelled as a nickname and capped by the same number the server enforces');
@@ -458,6 +460,20 @@ test('the registration form asks for consent without pre-ticking it and keeps th
     'one label per field still holds after the two additions');
   assert.match(await readFile(new URL('../worker/_public/account/auth.js', import.meta.url), 'utf8'),
     /termsAccepted: true/, 'the script sends acceptance only from a checked box');
+});
+
+// Consent cannot be assumed to point at finalised wording, so the copy itself has to say the text is a draft in
+// every language the register screen offers. Read from the shipped bundle, not from a fixture.
+test('the consent link is labelled a draft in both locales and keeps its safe target', async () => {
+  const i18n = await readFile(new URL('../worker/_public/account/i18n.js', import.meta.url), 'utf8');
+  const labels = [...i18n.matchAll(/'auth\.register\.termsLink': '([^']+)'/g)].map((match) => match[1]);
+  assert.equal(labels.length, 2, 'one consent label per locale and no more');
+  assert.ok(labels[0].includes('پیش‌نویس'), 'the Persian label marks the wording as a draft: ' + labels[0]);
+  assert.ok(labels[1].includes('Draft'), 'the English label marks the wording as a draft: ' + labels[1]);
+  const html = await readFile(new URL('../worker/_public/account/auth.html', import.meta.url), 'utf8');
+  const link = html.match(/<a href="(https:\/\/api\.zarbang\.ir\/terms\/)"[^>]*data-i18n="auth\.register\.termsLink">([^<]*)</);
+  assert.ok(link, 'the served markup carries the drafted label next to the Terms target');
+  assert.equal(link[2], labels[0], 'the markup fallback text equals the Persian catalogue value');
 });
 
 test('the English registration screen still requires explicit consent and keeps the selected language on redirect', async () => {

@@ -341,6 +341,8 @@ test('editable copy does not move the site mode, catalogue, customer or payment 
     const session = await adminSession(env);
     await adminContent(env, { method: 'PUT', body: { fa: { 'join.submit': 'ارسال پیش‌نمایش' }, en: { 'catalog.empty': 'Nothing listed.' } }, session });
 
+    const opened = await call(root + '/api/admin/site-mode', env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
+    assert.equal(opened.payload.previousMode, 'coming_soon', 'an untouched database starts closed, and saving copy never moved it');
     const open = await publicSite(env);
     assert.equal(open.payload.siteMode, 'full_site');
     assert.equal(open.payload.catalogOpen, true);

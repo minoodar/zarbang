@@ -442,7 +442,8 @@ test('the shared account language layer defaults to Persian and switches query, 
   assert.equal(api.t('common.home'), 'Zarbang home');
   assert.equal(api.withLanguage('/account/login'), '/account/login?lang=en');
   assert.equal(api.withLanguage('/account/login?lang=fa#section'), '/account/login?lang=en#section');
-  assert.equal(api.withLanguage('https://zarbang.ir/#rules'), 'https://zarbang.ir/#rules');
+  assert.equal(api.withLanguage('https://api.zarbang.ir/terms/'), 'https://api.zarbang.ir/terms/',
+    'the absolute consent target is never rewritten by the language switcher');
   assert.equal(loaded.attributes.lang, 'en');
   assert.equal(loaded.attributes.dir, 'ltr');
   assert.equal(loaded.document.title, 'Zarbang Account');
