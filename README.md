@@ -351,6 +351,77 @@ The same read-only comparison was repeated against the tip produced by the next 
 - **Working-tree difference, and why it does not affect this result:** `core.autocrlf` is `true` on this clone, so the working-tree copy observed for that commit measured 152,913 bytes with 350 CRLF pairs while the blob and the GitHub response carry LF terminators (350 line feeds, zero CRLF pairs). The 350-byte gap is configured line-ending normalization, and the comparison above involved only the blob and the GitHub copy.
 - **Scope of this record:** it confirms only the content identity of `README.md` at that commit. It makes no claim about any deployment or about Production — `main`, the Pages site, the Worker, DNS, D1 and Access were not exercised by these reads.
 
+## Customer registration readiness audit — 2026-12-20
+
+This round reviewed the customer-registration surface end to end: the branch source, the local test suite run in this round, and anonymous public `GET` requests against the live origins. It changed nothing and authorized nothing — no Cloudflare API call, no Wrangler command, no D1 read or write, no secret or variable change, no DNS or Access change, no deploy, no `POST`, and no email of any kind. Everything below is either read from a file at a stated line, produced by the local suite, or a response received on 2026-12-20 at the audited tip `5767bb84a57637097908507ef8d2f64941121315` on `phase-b-admin`.
+
+**Overall state.** `npm test` ran in this round: **326 tests, 326 passing, 0 failing** (31.0 s). Counted separately, the customer-relevant files are [test/customer-auth.test.js](test/customer-auth.test.js) 85, [test/customer-data-policy.test.js](test/customer-data-policy.test.js) 17, [test/account-ui.test.js](test/account-ui.test.js) 17, [test/resend-email.test.js](test/resend-email.test.js) 11, [test/password-pepper.test.js](test/password-pepper.test.js) 11, [test/migrations.test.js](test/migrations.test.js) 4 and [test/local-customer-setup.test.js](test/local-customer-setup.test.js) 3, plus [test/site-mode.test.js](test/site-mode.test.js) 23 and [test/pages-edge.test.js](test/pages-edge.test.js) 13 — all with zero failures. Production still reports `coming_soon` with `catalogOpen: false`, `GET /api/customer/config` still answers `registrationEnabled: false`, and the live Terms document is still a draft. No real email has ever been sent and no real registration or transaction exists: this audit created none, and it is consistent with the `customers` = `0` read-backs in [Phased customer-account policy](#phased-customer-account-policy).
+
+### Live production evidence (read-only, 2026-12-20)
+
+| Endpoint | Observed answer |
+| --- | --- |
+| `https://zarbang.ir/` | `200`, 108,774 bytes, `noindex, follow`, `no-store`, `cf-cache-status: DYNAMIC` — the Coming Soon notice, same SHA-256 as the bytes recorded in [Post-push production verification](#post-push-production-verification-read-only-2026-12-20) |
+| `https://zarbang.ir/account/register` | `200`, the **same 108,774 bytes and the same SHA-256** as `/` — the Pages edge gate serves the notice for that deep path too, so no signup form is reachable on the public site |
+| `https://api.zarbang.ir/api/public/status` | `{"siteMode":"coming_soon","catalogOpen":false,"apiVersion":1}` |
+| `https://api.zarbang.ir/api/customer/config` | `200` → `{"registrationEnabled":false,"termsVersion":"zarbang-terms-v1","languages":["fa","en"]}` |
+| `https://api.zarbang.ir/terms/` | `200`, 20,233 bytes, `<title>Zarbang — Terms of Service (draft)</title>`, `X-Robots-Tag: noindex, follow`, `CF-Cache-Status: HIT` |
+
+Two extra public `GET` reads were needed to place the feature flags from the outside, and they are recorded as reads, not as configuration inspection: the Worker serves `/account/` and `/account/register` (`200`, 8,286 bytes) and `/account/verify` and `/account/reset` (`200`, 4,741 bytes), all `noindex, nofollow`, while an unknown path `/api/customer/bogus` answers `404`. Because [worker/src/index.js:1142](worker/src/index.js) serves those documents only while `customerSurfaceLive(env)` holds, and `handleCustomer` refuses everything before `requireCustomerEnabled` ([worker/src/customer-auth.js:104](worker/src/customer-auth.js)), those answers are read-only evidence that production currently holds `CUSTOMER_AUTH_ENABLED=true` and `CUSTOMER_EMAIL_ENABLED=true` — a missing `HASH_KEY` or `CUSTOMER_PASSWORD_PEPPER` would have produced `500` at the same gate — while `registrationEnabled: false` with the first two flags on pins `CUSTOMER_REGISTRATION_ENABLED` as unset. **What these reads cannot show:** the active Worker version id, the binding inventory and every other variable on the serving version, the registered schedules, the contents of `zarbang-store-prod`, and the Pages deployment history. Those remain **unproven in this audit** and stay carried from the dated records above rather than re-observed.
+
+### Implemented and covered locally, but not proven against the real services
+
+The following are present in the branch source and exercised by the local suite; none of them has been exercised end to end against a deployed database, a real email provider or a production browser session:
+
+- **Registration and validation.** `registerCustomer` in [worker/src/customer-auth.js:424](worker/src/customer-auth.js) runs the flag gate, then Origin and CSRF, then the transport preflight, then the IP lock and the signup quota, and only then reads or writes. Consent accepts only the boolean `true` ([worker/src/validation.js:21](worker/src/validation.js)) and the optional handle is stripped of directional and invisible format characters and capped at 50 code points ([worker/src/validation.js:34](worker/src/validation.js)). A duplicate address returns the same `200 {ok:true,status:"pending"}` shape as a new one, so the endpoint does not confirm existence.
+- **Email verification and single-use tokens.** Tokens are 32 random bytes, purpose-bound, stored only as a SHA-256 hash, superseded atomically per purpose, 24 hours for verification and 30 minutes for recovery ([worker/src/customer-email.js:13](worker/src/customer-email.js)); `confirmCustomerVerification` claims the token and activates the account in one batch guarded on account state, so a racing confirmation cannot flip a suspended account or a stale token cannot rewrite an existing verification timestamp.
+- **Sessions.** Login requires `status = active` **and** a non-null `email_verified_at`; sessions carry a 7-day idle and 30-day absolute bound and are revoked the moment an account is unverified or suspended, with `__Host-zarbang_customer_session` and `__Host-zarbang_customer_csrf` both `Secure`, `HttpOnly`, `SameSite=Strict` ([worker/src/auth.js:60](worker/src/auth.js)).
+- **Password recovery.** `forgot` throttles by IP without ever locking or disclosing an account; `reset` performs password change, revocation of every session, retirement of the other open recovery tokens and the audit row in one atomic batch, and the password-changed notice is deliberately best-effort so a queueing fault never turns a committed reset into an error ([worker/src/customer-auth.js:760](worker/src/customer-auth.js)).
+- **CSRF, Origin, throttling and lockout.** Same-origin check plus a signed 10-minute CSRF token compared in constant time between cookie and header; eight distinct rate kinds with per-IP and per-account windows, escalating account lock up to 60 minutes and a constant-time login delay; the client address comes from `CF-Connecting-IP` and fails closed with `503` when it is absent outside local development ([worker/src/customer-auth.js:230](worker/src/customer-auth.js)).
+- **Encrypted email queue.** AES-GCM payloads under a dedicated `EMAIL_KEYS_JSON` ring separate from the payment ring, a unique `idempotency_key` per logical message, a five-minute lease, 60-second backoff, eight attempts and 24-hour maximum age, with the ciphertext erased on acceptance. The stated contract is at-least-once delivery deduplicated at the provider by that same key ([worker/src/customer-email.js:204](worker/src/customer-email.js)).
+- **Fail-closed policy.** The three flags require the exact string `true`, `ENVIRONMENT` plays no part in them, and registration additionally requires the other two ([worker/src/customer-flags.js:28](worker/src/customer-flags.js)). Site mode defaults to `coming_soon` when the settings row is missing or unrecognizable ([worker/src/validation.js:150](worker/src/validation.js)).
+
+**Local tests and loopback runs are not a substitute for the real thing.** No test in this suite sends mail, no test talks to a deployed D1, and `test/account-ui.test.js` drives the account scripts in a `vm` DOM stub rather than a browser, so label and layout wiring, a real inbox delivery, a real link click and a production CSP enforcement remain **untested**.
+
+### The email-send risk, stated without ambiguity
+
+`CUSTOMER_EMAIL_ENABLED=true` is confirmed by the live evidence above and the checked-in production configuration sets `EMAIL_MODE=resend` at line 13 and `RESEND_FROM` naming `noreply@mail.zarbang.ir` at line 16 ([worker/wrangler.production.toml](worker/wrangler.production.toml)), while a single `*/5 * * * *` drain schedule is recorded as registered on 2026-12-13 (see [Phased customer-account policy](#phased-customer-account-policy)). **There is therefore no separate switch between "registration is on" and "mail is actually sent".** Enabling `CUSTOMER_REGISTRATION_ENABLED` makes the whole pipeline live at once: every signup, resend and recovery message becomes a real provider request drained by cron. That flag must stay off until the transport and secrets have been inspected read-only, the sender domain has been verified, and a controlled delivery test to an owner mailbox has been approved on its own.
+
+### Live versus local difference found in this audit
+
+- The local [worker/_public/account/auth.html](worker/_public/account/auth.html) points the consent link at `https://api.zarbang.ir/terms/` and names the draft in both languages; the document served on 2026-12-20 at `https://api.zarbang.ir/account/register` still carries `href="https://zarbang.ir/#rules"` and contains no draft label. The two files differ: served 8,286 bytes (SHA-256 `e6b272ffd9932d0b28242ec37759a283b0a9e12ed15730b6d1bea0f4006095f6`) versus branch 8,297 bytes (SHA-256 `d97bafcc86268dd4ba6a9bb9ee5855af589c3385ed900973739287cc3a5d0471`), which confirms the dated note in [Post-push production verification](#post-push-production-verification-read-only-2026-12-20) that this retarget is not yet deployed.
+- The Terms document itself is **byte-identical** between the live response and the branch file `worker/_public/terms/index.html`: both 20,233 bytes with SHA-256 `3ec790993df3c93803b00540a0c4ad0eca21641a0a84a54efccc4132c61db5ca`.
+- Neither comparison identifies the deployed source as a whole. Two matching documents and one differing document prove content at three paths, not the version or its bindings, which is why the version id stays recorded-and-not-re-observed from the 2026-12-19 file.
+
+### Terms consent is still bound to a draft — the blocking content gap
+
+`TERMS_IS_DRAFT = true` in [worker/src/index.js:51](worker/src/index.js) only controls the crawl policy header at line 1130; it does not stop a registration from recording consent. `registerCustomer` writes `terms_accepted_at` and `terms_version = zarbang-terms-v1` on the customer row, and the schema guard in migration `0010_customer_data_policy.sql` makes a non-null `terms_accepted_at` a precondition for `active`. Meanwhile the live draft states in its own banner that it is unreviewed and that no consent is collected against it, carries **25 pending spans = 12 distinct bilingual owner decisions + 1 banner note**, and contains no clause about email verification or password recovery at all. **Counting basis (re-verified 2026-12-20):** the 25 are HTML `class="pending"` spans; 12 of them are independent owner decisions, each written once in Persian and once in English, and the remaining span is the draft-banner note, not a legal decision of its own. The figure 23 used earlier in this document counted only the lines holding such a span, and two of those lines carry two spans each, so it was neither a span count nor a decision count. Opening registration before the text is finalised would therefore bind each customer to a document that disclaims itself. Finalising the Terms is the first blocker for that reason, not a cosmetic one.
+
+### Remaining blockers before public registration
+
+| Order | Blocker | Required action |
+| --- | --- | --- |
+| 1 | Terms are draft, with 25 pending spans = 12 distinct bilingual owner decisions + 1 banner note awaiting owner confirmation, and no account-lifecycle clauses | Clause-by-clause review, owner decisions on the pending values, a final text and version, then `TERMS_IS_DRAFT = false` |
+| 2 | Transport and secret presence unproven | Read-only confirmation that `RESEND_API_KEY` and `EMAIL_KEYS_JSON` exist on the serving version, with `EMAIL_MODE`, `EMAIL_KEY_VERSION` and `CUSTOMER_EMAIL_ORIGIN` inspected by name only |
+| 3 | Sender domain authentication unknown | Check `mail.zarbang.ir` verification in Resend and SPF, DKIM and DMARC at the registrar — none of this is recorded anywhere in this repository |
+| 4 | Live `auth.html` still links the old `#rules` anchor | Publish the terms-link correction through a separately approved Worker version and traffic move |
+| 5 | Cron state unverified | Authenticated read of the registered schedules, since no `crons` key exists in any checked-in Wrangler config |
+| 6 | No real delivery test exists | A controlled signup, verification click and recovery flow against an owner mailbox, only with explicit approval to send real mail |
+| 7 | Public registration is off | Set `CUSTOMER_REGISTRATION_ENABLED=true` only after 1–6, under its own owner approval |
+| 8 | Retention policy gaps | Owner decisions for `customer_audit_logs`, which the code never prunes, and for accumulating Pages preview deployments |
+
+### Suggested order of the next stages
+
+1. Finalise the Terms and Conditions text and its version identifier.
+2. Read-only inspection of the email transport and the required secrets, names only.
+3. Verify SPF, DKIM and DMARC and the Resend domain status.
+4. Prepare the release that carries the terms-link correction in `auth.html`.
+5. Confirm the drain schedule state.
+6. Run a controlled real delivery test to an owner mailbox after explicit approval.
+7. Enable public registration only on the owner's final confirmation.
+
+**This audit grants nothing.** It is a read-only record: it does not authorize enabling any flag, sending any email, deploying any Worker or Pages version, changing any secret, variable, schedule, migration, DNS record or Access object. Each of those remains a separate explicit owner approval, and the first content step is the Terms review, which has not started.
+
 ## Security and data handling
 
 - First-run setup token is short-lived and setup closes permanently when an admin exists. The admin must use TOTP; recovery codes are shown once.
