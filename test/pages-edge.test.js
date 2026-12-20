@@ -78,7 +78,7 @@ test('the closed mode replaces the delivered document and carries no catalog', a
         assert.equal(html.includes(leak), false, path + ' must not deliver ' + leak);
       }
       assert.equal(html.includes('Orbit Vessel'), false, 'no fictional sample product may appear in the delivered bytes');
-      assert.match(html, /href="https:\/\/api\.zarbang\.ir\/login\/"[^>]*>دسترسی مدیر</, 'the owner entry must survive the gate');
+      assert.match(html, /href="https:\/\/api\.zarbang\.ir\/login\/"[^>]*>نمایش ویژه مدیر</, 'the owner entry must survive the gate');
       assert.match(html, /href="https:\/\/api\.zarbang\.ir\/terms\/"/, 'the Terms link must survive the gate');
       assert.match(html, /href="https:\/\/minoodar\.github\.io\/void\/"/, 'the Void Galaxy link must survive the gate');
       assert.match(html, /<link rel="canonical" href="https:\/\/zarbang\.ir\/">/, 'the notice shares the site URL instead of minting a second one');

@@ -171,7 +171,7 @@ test('the notice is a complete document before any script runs', () => {
     'مزایده‌های مشارکتی بر اساس قوانین منتشرشده برگزار می‌شوند.',
     'هیچ چیزی تا تکمیل جزئیاتش فهرست نمی‌شود.',
     'ثبت‌نام، حساب‌های کاربری و پرداخت‌ها هنوز باز نشده‌اند.',
-    'دسترسی مدیر',
+    'نمایش ویژه مدیر',
     'قوانین (پیش‌نویس)'
   ]) {
     assert.equal(notice.includes(text), true, 'the served bytes must carry: ' + text);

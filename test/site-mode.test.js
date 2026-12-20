@@ -695,7 +695,7 @@ test('every public document keeps the owner entry and the notice keeps no commer
   };
   for (const [label, html] of Object.entries(docs)) {
     assert.match(html, /href="(?:https:\/\/api\.zarbang\.ir)?\/login\/"/, label + ' must offer the owner their entry point');
-    assert.match(html, />\s*(?:دسترسی مدیر|Admin access)\s*<\/a>/, label + ' must name the entry plainly');
+    assert.match(html, />\s*(?:دسترسی مدیر|Admin access|نمایش ویژه مدیر|Owner Preview)\s*<\/a>/, label + ' must name the entry plainly');
     assert.equal(/href="[^"]*\/admin\/"/.test(html), false, label + ' must link the login route, never the panel itself');
     assert.equal(/href="[^"]*\/setup|token=|secret=/i.test(html), false, label + ' must not expose any other admin path');
     assert.match(html, /<meta name="viewport"/, label + ' must be responsive');
@@ -713,6 +713,15 @@ test('every public document keeps the owner entry and the notice keeps no commer
   assert.match(notice, /href="https:\/\/minoodar\.github\.io\/void\/"/, 'the notice keeps the Void Galaxy link');
   assert.match(notice, /href="https:\/\/chromewebstore\.google\.com\/detail\/bcjfadkelankleelcmikhbnacbjjapij/, 'the notice keeps the extension link');
   assert.match(notice, /href="https:\/\/api\.zarbang\.ir\/terms\/"/, 'the notice keeps the draft Terms link');
+  // The notice labels its single owner entry as a preview and keeps the landing wording untouched, so the entry stays a
+  // plain link to the authenticated login route rather than a second label that hints the catalog is open.
+  assert.match(notice, /href="https:\/\/api\.zarbang\.ir\/login\/"[^>]*data-i18n="notice\.ownerPreview"[^>]*>نمایش ویژه مدیر</,
+    'the notice names the owner entry Owner Preview in Persian');
+  assert.equal(notice.includes('data-i18n="footer.admin"'), false, 'the notice must not reuse the landing label key');
+  assert.equal((notice.match(/href="https:\/\/api\.zarbang\.ir\/login\/"/g) || []).length, 1, 'the notice offers exactly one owner entry');
+  assert.equal(/href="[^"]*(index\.html|#products|\/products|\/catalog)/.test(notice), false, 'the notice links nothing into the closed catalog');
+  assert.match(docs['published page'], /href="https:\/\/api\.zarbang\.ir\/login\/"[^>]*data-i18n="footer\.admin"[^>]*>دسترسی مدیر</,
+    'the published landing keeps its own footer wording');
   assert.equal(notice.includes('api.zarbang.ir/account/'), false, 'the closed view must not offer an unopened customer surface');
   assert.match(notice, /<meta name="robots" content="noindex, follow">/, 'the intentionally incomplete page stays out of the index');
   assert.match(notice, /<link rel="canonical" href="https:\/\/zarbang\.ir\/">/, 'the notice shares the site URL instead of minting a second one');
