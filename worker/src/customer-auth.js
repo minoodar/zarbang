@@ -5,7 +5,7 @@ import {
   requireCustomerEmailDelivery
 } from './customer-email.js';
 import {
-  customerAuthEnabled, customerEmailEnabled, customerRegistrationEnabled
+  customerAuthEnabled, customerEmailEnabled, customerRegistrationEnabled, customerTestRegistrationEnabled
 } from './customer-flags.js';
 import {
   constantTimeEqual, fromBase64Url, keyedHash, randomBytes, randomToken, toBase64Url
@@ -98,7 +98,8 @@ function requireCustomerSecrets(env) {
 // The gate predicates themselves live in customer-flags.js (shared with customer-email.js, which must not import
 // this module). They are re-exported here so every customer-facing consumer reads the flags from one place.
 export {
-  customerAuthEnabled, customerEmailEnabled, customerRegistrationEnabled, customerSurfaceLive, flagOn
+  customerAuthEnabled, customerEmailEnabled, customerRegistrationEnabled, customerSurfaceLive,
+  customerTestRegistrationEnabled, flagOn
 } from './customer-flags.js';
 
 function requireCustomerEnabled(env) {
@@ -106,15 +107,67 @@ function requireCustomerEnabled(env) {
   requireCustomerSecrets(env);
 }
 
-// Independent gate for account creation, layered on the auth and email requirements above.
-function requireCustomerRegistrationEnabled(env) {
-  if (!customerRegistrationEnabled(env)) throw new HttpError(404, 'Not found');
-}
-
 // Independent gate for the email lifecycle (verification and recovery). Disabled fails closed as a 404 so no
 // token can be requested or consumed; the adapter and encryption-key checks live in customer-email.js.
 function requireCustomerEmailEnabled(env) {
   if (!customerEmailEnabled(env)) throw new HttpError(404, 'Not found');
+}
+
+// Controlled single-recipient delivery test. Public registration stays gated by CUSTOMER_REGISTRATION_ENABLED
+// alone, and that flag must remain unset for this path to matter at all: it exists so one real mailbox can be
+// walked through registration, the encrypted outbox and the live transport without opening account creation to
+// anyone. It fails closed in every dimension — the switch must hold the exact string 'true', the list must be a
+// non-empty string of at most CUSTOMER_TEST_EMAILS_MAX entries, and each entry is put through the same
+// normalisation and validation a submitted address goes through, so a wildcard, a bare domain, a stray fragment or
+// an over-long list disables the path instead of partially applying it. A typo can therefore only close the door,
+// never widen it. The allowlist never narrows an open surface: while registration is genuinely enabled every
+// function here returns null and the customer routes behave exactly as they did before, which is what keeps local
+// development and the existing tests untouched.
+const CUSTOMER_TEST_EMAILS_MAX = 5;
+const CUSTOMER_TEST_EMAILS_SPLIT = /[,;\s]+/;
+
+function testRegistrationEmails(env) {
+  if (!customerTestRegistrationEnabled(env)) return null;
+  const raw = env.CUSTOMER_TEST_REGISTRATION_EMAILS;
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  const entries = raw.split(CUSTOMER_TEST_EMAILS_SPLIT).filter((entry) => entry !== '');
+  if (entries.length === 0 || entries.length > CUSTOMER_TEST_EMAILS_MAX) return null;
+  const emails = [];
+  for (const entry of entries) {
+    let email;
+    try {
+      email = normalizeCustomerEmail(entry);
+    } catch (_) {
+      return null;
+    }
+    if (!emails.includes(email)) emails.push(email);
+  }
+  return emails.length === 0 ? null : emails;
+}
+
+// The one condition under which account creation is admitted from the allowlist rather than the public flag.
+function testOnlyAdmission(env) {
+  if (customerRegistrationEnabled(env)) return null;
+  return testRegistrationEmails(env);
+}
+
+// A malformed submitted address is simply not admitted: it must answer the same 404 the closed route already
+// returns, rather than a 400 that would announce the test path exists.
+function testAdmitsEmail(emails, value) {
+  if (typeof value !== 'string') return false;
+  try {
+    return emails.includes(normalizeCustomerEmail(value));
+  } catch (_) {
+    return false;
+  }
+}
+
+// While accounts can only be created through the allowlist, the two routes that queue mail are limited to the same
+// addresses. They keep their uniform `{ok:true}` and their rate accounting: an outside address queues nothing,
+// exactly as an unknown address does today, so this adds no probe and no new status code.
+function admitsQueuedEmail(env, email) {
+  const emails = testOnlyAdmission(env);
+  return emails === null || emails.includes(email);
 }
 
 function decodeCanonicalBase64Url(value, byteLength) {
@@ -422,9 +475,17 @@ function isDuplicateCustomerEmail(error) {
 }
 
 async function registerCustomer(request, env) {
-  requireCustomerRegistrationEnabled(env);
+  // Account creation is gated by CUSTOMER_REGISTRATION_ENABLED, exactly as before, and nothing about the test
+  // allowlist changes that: when the public flag is open this runs unchanged. When it is closed the route stays
+  // closed — a 404 with no body read — unless the test allowlist parsed into a valid list, in which case the
+  // submitted address is still unknown until the body is readable, so the not-admitted answer below is the same
+  // 404 the closed route gives.
+  const open = customerRegistrationEnabled(env);
+  const testEmails = open ? null : testRegistrationEmails(env);
+  if (!open && testEmails === null) throw new HttpError(404, 'Not found');
   await requireCustomerStateChange(request, env);
   const body = await readCustomerJson(request);
+  if (testEmails !== null && !testAdmitsEmail(testEmails, body.email)) throw new HttpError(404, 'Not found');
   const ip = customerIp(request, env);
   // Fail before the first write when the email transport, key ring or link origin is not deliverable. Without
   // this, a configuration error surfaced only after the customer row and signup quota were committed, leaving a
@@ -684,9 +745,11 @@ async function requestCustomerVerification(request, env) {
   await recordCustomerRateAttempt(env, rateKey, { windowMs: CUSTOMER_VERIFY_REQUEST_WINDOW_MS, limit: CUSTOMER_VERIFY_REQUEST_LIMIT, lockMs: CUSTOMER_VERIFY_REQUEST_WINDOW_MS });
   const now = Date.now();
   // Same uniform ok whether or not the address exists. Only a still-pending account gets a fresh link; an
-  // active or absent address changes nothing, so a resend cannot downgrade an account or confirm existence.
+  // active or absent address changes nothing, so a resend cannot downgrade an account or confirm existence. During
+  // a test-only registration window, `admitsQueuedEmail` keeps an address outside the allowlist in that same
+  // queues-nothing branch.
   const row = await env.DB.prepare('SELECT id, status FROM customers WHERE email_normalized = ? LIMIT 1').bind(email).first();
-  if (row && row.status === 'pending') {
+  if (row && row.status === 'pending' && admitsQueuedEmail(env, email)) {
     const { rawToken, tokenHash } = await issueEmailToken(env, { customerId: row.id, purpose: 'verify_email', ttlMs: CUSTOMER_VERIFY_TTL_MS, now });
     const message = renderEmailMessage(env, { purpose: 'verify_email', email, rawToken });
     await queueCustomerEmail(env, { customerId: row.id, template: 'verify_email', idempotencyKey: 'verify_email:' + tokenHash, tokenHash, message, now });
@@ -743,10 +806,11 @@ async function forgotCustomerPassword(request, env) {
   const now = Date.now();
   const throttled = await customerSoftRateExceeded(env, rateKey, { windowMs: CUSTOMER_FORGOT_WINDOW_MS, limit: CUSTOMER_FORGOT_LIMIT }, now);
   // Recovery is scoped to accounts that can actually sign in (active). Pending and disabled addresses, and
-  // unknown ones, all receive the identical ok response, and no account-level lock key is ever written here.
+  // unknown ones, all receive the identical ok response, and no account-level lock key is ever written here. The
+  // same holds for an address outside a test-only registration allowlist: identical ok, nothing queued.
   if (!throttled) {
     const row = await env.DB.prepare('SELECT id, status FROM customers WHERE email_normalized = ? LIMIT 1').bind(email).first();
-    if (row && row.status === 'active') {
+    if (row && row.status === 'active' && admitsQueuedEmail(env, email)) {
       const { rawToken, tokenHash } = await issueEmailToken(env, { customerId: row.id, purpose: 'password_reset', ttlMs: CUSTOMER_RESET_TTL_MS, now });
       const message = renderEmailMessage(env, { purpose: 'password_reset', email, rawToken });
       await queueCustomerEmail(env, { customerId: row.id, template: 'password_reset', idempotencyKey: 'password_reset:' + tokenHash, tokenHash, message, now });

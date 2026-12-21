@@ -34,3 +34,16 @@ export function customerRegistrationEnabled(env) {
 export function customerSurfaceLive(env) {
   return customerAuthEnabled(env) && customerEmailEnabled(env);
 }
+
+// The controlled single-recipient delivery test is a separate gate, deliberately not a synonym for
+// CUSTOMER_REGISTRATION_ENABLED: while it is on, the public flag stays unset, so /api/customer/config keeps
+// reporting registration closed and the account page keeps hiding the form. Only the addresses named in the
+// allowlist are admitted, and that list is parsed in customer-auth.js because the email normalisation rules live
+// there; this module owns the exact-string switch so every customer gate stays defined in one place.
+export const CUSTOMER_TEST_FLAG_NAMES = Object.freeze([
+  'CUSTOMER_TEST_REGISTRATION_ENABLED', 'CUSTOMER_TEST_REGISTRATION_EMAILS'
+]);
+
+export function customerTestRegistrationEnabled(env) {
+  return flagOn(env, 'CUSTOMER_TEST_REGISTRATION_ENABLED');
+}
