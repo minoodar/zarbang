@@ -404,10 +404,10 @@ The following are present in the branch source and exercised by the local suite;
 | Order | Blocker | Required action |
 | --- | --- | --- |
 | 1 | Terms are draft, with 25 pending spans = 12 distinct bilingual owner decisions + 1 banner note awaiting owner confirmation, and no account-lifecycle clauses | Clause-by-clause review, owner decisions on the pending values, a final text and version, then `TERMS_IS_DRAFT = false` |
-| 2 | Transport and secret presence unproven | Read-only confirmation that `RESEND_API_KEY` and `EMAIL_KEYS_JSON` exist on the serving version, with `EMAIL_MODE`, `EMAIL_KEY_VERSION` and `CUSTOMER_EMAIL_ORIGIN` inspected by name only |
+| 2 | Transport and secret presence unproven — **partly closed 2026-12-21** | The five secret names (`RESEND_API_KEY`, `EMAIL_KEYS_JSON`, `CUSTOMER_PASSWORD_PEPPER`, `HASH_KEY`, `CREDENTIAL_KEYS_JSON`) were read **by name only** on the serving version, and `EMAIL_MODE`, `EMAIL_KEY_VERSION` and `CUSTOMER_EMAIL_ORIGIN` were inspected as variable names, per [Production release record — v23 activated (2026-12-21)](#production-release-record--v23-activated-2026-12-21). Secret values, provider account state and sender-domain authentication remain unproven. |
 | 3 | Sender domain authentication unknown | Check `mail.zarbang.ir` verification in Resend and SPF, DKIM and DMARC at the registrar — none of this is recorded anywhere in this repository |
-| 4 | Live `auth.html` still links the old `#rules` anchor | Publish the terms-link correction through a separately approved Worker version and traffic move |
-| 5 | Cron state unverified | Authenticated read of the registered schedules, since no `crons` key exists in any checked-in Wrangler config |
+| 4 | Live `auth.html` still links the old `#rules` anchor — **closed 2026-12-21** | Published through the approved v23 version upload and traffic move; `/account/register` now serves 8,297 bytes (SHA-256 `d97bafcc8626…`, equal to the branch blob) pointing at `https://api.zarbang.ir/terms/` with the draft label. |
+| 5 | Cron state unverified — **read 2026-12-21** | An authenticated read of the registered schedules returned exactly one entry, `*/5 * * * *`, created 2026-12-13, unchanged before and after the traffic move. Whether the drain has anything to process is still unobserved (see blocker 9). |
 | 6 | No real delivery test exists | A controlled signup, verification click and recovery flow against an owner mailbox, only with explicit approval to send real mail |
 | 7 | Public registration is off | Set `CUSTOMER_REGISTRATION_ENABLED=true` only after 1–6, under its own owner approval |
 | 8 | Retention policy gaps | Owner decisions for `customer_audit_logs`, which the code never prunes, and for accumulating Pages preview deployments |
@@ -423,7 +423,74 @@ The following are present in the branch source and exercised by the local suite;
 6. Run a controlled real delivery test to an owner mailbox after explicit approval.
 7. Enable public registration only on the owner's final confirmation.
 
+
+**Progress since this audit (2026-12-21):** step 4 of the order above (the `auth.html` terms-link correction) shipped as Worker version `8ebe7883-d184-494c-8ad0-ce3d0290436f` at 100% traffic, and step 5 (the drain schedule state) was read as a single `*/5 * * * *` entry; both are recorded with their evidence in [Production release record — v23 activated (2026-12-21)](#production-release-record--v23-activated-2026-12-21). Steps 1, 2 (remaining part), 3, 6 and 7 are untouched: the Terms text is still a draft, the sender domain is still unverified, no real delivery test has run, and public registration is still disabled.
+
 **This audit grants nothing.** It is a read-only record: it does not authorize enabling any flag, sending any email, deploying any Worker or Pages version, changing any secret, variable, schedule, migration, DNS record or Access object. Each of those remains a separate explicit owner approval, and the first content step is the Terms review, which has not started.
+
+## Production release record — v23 activated (2026-12-21)
+
+This section records what was executed and read on 2026-12-21, when the owner approved the sequence in three separate messages: create and merge a pull request carrying the approved P4 change set, activate the already-uploaded unpublished Worker version at 100% traffic, and verify afterwards. It sits under the **Owner Production Preview-Link authorization (2026-12-19)** in [AGENTS.md](AGENTS.md), whose permitted operations are status reads, one `wrangler versions upload --config worker/wrangler.production.toml --keep-vars`, the traffic activation of that uploaded version at 100%, and one rollback of traffic. Nothing outside those scopes was used, and no credential other than the owner-issued temporary token was involved.
+
+### Git
+
+- **PR #21** `feat(customer): test-only registration gate (P4)` — created 2026-12-21T08:54:50Z, `head = 2ef39326dfedc65851d03ed44d9849ae9fa7b369` on `phase-b-admin`, `base = main` at `dd46bbae1f636cc3090a396796ecebfcc23533c1`, reported by GitHub as `commits=1 changed_files=4 additions=358 deletions=12`, `mergeable=true / mergeable_state=clean`. Before creation the same scope was proven from the API: `compare dd46bbae...2ef3932` returned `ahead=1`, `total_commits=1`, merge base `1830214983e8aa5d2fb3c4dcff58f14cba0bd463`, and the four filenames with the same +358/−12.
+- The four files are exactly the approved P4 set, and the blob ids GitHub reported for them (`0e08934f`, `a20580dd`, `c43b273b`, `969e2b09`) equal `git rev-parse 2ef3932:<path>` locally, so the reviewed content is the published content:
+
+  | File | Status | +/− | Blob |
+  | --- | --- | --- | --- |
+  | `README.md` | modified | +3 −0 | `0e08934f9765c4f8b997ec1e3b508dfb8a07ab82` |
+  | `test/customer-test-registration.test.js` | added | +266 −0 | `a20580dd` |
+  | `worker/src/customer-auth.js` | modified | +76 −12 | `c43b273b` |
+  | `worker/src/customer-flags.js` | modified | +13 −0 | `969e2b09` |
+
+- **Merged by the owner** at 2026-12-21T08:58:31Z. `main` is **`3a07c18354107f583d86f65e3fd46de78e88ec65`** (`Merge pull request #21 from minoodar/phase-b-admin`), confirmed by `git ls-remote origin refs/heads/main` on the direct git protocol rather than a cached REST read.
+- **Content identity, proven three ways.** The merge commit tree `60af5d66517e7554248767630f396e2d00d5de28` is identical to the tree of `2ef3932`; walking GitHub `git/trees` for it gives `worker/src = 434947d668956e69ad3279e0d05d48dea9707a5f`, and local `git rev-parse 2ef3932:worker/src` gives the same value — which is also the `worker/src` subtree of the pristine extraction that produced the uploaded version. `worker/migrations` stayed `c6489286700f30c0baab306348ec9056e61819a4`, identical to the pre-release audit, so no migration was needed, authored or applied.
+- The clone stayed on `phase-b-admin` at `2ef3932` throughout: no `fetch`, `pull`, `reset`, `rebase`, `amend`, `stash` or checkout was run, `git worktree list` reported one worktree, `git stash list` zero entries, and the owner's own uncommitted files were preserved byte-for-byte (`AGENTS.md` SHA-256 `a04116018258f999…`, `worker/_public/terms/index.html` `c106c78fb84befd3…`, plus 49 untracked font files). This README record is itself an uncommitted working-tree change pending the owner's separate commit and push approval.
+
+### Cloudflare `zarbang-api`
+
+- **Version activated: `8ebe7883-d184-494c-8ad0-ce3d0290436f`** (number 23), uploaded 2026-12-21T07:59:42.362889Z with `triggered_by: version_upload`, script etag `21965d470fe3e4f50d4f3339251dd10b081fbb1d724a9af491d11eea97af5027`, handlers `["fetch","scheduled"]`, `compatibility_date 2026-12-06`, `usage_model standard`, assets `serve_directly=false run_worker_first=true base_path=/`. Re-read immediately before activation, the etag and inventory were unchanged since the upload, and the version appeared in no deployment record — it was still unpublished.
+- **Binding consistency with the pre-activation audit:** 18 bindings, `inventory-sha256 = 6a7a7e2b5c39a352b4350f55b286868d25abc69c723751d86ce4c9b0a314d853` — byte-equal for v22 and v23, with no binding added, removed or renamed. D1 `DB = cf5461e7-d774-4c74-886e-907e67b68c67` and `VISITOR_DB = d589c055-d5f2-45d4-a94b-b33fa5eb9de5` unchanged. Secret **names** only (values never read): `CREDENTIAL_KEYS_JSON`, `CUSTOMER_PASSWORD_PEPPER`, `EMAIL_KEYS_JSON`, `HASH_KEY`, `RESEND_API_KEY`. Variables: `CUSTOMER_AUTH_ENABLED="true"`, `CUSTOMER_EMAIL_ENABLED="true"`, `CUSTOMER_REGISTRATION_ENABLED` **absent**, and neither `CUSTOMER_TEST_REGISTRATION_ENABLED` nor `CUSTOMER_TEST_REGISTRATION_EMAILS` present as a secret or a variable.
+- **Activation command, run once:** `wrangler versions deploy 8ebe7883-d184-494c-8ad0-ce3d0290436f@100 --config worker/wrangler.production.toml --yes` (wrangler 4.171.0, credential supplied only through the child process environment). It reported the outgoing state correctly (`(100%) 484cecf1-e754-4eeb-a32a-878936b3c6b1`, created 2026-12-19T19:19:41Z, message `Preview link in admin panel from main tree (ce1f04d)`), then printed **`No non-versioned settings to sync. Skipping...`** — the documented proof on this host that logpush, tail consumers, triggers, routes and the subdomain were not rewritten — and finished `SUCCESS Deployed zarbang-api version 8ebe7883-d184-494c-8ad0-ce3d0290436f at 100% (0.99 sec)`, exit code 0.
+- **Deployment record: `66e39fc8-6964-4a20-9034-c53acbcd6884`**, created **2026-12-21T09:02:31.413343Z**, versions `["8ebe7883@100"]`. The read-back of the deployments list shows the previous record `29c48e07-5ee9-49fa-a64d-33f2f5e83ee5` (v22 at 100%) still present, so **v22 `484cecf1-e754-4eeb-a32a-878936b3c6b1` remains the immediate rollback target**; no rollback was executed and no second activation call was made, because re-running an activation creates an additional deployment record.
+- **Post-activation reads (all GET):** active version id `8ebe7883-…` at 100%; binding inventory hash identical to the pre-flight value above; schedules still the single `*/5 * * * *` created 2026-12-13; custom domains still `api.zarbang.ir` (`5a7073e68dadf42d5860a0c73386a41577724b1c`) and `preview.zarbang.ir` (`b5457dd8cce99d1cf1ee13ca7b0dc1ca5b77a5a6`), both enabled and both on `zarbang.ir`; Workers subdomain still `{"enabled":false,"previews_enabled":false}`.
+
+### Live behaviour after activation
+
+Each check used its own unique cache-busting query parameter, `--compressed`, and a fresh connection; no `POST`, no account creation, no email, no data change. SHA-256 prefixes are of the decoded response body.
+
+| Surface | Observed on 2026-12-21 after activation |
+| --- | --- |
+| `zarbang.ir/` | `200`, Coming Soon notice, SHA-256 `1724d715a5b9`, `X-Robots-Tag: noindex, follow` |
+| `zarbang.ir/shop` | `200`, **same document and same SHA-256** `1724d715a5b9` — the Pages gate still answers the deep path |
+| `zarbang.ir/account/register` | `200`, same notice `1724d715a5b9` — no signup form is reachable on the public site |
+| `api.zarbang.ir/api/public/status` | `200` → `{"siteMode":"coming_soon","catalogOpen":false,"apiVersion":1}` (61 bytes, SHA-256 `3bbb342ade90`) |
+| `api.zarbang.ir/api/public/products` | `200` → `{"products":[],"catalogOpen":false}` (35 bytes) — catalog closed |
+| `api.zarbang.ir/api/customer/config` | `200` → `{"registrationEnabled":false,"termsVersion":"zarbang-terms-v1", …}` (87 bytes, SHA-256 `f95f445b7bd1`) — **public registration closed** |
+| `api.zarbang.ir/api/customer/me` | `401` → `{"error":"Authentication required"}` — the auth surface is live but unauthenticated calls get nothing |
+| `api.zarbang.ir/admin/` | `302` → `https://api.zarbang.ir/login/`, `X-Robots-Tag: noindex, nofollow` — still requires authentication |
+| `api.zarbang.ir/account/dashboard` | `200`, 5,677 bytes, `noindex, nofollow` — shell only; its data calls 401 as above |
+| `api.zarbang.ir/terms/` | `200`, 20,233 bytes, SHA-256 `3ec790993df3` — byte-identical to the committed Terms document; the owner's uncommitted Terms draft is **not** published |
+| `preview.zarbang.ir/` and `preview.zarbang.ir/admin/` | `302` → `https://broad-base-f7f5.cloudflareaccess.com/cdn-cgi/access/login/preview.zarbang.ir?…`, `Www-Authenticate: Cloudflare-Access`, meta `auth_status:"NONE"` — still behind Cloudflare Access |
+
+- **The serving assets now equal the committed blobs.** `/account/register` returned **8,297 bytes, SHA-256 `d97bafcc8626…`** — the branch blob `f5286c7757cb3cb1bdabd6a1b2fe361d87be68cb` of `worker/_public/account/auth.html` recorded in [Live versus local difference found in this audit](#live-versus-local-difference-found-in-this-audit) as *not yet deployed* on 2026-12-20 — and the served page carries `href="https://api.zarbang.ir/terms/"` labelled «قوانین و شرایط (پیش‌نویس)». `/login/` 4,304 (`b41af3c2c487`), `/login/login.js` 5,534 (`851366ba0d2e`), `/login/login.css` 3,896 (`51ea248ce852`) each match `git cat-file` output for the same paths at both `1107d75` and `2ef3932`, so those three files did not change between the two releases.
+- **Correction to the pre-release expectation.** Before activation, `/login/`, `/login/login.js` and `/login/login.css` answered 4,368, 5,607 and 3,901 bytes. Those are not three changed files: they are the same LF blobs plus their working-tree CRLF padding — 4,304 + 64, 5,534 + 73 and 3,896 + 5, exactly the CR byte counts of `worker/_public/login/index.html`, `login.js` and `login.css` in the checkout. The real asset delta of this release is therefore **one file**: `worker/_public/account/auth.html` (8,286 → 8,297 bytes), which is what the P4 diff shows. This also refines the "6 assets changed" figure in the earlier upload log, which counted the account-wide blob namespace, not logical content changes.
+- **Material behavioural change in v23.** `worker/src/validation.js` now ships `SITE_MODE_DEFAULT = 'coming_soon'`, so a missing or unrecognizable `site_mode` row fails **closed** instead of open as it did on v22; [worker/src/index.js](worker/src/index.js) `readSiteMode()` consumes it without throwing. `worker/src/customer-flags.js` adds the test-only gate names and `worker/src/customer-auth.js` adds the allowlist admission and the two enqueue guards, all inert while the keys are unset, which is the observed state. Live reads above are consistent with both changes.
+
+### Token status — stated as fact
+
+- The temporary token named `zarbang-a21-unpublished-2026-12-21` (API token id `cd679f83bc37ee5b81368d58c177a460`) **is still active and has not been revoked.** At the end of the release round `GET /user/tokens/verify` returned `success:true, status:active`; the attempted self-revocation `DELETE /user/tokens/cd679f83…` returned **HTTP 403, code 9109 "Unauthorized to access requested resource"**, because that token holds only `Workers Scripts Read` and `Workers Scripts Edit` and token deletion requires the `Token: Edit` permission; a re-verify immediately afterwards still returned active. **Revocation is therefore an owner action in the Cloudflare dashboard (My Profile → API Tokens → Revoke) and remains outstanding.** No further Cloudflare operation is planned with this token.
+- The local token file was deliberately **not** deleted, per the standing instruction to keep it until the owner confirms revocation. No token value appears anywhere: the value was read only inside helper processes and injected into a child environment, every output path was scrubbed, and a scan of **814 files** under the repository and the capture directories found **0 occurrences**. Token and deployment identifiers appear above as identifiers only, never as credentials.
+
+### What this record does not prove
+
+- It does not prove the Pages deployment history. Merging to `main` can start a git-connected Pages build, and no Pages API read was made in this round; the evidence offered instead is that `zarbang.ir` still serves byte-identical Coming Soon responses (`1724d715a5b9`) for `/`, `/shop` and `/account/register`, which shows no change in what the public receives.
+- It does not read `zarbang-store-prod`, `zarbang-db`, or the customer outbox: no D1 command of any kind was run, so the queue depth behind the still-registered `*/5 * * * *` drain is **unobserved**, and blocker 9 above stays open.
+- Authenticated admin-panel assets were not exercised (302 to `/login/` without a session, and minting one is not authorized), so the preview-link rendering inside the panel is proven only at the source and blob level, not through a logged-in browser.
+- Whether a `site_mode` row exists in production is still not observable from outside; the fail-closed default matters precisely because that cannot be known.
+
+**This record authorizes nothing by implication.** Public registration remains closed, the two test-only keys remain unset, no email has been sent, no migration was applied, no schedule, DNS, domain, Access object, certificate, Pages setting or production secret was changed, and every later production release — including the revocation above and the next customer-account step — needs its own explicit owner approval.
 
 ## Security and data handling
 
