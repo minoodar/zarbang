@@ -184,7 +184,7 @@ test('registration never stores the personal data the policy excludes', async ()
   const row = db.prepare('SELECT * FROM customers WHERE email_normalized = ?').get('minimal@example.test');
   assert.deepEqual(Object.keys(row).sort(), [
     'created_at', 'display_name', 'email_normalized', 'email_verified_at', 'id', 'last_login_at', 'password_hash',
-    'status', 'terms_accepted_at', 'terms_version', 'updated_at'
+    'status', 'terms_accepted_at', 'terms_language', 'terms_version', 'updated_at'
   ], 'the customer record carries no Stage B or Stage C column');
   assert.equal(row.display_name, null, 'a supplied legal name is never quietly kept as the display handle');
 
@@ -375,8 +375,12 @@ test('a checked consent box sends an explicit acceptance with the optional handl
   assert.ok(register, 'consent reaches the API');
   assert.equal(register.method, 'POST');
   const body = JSON.parse(register.body);
-  assert.deepEqual(Object.keys(body).sort(), ['displayName', 'email', 'password', 'termsAccepted'],
+  // The consent record carries the language the form was displayed in, which is why it appears here. termsVersion is
+  // absent because this harness never answers /api/customer/config, and the server decides the version regardless.
+  assert.deepEqual(Object.keys(body).sort(), ['displayName', 'email', 'language', 'password', 'termsAccepted'],
     'the registration payload carries the approved fields and nothing else');
+  assert.ok(['fa', 'en'].includes(body.language), 'the form only reports a shipped language');
+  assert.equal(body.termsVersion, undefined, 'a form without a published version sends no claim');
   assert.equal(body.termsAccepted, true);
   assert.equal(body.displayName, 'Zarbang Handle');
   assert.equal(body.email, 'signed@example.test');

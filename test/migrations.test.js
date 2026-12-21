@@ -15,7 +15,7 @@ const storeTables = [
   'gateways', 'entries', 'idempotency_keys', 'audit_log', 'gateway_payments',
   'test_payment_orders', 'setup_token_consumptions', 'admin_operation_limits',
   'customers', 'customer_sessions', 'customer_rate_limits', 'customer_audit_logs',
-  'customer_email_tokens', 'customer_email_outbox'
+  'customer_email_tokens', 'customer_email_outbox', 'terms_versions'
 ];
 const visitorTables = ['public_visitors', 'public_visitor_rate_limits'];
 
@@ -67,7 +67,8 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0008_customer_email_auth.sql',
     '0009_customer_email_hardening.sql',
     '0010_customer_data_policy.sql',
-    '0011_product_translations.sql'
+    '0011_product_translations.sql',
+    '0012_terms_versions.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {
@@ -99,7 +100,7 @@ test('fresh store migrations apply and create the expected schema', async () => 
     const customerColumns = columnNames(db, 'customers');
     assert.deepEqual([...customerColumns].sort(), [
       'created_at', 'display_name', 'email_normalized', 'email_verified_at', 'id', 'last_login_at', 'password_hash',
-      'status', 'terms_accepted_at', 'terms_version', 'updated_at'
+      'status', 'terms_accepted_at', 'terms_language', 'terms_version', 'updated_at'
     ]);
     db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
       VALUES ('customer-1', 'Alice@Example.test', 'hash', 'pending', 1, 2, NULL)`).run();
@@ -204,6 +205,25 @@ test('fresh store migrations apply and create the expected schema', async () => 
     db.prepare("UPDATE customers SET status = 'suspended' WHERE id = 'unconsented'").run();
     db.prepare("UPDATE customers SET status = 'active' WHERE id = 'unconsented'").run();
     assert.equal(db.prepare("SELECT status FROM customers WHERE id = 'unconsented'").get().status, 'active');
+    // 0012: a published terms version is append-only. The bilingual text and its hashes live in terms_versions, and
+    // the table's own triggers reject UPDATE and DELETE, so restoring is modelled as a new row rather than a rewrite.
+    assert.deepEqual([...columnNames(db, 'terms_versions')].sort(), [
+      'created_at', 'en_sha256', 'en_text', 'fa_sha256', 'fa_text', 'published_at', 'restored_from', 'version'
+    ]);
+    assert.ok(indexNames(db).has('idx_terms_versions_published_at'), '0012 must index versions by publish instant');
+    db.prepare(`INSERT INTO terms_versions(version, fa_text, en_text, fa_sha256, en_sha256, published_at, created_at, restored_from)
+      VALUES ('zarbang-terms-v2', 'متن فارسی', 'English text', ?, ?, 10, 10, NULL)`).run('a'.repeat(64), 'b'.repeat(64));
+    assert.throws(() => db.prepare("UPDATE terms_versions SET fa_text = 'tampered' WHERE version = 'zarbang-terms-v2'").run(),
+      /a published terms version is immutable/i, '0012 must refuse to edit a published version');
+    assert.throws(() => db.prepare("DELETE FROM terms_versions WHERE version = 'zarbang-terms-v2'").run(),
+      /a published terms version is immutable/i, '0012 must refuse to delete a published version');
+    assert.throws(() => db.prepare(`INSERT INTO terms_versions(version, fa_text, en_text, fa_sha256, en_sha256, published_at, created_at, restored_from)
+      VALUES ('legacy-name', 'متن', 'text', ?, ?, 11, 11, NULL)`).run('a'.repeat(64), 'b'.repeat(64)),
+      /CHECK constraint failed/i, 'the version identifier pattern must be enforced at the database');
+    assert.equal(db.prepare("SELECT fa_text FROM terms_versions WHERE version = 'zarbang-terms-v2'").get().fa_text, 'متن فارسی',
+      'the rejected statements must leave the published row untouched');
+    // terms_language is nullable, so a row that predates 0012 keeps the consent exactly as it was recorded.
+    assert.equal(db.prepare("SELECT terms_language FROM customers WHERE id = 'unconsented'").get().terms_language, null);
     // No Stage A field may be a legal name, contact channel or address, and the policy adds none of them.
     assert.deepEqual(
       ['legal_name', 'phone', 'address', 'postal_code', 'national_id', 'date_of_birth', 'card_number'].filter((column) => customerColumns.has(column)),

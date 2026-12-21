@@ -99,6 +99,7 @@
       if (selectedName === 'entries') loadAdminEntries();
       if (selectedName === 'pages') loadAdminPages();
       if (selectedName === 'content') loadAdminContent();
+      if (selectedName === 'terms') loadAdminTerms();
       if (selectedName === 'status') loadAdminSiteMode();
       if (selectedName === 'enamad') loadAdminEnamad();
       if (selectedName === 'settings') loadAdminSettings();
@@ -169,6 +170,22 @@
     });
     var refreshSiteModeButton = document.getElementById('refresh-site-mode');
     if (refreshSiteModeButton) refreshSiteModeButton.addEventListener('click', function () { loadAdminSiteMode(true); });
+    var refreshTermsButton = document.getElementById('refresh-terms');
+    if (refreshTermsButton) refreshTermsButton.addEventListener('click', function () { loadAdminTerms(true); });
+    var saveTermsButton = document.getElementById('save-terms-draft');
+    if (saveTermsButton) saveTermsButton.addEventListener('click', saveAdminTermsDraft);
+    var publishTermsButton = document.getElementById('publish-terms');
+    if (publishTermsButton) publishTermsButton.addEventListener('click', publishAdminTerms);
+    var termsVersionRows = document.getElementById('terms-version-rows');
+    if (termsVersionRows) {
+      termsVersionRows.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-terms-action]');
+        if (!button) return;
+        if (button.dataset.termsAction === 'view') viewAdminTermsVersion(button.dataset.termsVersion);
+        else restoreAdminTerms(button.dataset.termsVersion);
+      });
+    }
+    bindAdminTermsDraft();
     var passwordForm = document.getElementById('password-form');
     if (passwordForm) passwordForm.addEventListener('submit', submitAdminPasswordChange);
     var logoutButton = document.getElementById('logout');
@@ -1455,6 +1472,394 @@
       button.removeAttribute('aria-busy');
       if (refreshButton) refreshButton.disabled = false;
       adminSiteModeSavePending = false;
+    });
+  }
+
+  /* Bilingual Terms of Service. Draft and publish are deliberately separate actions: saving a draft changes nothing a
+     customer can see, and publishing is refused while unsaved edits exist so the text that goes live is always the
+     text that was actually stored. Published versions are immutable at the database, so "restore" publishes the old
+     wording as a new version rather than rewinding anything. */
+  var adminTermsCache = null;
+  var adminTermsRequest = null;
+  var adminTermsConsentsRequest = null;
+  var adminTermsLoaded = false;
+  var adminTermsDirty = false;
+  var adminTermsSavePending = false;
+  var adminTermsActionPending = false;
+  var TERMS_TEXT_MAX_FALLBACK = 20000;
+
+  function termsField(language) { return document.getElementById('terms-draft-' + language); }
+  function termsFields() { return [termsField('fa'), termsField('en')]; }
+
+  function setTermsStatus(message, isError) {
+    var node = document.getElementById('terms-status');
+    if (!node) return;
+    node.textContent = message;
+    if (isError === true) node.classList.add('error'); else node.classList.remove('error');
+    if (isError === false && message) node.classList.add('success'); else node.classList.remove('success');
+  }
+
+  function termsUtcLabel(value) {
+    if (typeof value !== 'number' || !isFinite(value)) return '—';
+    var date = new Date(value);
+    if (isNaN(date.getTime())) return '—';
+    return date.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  }
+
+  function termsCharCount(language) {
+    var node = document.getElementById('terms-count-' + language);
+    var field = termsField(language);
+    if (!node || !field) return;
+    var max = (adminTermsCache && adminTermsCache.textMax) || TERMS_TEXT_MAX_FALLBACK;
+    node.textContent = Array.from(field.value || '').length + ' / ' + max + ' نویسه';
+  }
+
+  function markTermsDraftDirty() {
+    if (!adminTermsLoaded || adminTermsDirty) return;
+    adminTermsDirty = true;
+    var summary = document.getElementById('terms-summary');
+    if (summary) {
+      summary.textContent = 'پیش‌نویس ذخیره‌نشده دارید';
+      summary.classList.add('is-dirty');
+    }
+    var save = document.getElementById('save-terms-draft');
+    if (save && !adminTermsSavePending) save.disabled = false;
+    var publish = document.getElementById('publish-terms');
+    if (publish) publish.disabled = true;
+  }
+
+  function bindAdminTermsDraft() {
+    termsFields().forEach(function (field) {
+      if (!field) return;
+      var language = field.id.slice(-2);
+      field.addEventListener('input', function () {
+        markTermsDraftDirty();
+        termsCharCount(language);
+      });
+    });
+  }
+
+  function termsTextLines(host, text) {
+    while (host.firstChild) host.removeChild(host.firstChild);
+    var lines = String(text || '').split('\n');
+    for (var i = 0; i < lines.length; i += 1) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      var node = document.createElement(/^#{1,3}\s+/.test(line) ? 'strong' : 'p');
+      node.textContent = line.replace(/^#{1,3}\s+/, '');
+      host.appendChild(node);
+    }
+    if (!host.firstChild) {
+      var empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = 'متنی ثبت نشده است.';
+      host.appendChild(empty);
+    }
+  }
+
+  function renderTermsVersions(versions) {
+    var body = document.getElementById('terms-version-rows');
+    var wrap = document.getElementById('terms-versions-wrap');
+    var empty = document.getElementById('terms-versions-empty');
+    if (!body || !wrap || !empty) return;
+    while (body.firstChild) body.removeChild(body.firstChild);
+    var current = adminTermsCache ? adminTermsCache.current : null;
+    var list = versions || [];
+    wrap.hidden = list.length === 0;
+    empty.hidden = list.length !== 0;
+    list.forEach(function (item) {
+      var row = document.createElement('tr');
+      var versionCell = document.createElement('td');
+      versionCell.dir = 'ltr';
+      var label = document.createElement('span');
+      label.className = item.version === current ? 'status-pill open' : 'status-pill';
+      label.textContent = item.version;
+      versionCell.appendChild(label);
+      row.appendChild(versionCell);
+      var dateCell = document.createElement('td');
+      dateCell.dir = 'ltr';
+      dateCell.textContent = termsUtcLabel(item.publishedAt);
+      row.appendChild(dateCell);
+      var fromCell = document.createElement('td');
+      fromCell.dir = 'ltr';
+      fromCell.textContent = item.restoredFrom || '—';
+      row.appendChild(fromCell);
+      var actionCell = document.createElement('td');
+      var actions = document.createElement('div');
+      actions.className = 'row-actions';
+      var view = document.createElement('button');
+      view.type = 'button';
+      view.className = 'small-action';
+      view.textContent = 'مشاهده';
+      view.dataset.termsAction = 'view';
+      view.dataset.termsVersion = item.version;
+      actions.appendChild(view);
+      if (item.version !== current) {
+        var restore = document.createElement('button');
+        restore.type = 'button';
+        restore.className = 'small-action';
+        restore.textContent = 'بازیابی به‌عنوان نسخهٔ تازه';
+        restore.dataset.termsAction = 'restore';
+        restore.dataset.termsVersion = item.version;
+        actions.appendChild(restore);
+      }
+      actionCell.appendChild(actions);
+      row.appendChild(actionCell);
+      body.appendChild(row);
+    });
+  }
+
+  function renderTermsConsents(consents, message) {
+    var body = document.getElementById('terms-consent-rows');
+    var wrap = document.getElementById('terms-consents-wrap');
+    var empty = document.getElementById('terms-consents-empty');
+    if (!body || !wrap || !empty) return;
+    while (body.firstChild) body.removeChild(body.firstChild);
+    var list = consents || [];
+    wrap.hidden = list.length === 0;
+    empty.hidden = list.length !== 0;
+    if (message) empty.querySelector('p').textContent = message;
+    list.forEach(function (item) {
+      var row = document.createElement('tr');
+      var cells = [
+        { value: item.customerId || '—', ltr: true },
+        { value: item.termsVersion || '—', ltr: true },
+        { value: termsUtcLabel(item.acceptedAt), ltr: true },
+        { value: item.language === 'fa' ? 'فارسی' : (item.language === 'en' ? 'English' : 'ثبت نشده') }
+      ];
+      cells.forEach(function (spec) {
+        var cell = document.createElement('td');
+        if (spec.ltr) cell.dir = 'ltr';
+        cell.textContent = spec.value;
+        row.appendChild(cell);
+      });
+      body.appendChild(row);
+    });
+  }
+
+  function renderAdminTerms(state) {
+    var fa = termsField('fa'), en = termsField('en');
+    if (fa) fa.value = state.draft.fa || '';
+    if (en) en.value = state.draft.en || '';
+    termsCharCount('fa');
+    termsCharCount('en');
+    adminTermsDirty = false;
+    var storageAvailable = !state.storage || state.storage.available !== false;
+    var summary = document.getElementById('terms-summary');
+    if (summary) {
+      summary.classList.remove('is-dirty');
+      summary.textContent = state.current ? 'منتشرشده: ' + state.current : 'چیزی منتشر نشده است';
+    }
+    var version = document.getElementById('terms-current-version');
+    if (version) version.textContent = state.current || 'هنوز نسخه‌ای منتشر نشده';
+    if (version) version.dir = state.current ? 'ltr' : 'rtl';
+    var meta = document.getElementById('terms-current-meta');
+    if (meta) {
+      meta.textContent = state.publishedAt ? 'انتشار ' + termsUtcLabel(state.publishedAt) : '—';
+      meta.dir = 'ltr';
+    }
+    var note = document.getElementById('terms-current-note');
+    if (note) {
+      note.textContent = !storageAvailable
+        ? (state.storage.error || 'دادهٔ نسخه‌ها در دسترس نیست') + ' تا این مهاجرت اعمال نشود، پیش‌نویس را می‌توانید ذخیره کنید ولی انتشار ممکن نیست.'
+        : (state.current
+          ? 'صفحهٔ /terms/ همین متن را نمایش می‌دهد و ثبت‌نام همین نسخه را ثبت می‌کند. ویرایش پیش‌نویس تا زمان انتشار روی آن تأثیری ندارد.'
+          : 'تا اولین انتشار، صفحهٔ قوانین همان پیش‌نویس فایل را نشان می‌دهد و پذیرش با نام ' + state.fallbackVersion + ' ثبت می‌شود.');
+    }
+    var draftNote = document.getElementById('terms-draft-note');
+    if (draftNote) {
+      draftNote.textContent = 'آخرین ذخیرهٔ فارسی: ' + termsUtcLabel(state.draft.updatedAt && state.draft.updatedAt.fa)
+        + ' — آخرین ذخیرهٔ انگلیسی: ' + termsUtcLabel(state.draft.updatedAt && state.draft.updatedAt.en);
+    }
+    renderTermsVersions(state.versions);
+    var save = document.getElementById('save-terms-draft');
+    if (save) save.disabled = adminTermsSavePending;
+    var publish = document.getElementById('publish-terms');
+    if (publish) publish.disabled = adminTermsActionPending || !storageAvailable;
+    termsFields().forEach(function (field) { if (field) field.disabled = false; });
+  }
+
+  function loadAdminTerms(force) {
+    if (adminTermsCache && !force) {
+      renderAdminTerms(adminTermsCache);
+      loadAdminTermsConsents();
+      return Promise.resolve(adminTermsCache);
+    }
+    if (adminTermsRequest) return adminTermsRequest;
+    setTermsStatus('در حال خواندن قوانین…', false);
+    adminTermsRequest = adminSessionReady.then(function () {
+      return api('/api/admin/terms');
+    }).then(function (data) {
+      if (!data || !data.draft) throw new Error('ساختار پاسخ قوانین معتبر نیست.');
+      adminTermsCache = data;
+      adminTermsLoaded = true;
+      renderAdminTerms(data);
+      setTermsStatus(data.storage && data.storage.available === false
+        ? data.storage.error
+        : 'پیش‌نویس و نسخه‌ها از سرور خوانده شد.', false);
+      loadAdminTermsConsents();
+      return data;
+    }, function (error) {
+      setTermsStatus(error.message || 'دریافت قوانین انجام نشد.', true);
+      throw error;
+    }).then(function (value) {
+      adminTermsRequest = null;
+      return value;
+    }, function (error) {
+      adminTermsRequest = null;
+      throw error;
+    });
+    return adminTermsRequest;
+  }
+
+  function loadAdminTermsConsents() {
+    if (adminTermsConsentsRequest) return adminTermsConsentsRequest;
+    adminTermsConsentsRequest = adminSessionReady.then(function () {
+      return api('/api/admin/terms/consents');
+    }).then(function (data) {
+      renderTermsConsents((data && data.consents) || [], null);
+      return data;
+    }, function (error) {
+      renderTermsConsents([], error.message || 'سوابق پذیرش خوانده نشد.');
+      return null;
+    }).then(function (value) {
+      adminTermsConsentsRequest = null;
+      return value;
+    }, function (error) {
+      adminTermsConsentsRequest = null;
+      throw error;
+    });
+    return adminTermsConsentsRequest;
+  }
+
+  function setTermsBusy(button, fields, busy) {
+    if (button) {
+      button.disabled = busy;
+      if (busy) button.setAttribute('aria-busy', 'true'); else button.removeAttribute('aria-busy');
+    }
+    fields.forEach(function (field) { if (field) field.disabled = busy; });
+  }
+
+  function saveAdminTermsDraft() {
+    if (adminTermsSavePending) return;
+    var button = document.getElementById('save-terms-draft');
+    var fields = termsFields();
+    if (!button || !fields[0] || !fields[1]) return;
+    adminTermsSavePending = true;
+    setTermsBusy(button, fields, true);
+    setTermsStatus('در حال ذخیرهٔ پیش‌نویس…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/terms/draft', { method: 'PUT', body: { fa: fields[0].value, en: fields[1].value } });
+    }).then(function (data) {
+      if (!data || !data.draft) throw new Error('پاسخ ذخیرهٔ پیش‌نویس معتبر نیست.');
+      adminTermsCache = Object.assign({}, adminTermsCache, { draft: data.draft });
+      renderAdminTerms(adminTermsCache);
+      setTermsStatus('پیش‌نویس ذخیره شد. منتشر نشده است: مشتریان همان نسخهٔ منتشرشدهٔ قبلی را می‌بینند.', false);
+    }, function (error) {
+      adminTermsCache = null;
+      return loadAdminTerms(true).then(function () {
+        setTermsStatus((error.message || 'ذخیرهٔ پیش‌نویس انجام نشد.') + ' متن دوباره از سرور خوانده شد.', true);
+      }).catch(function () {
+        setTermsStatus(error.message || 'ذخیرهٔ پیش‌نویس انجام نشد.', true);
+      });
+    }).then(function () {
+      adminTermsSavePending = false;
+      setTermsBusy(document.getElementById('save-terms-draft'), termsFields(), false);
+      var publish = document.getElementById('publish-terms');
+      if (publish) publish.disabled = adminTermsActionPending
+        || !adminTermsCache || (adminTermsCache.storage && adminTermsCache.storage.available === false);
+    });
+  }
+
+  function publishAdminTerms() {
+    if (adminTermsActionPending) return;
+    var button = document.getElementById('publish-terms');
+    var fields = termsFields();
+    if (!button) return;
+    // A draft that was typed but never saved must not be published by accident: the server publishes the stored draft.
+    if (adminTermsDirty) {
+      setTermsStatus('پیش‌نویس ذخیره‌نشده دارید. ابتدا «ذخیرهٔ پیش‌نویس» را بزنید؛ منتشر شدن، همان متن ذخیره‌شده را می‌فرستد.', true);
+      return;
+    }
+    if (!String(fields[0].value || '').trim() || !String(fields[1].value || '').trim()) {
+      setTermsStatus('برای انتشار، هر دو متن فارسی و انگلیسی باید پر باشد.', true);
+      return;
+    }
+    if (typeof window.confirm === 'function' && !window.confirm(
+      'نسخهٔ تازه از پیش‌نویس ذخیره‌شده منتشر شود؟ مشتریان تازه‌وارد دقیقاً همین متن را می‌بینند و پذیرش همین نسخه برایشان ثبت می‌شود. نسخه‌های منتشرشدهٔ قبلی تغییر نمی‌کنند.'
+    )) return;
+    adminTermsActionPending = true;
+    setTermsBusy(button, fields, true);
+    setTermsStatus('در حال انتشار نسخهٔ تازه…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/terms/publish', { method: 'POST', body: { confirm: true } });
+    }).then(function (data) {
+      if (!data || typeof data.version !== 'string') throw new Error('پاسخ انتشار قوانین معتبر نیست.');
+      adminTermsCache = null;
+      return loadAdminTerms(true).then(function () {
+        setTermsStatus('نسخهٔ ' + data.version + ' در ' + termsUtcLabel(data.publishedAt) + ' منتشر شد. نام نسخه‌های قبلی در تاریخچه باقی مانده است.', false);
+      });
+    }, function (error) {
+      adminTermsCache = null;
+      return loadAdminTerms(true).then(function () {
+        setTermsStatus((error.message || 'انتشار قوانین انجام نشد.') + ' وضعیت فعلی دوباره از سرور خوانده شد.', true);
+      }).catch(function () {
+        setTermsStatus(error.message || 'انتشار قوانین انجام نشد.', true);
+      });
+    }).then(function () {
+      adminTermsActionPending = false;
+      setTermsBusy(document.getElementById('publish-terms'), termsFields(), false);
+    });
+  }
+
+  function viewAdminTermsVersion(version) {
+    if (!version) return;
+    var host = document.getElementById('terms-view');
+    var label = document.getElementById('terms-view-label');
+    if (!host) return;
+    adminSessionReady.then(function () {
+      return api('/api/admin/terms/versions/' + encodeURIComponent(version));
+    }).then(function (data) {
+      if (!data || !data.version || data.version.version !== version) throw new Error('پاسخ نسخهٔ قوانین معتبر نیست.');
+      label.textContent = 'نمایش فقط‌خواندنی ' + version + ' — انتشار ' + termsUtcLabel(data.version.publishedAt)
+        + ' — SHA-256 فارسی ' + (data.version.faSha256 || '').slice(0, 12) + ' — SHA-256 انگلیسی ' + (data.version.enSha256 || '').slice(0, 12);
+      label.dir = 'ltr';
+      termsTextLines(document.getElementById('terms-view-fa'), data.version.fa);
+      termsTextLines(document.getElementById('terms-view-en'), data.version.en);
+      host.hidden = false;
+      setTermsStatus('متن ' + version + ' نمایش داده شد. این نسخه تغییرناپذیر است.', false);
+    }, function (error) {
+      setTermsStatus(error.message || 'خواندن نسخهٔ قوانین انجام نشد.', true);
+    });
+  }
+
+  function restoreAdminTerms(version) {
+    if (adminTermsActionPending || !version) return;
+    var button = document.getElementById('publish-terms');
+    if (typeof window.confirm === 'function' && !window.confirm(
+      'متن ' + version + ' به‌عنوان نسخهٔ تازه منتشر شود؟ نسخهٔ قدیمی دست‌نخورده می‌ماند و پذیرش‌های ثبت‌شده بازنویسی نمی‌شوند.'
+    )) return;
+    adminTermsActionPending = true;
+    setTermsBusy(button, termsFields(), true);
+    setTermsStatus('در حال بازیابی ' + version + '…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/terms/versions/' + encodeURIComponent(version) + '/restore', { method: 'POST', body: { confirm: true } });
+    }).then(function (data) {
+      if (!data || typeof data.version !== 'string') throw new Error('پاسخ بازیابی معتبر نیست.');
+      adminTermsCache = null;
+      return loadAdminTerms(true).then(function () {
+        setTermsStatus('متن ' + data.restoredFrom + ' در قالب ' + data.version + ' منتشر شد.', false);
+      });
+    }, function (error) {
+      adminTermsCache = null;
+      return loadAdminTerms(true).then(function () {
+        setTermsStatus((error.message || 'بازیابی انجام نشد.') + ' وضعیت فعلی دوباره از سرور خوانده شد.', true);
+      }).catch(function () {
+        setTermsStatus(error.message || 'بازیابی انجام نشد.', true);
+      });
+    }).then(function () {
+      adminTermsActionPending = false;
+      setTermsBusy(document.getElementById('publish-terms'), termsFields(), false);
     });
   }
 

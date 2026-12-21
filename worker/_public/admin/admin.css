@@ -279,3 +279,22 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 .content-lang input:disabled,.content-lang textarea:disabled{opacity:.62;cursor:progress}
 .content-count{display:block;margin-block-start:4px;color:#727b88;font-size:9px}
 @media(max-width:700px){#panel-content .page-heading{flex-direction:column;align-items:flex-start}#panel-content .heading-actions{width:100%;justify-content:flex-start}.content-field-grid{grid-template-columns:minmax(0,1fr)}.content-field{padding:11px}.content-section-body{padding:12px}}
+#panel-terms .page-heading{align-items:flex-start}
+#panel-terms .heading-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+#panel-terms .gateway-name strong{font-size:13px;font-weight:500;color:#dfe3e9}
+#panel-terms .gateway-name small{margin-block-start:4px;color:#8b94a0;font-size:10px;direction:ltr;text-align:right}
+.version-view{margin-block-start:14px}
+#terms-view-label{margin:0 0 9px;color:#6d7684;font-size:9px}
+.version-view-text{display:grid;gap:7px;color:#c3cad3;font-size:11px;line-height:1.9}
+.version-view-text strong{display:block;color:#ded2ff;font-size:12px;font-weight:600;margin-block-start:6px}
+.version-view-text p{margin:0}
+@media(max-width:700px){#panel-terms .page-heading{flex-direction:column;align-items:flex-start}#panel-terms .heading-actions{width:100#panel-terms .page-heading{align-items:flex-start}
+#panel-terms .heading-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+#panel-terms .gateway-name strong{font-size:13px;font-weight:500;color:#dfe3e9}
+#panel-terms .gateway-name small{margin-block-start:4px;color:#8b94a0;font-size:10px;direction:ltr;text-align:right}
+.version-view{margin-block-start:14px}
+#terms-view-label{margin:0 0 9px;color:#6d7684;font-size:9px}
+.version-view-text{display:grid;gap:7px;color:#c3cad3;font-size:11px;line-height:1.9}
+.version-view-text strong{display:block;margin-block-start:6px;color:#ded2ff;font-size:12px;font-weight:600}
+.version-view-text p{margin:0}
+@media(max-width:700px){#panel-terms .page-heading{flex-direction:column;align-items:flex-start}#panel-terms .heading-actions{width:100%;justify-content:flex-start}}

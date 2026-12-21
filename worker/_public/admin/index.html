@@ -33,6 +33,7 @@
           <button class="nav-item" type="button" role="tab" id="nav-entries" aria-controls="panel-entries" aria-selected="false" data-tab="entries"><span aria-hidden="true">◎</span> شرکت‌کنندگان</button>
           <button class="nav-item" type="button" role="tab" id="nav-pages" aria-controls="panel-pages" aria-selected="false" data-tab="pages"><span aria-hidden="true">▤</span> محتوای سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-content" aria-controls="panel-content" aria-selected="false" data-tab="content"><span aria-hidden="true">✎</span> مدیریت محتوای سایت</button>
+          <button class="nav-item" type="button" role="tab" id="nav-terms" aria-controls="panel-terms" aria-selected="false" data-tab="terms"><span aria-hidden="true">§</span> قوانین و شرایط</button>
           <button class="nav-item" type="button" role="tab" id="nav-status" aria-controls="panel-status" aria-selected="false" data-tab="status"><span aria-hidden="true">◑</span> وضعیت سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-enamad" aria-controls="panel-enamad" aria-selected="false" data-tab="enamad"><span aria-hidden="true">◉</span> مدیریت اینماد</button>
           <button class="nav-item" type="button" role="tab" id="nav-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings"><span aria-hidden="true">⚙</span> تنظیمات و درگاه</button>
@@ -138,6 +139,43 @@
                 <button class="content-tab" type="button" role="tab" id="content-tab-notice" data-content-page="notice" aria-controls="content-group-notice" aria-selected="false" tabindex="-1">صفحهٔ به‌زودی</button>
               </div>
               <div class="content-groups" id="content-groups"></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="page-panel" id="panel-terms" role="tabpanel" aria-labelledby="nav-terms" hidden>
+          <div class="page-heading"><div><p class="eyebrow">متن حقوقی</p><h1>قوانین و شرایط</h1><p class="muted">متن فارسی و انگلیسی را اینجا بنویسید. پیش‌نویس تا وقتی صریحاً منتشر نشود، آنچه مشتری می‌بیند را تغییر نمی‌دهد.</p></div><div class="heading-actions"><span class="content-summary" id="terms-summary" role="status" aria-live="polite">در حال بارگذاری…</span><button class="button button-subtle" type="button" id="refresh-terms">تازه‌سازی</button><button class="button button-subtle" type="button" id="save-terms-draft" disabled>ذخیرهٔ پیش‌نویس</button><button class="button button-primary" type="button" id="publish-terms" disabled>انتشار نسخهٔ تازه</button></div></div>
+          <p class="content-status" id="terms-status" role="status" aria-live="polite">در حال خواندن قوانین…</p>
+          <div class="settings-grid">
+            <section class="surface settings-card" aria-labelledby="terms-current-title">
+              <div class="section-heading"><div><h2 id="terms-current-title">نسخهٔ منتشرشده</h2><p class="muted">همین متن را مشتری هنگام ثبت‌نام می‌بیند و پذیرفش ثبت می‌شود.</p></div><span class="settings-icon" aria-hidden="true">◎</span></div>
+              <p class="gateway-name"><strong id="terms-current-version">در حال خواندن…</strong><small id="terms-current-meta">—</small></p>
+              <div class="info-callout"><span aria-hidden="true">i</span><p id="terms-current-note">—</p></div>
+            </section>
+            <section class="surface settings-card" aria-labelledby="terms-history-title">
+              <div class="section-heading"><div><h2 id="terms-history-title">تاریخچهٔ نسخه‌ها</h2><p class="muted">نسخهٔ منتشرشده تغییرناپذیر است؛ بازیابی، متن قدیم را در یک نسخهٔ تازه منتشر می‌کند.</p></div><span class="settings-icon" aria-hidden="true">◷</span></div>
+              <div class="table-wrap" id="terms-versions-wrap" hidden><table><caption class="visually-hidden">نسخه‌های منتشرشدهٔ قوانین</caption><thead><tr><th scope="col">نسخه</th><th scope="col">تاریخ انتشار (UTC)</th><th scope="col">بازیابی‌شده از</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="terms-version-rows"></tbody></table></div>
+              <div class="empty-state compact" id="terms-versions-empty"><strong>هنوز نسخه‌ای منتشر نشده</strong><p>تا وقتی انتشار انجام ندهید، صفحهٔ قوانین همان پیش‌نویس فایل را نمایش می‌دهد.</p></div>
+              <div class="version-view" id="terms-view" hidden>
+                <p class="content-field-key" id="terms-view-label">—</p>
+                <div class="content-field-grid">
+                  <div class="content-field"><p class="content-lang-name">فارسی</p><div class="version-view-text" id="terms-view-fa"></div></div>
+                  <div class="content-field"><p class="content-lang-name" dir="ltr">English</p><div class="version-view-text" id="terms-view-en"></div></div>
+                </div>
+              </div>
+            </section>
+            <section class="surface settings-card session-card" aria-labelledby="terms-draft-title">
+              <div class="section-heading"><div><h2 id="terms-draft-title">پیش‌نویس</h2><p class="muted">هر زبان جدا ذخیره می‌شود. خطِ شروع‌شده با «#» تیتر می‌شود و هر خط دیگر یک بند است؛ نشانه‌گذاری HTML پذیرفته نمی‌شود.</p></div><span class="settings-icon" aria-hidden="true">✎</span></div>
+              <div class="content-field-grid">
+                <label class="content-lang content-lang-fa"><span class="content-lang-name">متن فارسی</span><textarea id="terms-draft-fa" rows="14" dir="rtl" lang="fa" spellcheck="false" disabled aria-describedby="terms-count-fa"></textarea><span class="content-count" id="terms-count-fa">—</span></label>
+                <label class="content-lang content-lang-en"><span class="content-lang-name">English text</span><textarea id="terms-draft-en" rows="14" dir="ltr" lang="en" spellcheck="false" disabled aria-describedby="terms-count-en"></textarea><span class="content-count" id="terms-count-en">—</span></label>
+              </div>
+              <p class="translation-hint" id="terms-draft-note">—</p>
+            </section>
+            <section class="surface settings-card session-card" aria-labelledby="terms-consent-title">
+              <div class="section-heading"><div><h2 id="terms-consent-title">سوابق پذیرش</h2><p class="muted">فقط شناسهٔ مشتری، نسخه، زمان و زبان پذیرش. رایانامه و نام نمایشی اینجا نمایش داده نمی‌شود.</p></div><span class="settings-icon" aria-hidden="true">◇</span></div>
+              <div class="table-wrap" id="terms-consents-wrap" hidden><table><caption class="visually-hidden">پذیرش‌های ثبت‌شدهٔ قوانین</caption><thead><tr><th scope="col">شناسهٔ مشتری</th><th scope="col">نسخهٔ پذیرفته‌شده</th><th scope="col">زمان پذیرش (UTC)</th><th scope="col">زبان</th></tr></thead><tbody id="terms-consent-rows"></tbody></table></div>
+              <div class="empty-state compact" id="terms-consents-empty"><strong>پذیرشی ثبت نشده است</strong><p>ثبت‌نام عمومی بسته است، پس سوابقی وجود ندارد.</p></div>
             </section>
           </div>
         </section>

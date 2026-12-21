@@ -231,6 +231,60 @@ export function validateContentSettings(input) {
   return output;
 }
 
+// ---- Bilingual Terms of Service -------------------------------------------
+// Managed from the admin panel: a free re-writable draft, then immutable published versions. TERMS_TEXT_MAX matches
+// the length bound the page-content editor already uses and the CHECK in migration 0012, so one limit governs the
+// validator, the panel and the database.
+export const TERMS_TEXT_MAX = 20000;
+export const TERMS_VERSION_PATTERN = /^zarbang-terms-v[1-9][0-9]{0,3}$/;
+
+/** Terms text reuses the content-copy rules verbatim — the same invisible-character strip, the same line collapsing,
+ *  the same refusal of markup. This is not a second, looser validator. */
+export function validateTermsDraftText(value, language) {
+  if (!CONTENT_LANGUAGES.includes(language)) throw new HttpError(400, 'Unsupported terms language');
+  if (value != null && typeof value !== 'string') throw new HttpError(400, 'Terms ' + language + ' must be text');
+  return normalizeContentValue(value, { key: 'terms_' + language, max: TERMS_TEXT_MAX, multiline: true });
+}
+
+/** Both languages must be present and non-empty to publish; an empty Persian or English panel is never served. */
+export function validateTermsPublish(draft) {
+  if (!draft || typeof draft !== 'object' || Array.isArray(draft)) throw new HttpError(400, 'Terms draft must be an object');
+  const out = {};
+  for (const language of CONTENT_LANGUAGES) {
+    const text = validateTermsDraftText(draft[language], language);
+    if (!text) throw new HttpError(400, 'Terms ' + language + ' must not be empty before publishing');
+    out[language] = text;
+  }
+  return out;
+}
+
+export function validateTermsVersion(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!TERMS_VERSION_PATTERN.test(text)) throw new HttpError(400, 'Terms version is invalid');
+  return text;
+}
+
+export function validateTermsPublishRequest(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Terms publish request must be an object');
+  if (Object.keys(input).some((key) => key !== 'confirm')) throw new HttpError(400, 'Terms publish request contains unsupported fields');
+  if (input.confirm !== true) throw new HttpError(400, 'Publishing the terms requires explicit confirmation');
+  return { confirm: true };
+}
+
+/** Consent metadata read from the register form. A language is recorded only when it is one of the two real values
+ *  and is never guessed from a header; the version a client claims is validated for shape only, because the value
+ *  written to the customer row always comes from the server's own current version. */
+export function validateConsentLanguage(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim().toLowerCase();
+  return CONTENT_LANGUAGES.includes(text) ? text : null;
+}
+
+export function validateClaimedTermsVersion(value) {
+  if (value == null || value === '') return null;
+  return validateTermsVersion(value);
+}
+
 export function validateSettings(input) {
   const { phone, addressEn, addressFa } = validateContactSettings(input);
   const defaultGateway = requireString(input.defaultGateway, 'Default gateway', 1, 40);

@@ -10,8 +10,10 @@ import {
 import {
   constantTimeEqual, fromBase64Url, keyedHash, randomBytes, randomToken, toBase64Url
 } from './security.js';
+import { currentTermsVersion } from './terms-store.js';
 import {
-  HttpError, validateCustomerDisplayName, validatePassword, validateTermsAcceptance
+  HttpError, validateClaimedTermsVersion, validateConsentLanguage, validateCustomerDisplayName,
+  validatePassword, validateTermsAcceptance
 } from './validation.js';
 
 const encoder = new TextEncoder();
@@ -24,10 +26,10 @@ export const CUSTOMER_CSRF_MS = 10 * 60 * 1000;
 export const CUSTOMER_SESSION_COOKIE = '__Host-zarbang_customer_session';
 export const CUSTOMER_CSRF_COOKIE = '__Host-zarbang_customer_csrf';
 
-// Names the Terms of Service a customer agreed to. The text itself is the public site's rules page, which the
-// registration form links to; this identifier is what each consent row records. Changing the terms means bumping
-// this constant, so an older account keeps showing the version it actually accepted instead of being quietly
-// re-bound to new wording.
+// Fallback name for the Terms a customer agreed to, used only while nothing has been published from the admin
+// panel — which is the production state today. zarbang-terms-v1 is the shipped draft document at /terms/, and the
+// panel cannot produce it: publishing starts at v2. Once a version exists in terms_versions, that row is the truth
+// and this constant is unused, so an older account keeps showing the version it actually accepted.
 export const CUSTOMER_TERMS_VERSION = 'zarbang-terms-v1';
 
 const CUSTOMER_PASSWORD_SALT_BYTES = 16;
@@ -459,19 +461,51 @@ async function issueCustomerCsrf(env) {
   return response;
 }
 
+/** The Terms version the server considers current: the newest published row, or the shipped v1 draft while nothing
+ *  has been published. This is the only source of the value written to a consent row, so a client can never choose
+ *  which version it is recorded as having accepted. */
+export async function resolveTermsVersion(env) {
+  const current = await currentTermsVersion(env);
+  return current ? current.version : CUSTOMER_TERMS_VERSION;
+}
+
 // Read-only capability metadata for the account documents. It carries no personal data and no secret, so the UI
 // can hide registration affordances when that gate is closed while an older Worker without this route simply
 // keeps the markup it already had. The API still enforces every gate regardless of what the page renders.
-function customerConfig(env) {
+async function customerConfig(env) {
   return json({
     registrationEnabled: customerRegistrationEnabled(env),
-    termsVersion: CUSTOMER_TERMS_VERSION,
+    termsVersion: await resolveTermsVersion(env),
     languages: ['fa', 'en']
   });
 }
 
 function isDuplicateCustomerEmail(error) {
   return /UNIQUE constraint failed: customers\.email_normalized/i.test(String((error && error.message) || ''));
+}
+
+// Migration 0012 adds customers.terms_language, and a deployed database keeps its old shape until the owner applies
+// it. Code can therefore run against a database without the column, so every statement that names it has a fallback
+// that writes and reads the consent exactly as before instead of failing the request.
+function isMissingConsentColumn(error) {
+  const text = String((error && error.message) || '');
+  // SQLite reports an absent column two ways: "no such column" for a read and "has no column named" for an INSERT.
+  return /no such column|has no column named/i.test(text);
+}
+
+async function insertCustomerRecord(env, { id, email, passwordHash, now, displayName, termsVersion, termsLanguage }) {
+  try {
+    return await env.DB.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at,
+      display_name, terms_accepted_at, terms_version, terms_language)
+      VALUES (?, ?, ?, 'pending', ?, ?, NULL, ?, ?, ?, ?)`)
+      .bind(id, email, passwordHash, now, now, displayName, now, termsVersion, termsLanguage).run();
+  } catch (error) {
+    if (!isMissingConsentColumn(error)) throw error;
+    return await env.DB.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at,
+      display_name, terms_accepted_at, terms_version)
+      VALUES (?, ?, ?, 'pending', ?, ?, NULL, ?, ?, ?)`)
+      .bind(id, email, passwordHash, now, now, displayName, now, termsVersion).run();
+  }
 }
 
 async function registerCustomer(request, env) {
@@ -501,6 +535,19 @@ async function registerCustomer(request, env) {
   // Consent and the optional handle are validated alongside the credentials, before any database read, so a
   // rejected payload looks identical for an existing and a never-seen address and cannot be used to probe accounts.
   validateTermsAcceptance(body.termsAccepted);
+  // The version a customer accepted is decided here, from the database, and a version reported by the form is only
+  // ever a claim checked against it. A stale claim — the form was rendered before the owner published a new
+  // version — is rejected before the customer table is read at all, so it answers identically for a known and an
+  // unknown address and cannot be used to probe accounts. A client that reports nothing (a cached page from before
+  // this build) still gets the server's current version recorded, never its own label.
+  const termsVersion = await resolveTermsVersion(env);
+  const claimedVersion = validateClaimedTermsVersion(body.termsVersion);
+  if (claimedVersion !== null && claimedVersion !== termsVersion) {
+    throw new HttpError(409, 'The terms have been updated. Review them and accept the current version.');
+  }
+  // Which language the customer actually read. Recorded only when it is one of the two published languages; no
+  // header, cookie or default is used to guess it, so an older form leaves the field null.
+  const termsLanguage = validateConsentLanguage(body.language);
   const displayName = validateCustomerDisplayName(body.displayName);
 
   const existing = await env.DB.prepare('SELECT id FROM customers WHERE email_normalized = ? LIMIT 1').bind(email).first();
@@ -517,10 +564,7 @@ async function registerCustomer(request, env) {
   const passwordHash = await hashCustomerPassword(env, password);
   const id = randomToken(16);
   try {
-    await env.DB.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at,
-      display_name, terms_accepted_at, terms_version)
-      VALUES (?, ?, ?, 'pending', ?, ?, NULL, ?, ?, ?)`)
-      .bind(id, email, passwordHash, now, now, displayName, now, CUSTOMER_TERMS_VERSION).run();
+    await insertCustomerRecord(env, { id, email, passwordHash, now, displayName, termsVersion, termsLanguage });
   } catch (error) {
     if (isDuplicateCustomerEmail(error)) {
       await recordCustomerRegisterFailure(env, rateKey);
@@ -607,18 +651,30 @@ async function revokeCustomerSession(env, sessionId, now = Date.now()) {
   await env.DB.prepare('UPDATE customer_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').bind(now, sessionId).run();
 }
 
+// The consent columns a session read needs. terms_language only exists from migration 0012, so a database that has
+// not had it applied falls back to the previous statement rather than breaking sign-in.
+async function readCustomerSessionRow(env, tokenHash) {
+  const select = `SELECT s.id, s.customer_id, s.created_at, s.last_seen_at, s.absolute_expires_at, s.revoked_at,
+      c.email_normalized, c.status, c.email_verified_at, c.created_at AS customer_created_at, c.last_login_at,
+      c.display_name, c.terms_accepted_at, c.terms_version`;
+  const from = ` FROM customer_sessions AS s
+    JOIN customers AS c ON c.id = s.customer_id
+    WHERE s.token_hash = ? LIMIT 1`;
+  try {
+    return await env.DB.prepare(select + ', c.terms_language' + from).bind(tokenHash).first();
+  } catch (error) {
+    if (!isMissingConsentColumn(error)) throw error;
+    return await env.DB.prepare(select + from).bind(tokenHash).first();
+  }
+}
+
 // Guarded here as well as in handleCustomer so any future caller inherits the same fail-closed behavior.
 export async function getCustomerSession(request, env) {
   requireCustomerEnabled(env);
   const token = readCookies(request)[CUSTOMER_SESSION_COOKIE];
   if (!token || token.length > 120) return null;
   const tokenHash = await keyedHash(env.HASH_KEY, CUSTOMER_SESSION_NAMESPACE + token);
-  const row = await env.DB.prepare(`SELECT s.id, s.customer_id, s.created_at, s.last_seen_at, s.absolute_expires_at, s.revoked_at,
-      c.email_normalized, c.status, c.email_verified_at, c.created_at AS customer_created_at, c.last_login_at,
-      c.display_name, c.terms_accepted_at, c.terms_version
-    FROM customer_sessions AS s
-    JOIN customers AS c ON c.id = s.customer_id
-    WHERE s.token_hash = ? LIMIT 1`).bind(tokenHash).first();
+  const row = await readCustomerSessionRow(env, tokenHash);
   const now = Date.now();
   if (!row || row.revoked_at || row.absolute_expires_at <= now || now - row.last_seen_at > CUSTOMER_IDLE_MS) {
     if (row && !row.revoked_at) await revokeCustomerSession(env, row.id, now);
@@ -654,6 +710,7 @@ async function customerMe(request, env) {
     displayName: session.display_name || null,
     termsAcceptedAt: session.terms_accepted_at,
     termsVersion: session.terms_version || null,
+    termsLanguage: session.terms_language || null,
     sessionExpiresAt: session.absolute_expires_at
   });
 }
@@ -884,7 +941,7 @@ export async function handleCustomer(request, env, url) {
   const path = url.pathname;
   const method = request.method;
   if (method === 'GET' && path === '/api/customer/csrf') return issueCustomerCsrf(env);
-  if (method === 'GET' && path === '/api/customer/config') return customerConfig(env);
+  if (method === 'GET' && path === '/api/customer/config') return await customerConfig(env);
   if (method === 'POST' && path === '/api/customer/register') return registerCustomer(request, env);
   if (method === 'POST' && path === '/api/customer/login') return loginCustomer(request, env);
   if (method === 'POST' && path === '/api/customer/verify-email/request') return requestCustomerVerification(request, env);

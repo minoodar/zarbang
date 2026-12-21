@@ -12,6 +12,9 @@
   var rememberedEmail = '';
   var currentView = 'login';
   var registrationOpen = true;
+  // The Terms version the server is currently asking customers to accept, read from /api/customer/config. Empty
+  // until that route answers, which keeps the form usable against an older Worker that has no capability route.
+  var configTermsVersion = '';
   var noticeKey = '';
   var $ = function (id) { return document.getElementById(id); };
 
@@ -121,13 +124,14 @@
     });
   }
 
-  function submit(path, body, formId, errorId, done) {
+  function submit(path, body, formId, errorId, done, fail) {
     if (pending) return;
     hideError(errorId);
     pending = true;
     setBusy(formId, true);
     csrf().then(function () { return post(path, body); }).then(done).catch(function (error) {
       showError(errorId, error);
+      if (fail) fail(error);
     }).then(function () { pending = false; setBusy(formId, false); });
   }
 
@@ -221,14 +225,28 @@
       showErrorByKey('register-error', 'auth.error.terms');
       return;
     }
-    submit('/api/customer/register', {
-      email: email, password: password, displayName: displayName, termsAccepted: true
-    }, 'register-view', 'register-error', function () {
+    // The form reports what it displayed: the version it read from /api/customer/config and the language currently
+    // shown. Neither is trusted as the record — the server resolves the current version itself and rejects a stale
+    // claim with 409 — they only let it detect that the owner published between page load and submission.
+    var payload = {
+      email: email, password: password, displayName: displayName, termsAccepted: true,
+      language: I18n.getLanguage()
+    };
+    if (configTermsVersion) payload.termsVersion = configTermsVersion;
+    var attemptedVersion = configTermsVersion;
+    submit('/api/customer/register', payload, 'register-view', 'register-error', function () {
       rememberedEmail = email;
       $('register-password').value = '';
       $('register-confirm').value = '';
       showView('pending');
       window.history.replaceState(null, '', I18n.withLanguage('/account/pending'));
+    }, function (error) {
+      if (!error || error.status !== 409) return;
+      // A conflict may be an unrelated clash, so the specific message only appears once the capability route
+      // confirms the published version actually moved while this form was open.
+      loadCapabilities().then(function () {
+        if (configTermsVersion !== attemptedVersion) showErrorByKey('register-error', 'auth.error.termsUpdated');
+      });
     });
   });
 
@@ -269,6 +287,7 @@
       if (!response.ok) return null;
       return response.json().catch(function () { return null; });
     }).then(function (data) {
+      if (data && typeof data.termsVersion === 'string') configTermsVersion = data.termsVersion;
       // An older Worker has no capability route, so only an explicit false closes registration in the UI.
       if (data && data.registrationEnabled === false) {
         registrationOpen = false;

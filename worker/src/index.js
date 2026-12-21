@@ -8,11 +8,15 @@ import {
   requireOrigin, requireSessionCsrf, startLogin, validateSetupToken, cookie
 } from './auth.js';
 import { getGatewayAdapter, listGatewayAdapters } from './gateways/registry.js';
-import { handleCustomer } from './customer-auth.js';
+import { handleCustomer, CUSTOMER_TERMS_VERSION } from './customer-auth.js';
 import { customerSurfaceLive } from './customer-flags.js';
 import { drainCustomerEmailOutbox } from './customer-email.js';
 import { simulatorAdapter } from './gateways/simulator.js';
 import { toPublicProduct } from './public-catalog.js';
+import {
+  TERMS_CONSENT_LIMIT, currentTermsVersion, listTermsConsents, listTermsVersions, publishTermsDraft,
+  readTermsDraft, readTermsVersion, renderTermsDocument, restoreTermsVersion, saveTermsDraft
+} from './terms-store.js';
 import { CONTENT_LANGUAGES, CONTENT_SETTING_KEYS, contentSchema, filterContentMap } from './content-schema.js';
 import { ZIBAL_DOCS_VERIFIED } from './gateways/zibal.js';
 import {
@@ -23,7 +27,8 @@ import {
   HttpError, parseCsvCell, requireString, validateEntry, validateGateway,
   validateContactSettings, validateEnamadSettings, validateMarkdown, validatePageKey, validateProduct, validateSettings,
   validateAppearanceSettings, APPEARANCE_DEFAULTS, PUBLIC_LANGUAGES, PERSIAN_FONTS, ENGLISH_FONTS, validateContentSettings,
-  SITE_MODES, SITE_MODE_DEFAULT, validateSiteMode, validateSiteModeRequest
+  SITE_MODES, SITE_MODE_DEFAULT, validateSiteMode, validateSiteModeRequest,
+  TERMS_TEXT_MAX, validateTermsPublishRequest, validateTermsVersion
 } from './validation.js';
 
 const SECURITY_HEADERS = {
@@ -660,6 +665,68 @@ async function handleAdmin(request, env, url, session) {
     const after = await readSiteMode(env);
     return json(Object.assign(siteModePayload(after), { previousMode: before.mode, changed: before.mode !== after.mode }));
   }
+  // Bilingual Terms of Service. Editing and publishing are separate, explicit actions: the draft lives in
+  // site_settings and can be saved as often as the owner likes without touching what customers see; publishing
+  // copies the stored draft into a new immutable row of terms_versions. Every route here sits behind the same
+  // Origin + CSRF + admin-session gate as the rest of /api/admin/*, and no unauthenticated path can reach them.
+  if (method === 'GET' && path === '/api/admin/terms') {
+    // The draft lives in site_settings and is always readable; the published-version table needs migration 0012, which
+    // is an owner action. Reporting it as a state instead of failing the whole route lets the owner prepare the text
+    // before the table exists, while publish and restore still refuse at their own endpoints.
+    const draft = await readTermsDraft(env);
+    let versions = [], current = null, storage = { available: true, error: null };
+    try {
+      versions = await listTermsVersions(env);
+      current = await currentTermsVersion(env);
+    } catch (error) {
+      storage = { available: false, error: error instanceof HttpError ? error.message : 'Terms version storage is unavailable' };
+    }
+    return json({
+      draft,
+      versions: versions.slice().reverse(),
+      current: current ? current.version : null,
+      publishedAt: current ? current.publishedAt : null,
+      storage: storage,
+      fallbackVersion: CUSTOMER_TERMS_VERSION,
+      languages: CONTENT_LANGUAGES.slice(),
+      textMax: TERMS_TEXT_MAX,
+      consentLimit: TERMS_CONSENT_LIMIT
+    });
+  }
+  if (method === 'PUT' && path === '/api/admin/terms/draft') {
+    // Larger than the default body cap on purpose: the draft is the full text of both languages, each allowed up to
+    // TERMS_TEXT_MAX code points, which is several times the 32 KiB a product or settings payload needs.
+    const body = await readJson(request, 192 * 1024);
+    const draft = await saveTermsDraft(env, body);
+    for (const language of CONTENT_LANGUAGES) {
+      if (Object.prototype.hasOwnProperty.call(body, language)) await auditAction(env, 'terms.draft.update', 'terms', 'terms_draft_' + language);
+    }
+    return json({ draft });
+  }
+  if (method === 'POST' && path === '/api/admin/terms/publish') {
+    validateTermsPublishRequest(await readJson(request));
+    const published = await publishTermsDraft(env);
+    await auditAction(env, 'terms.publish', 'terms', published.version);
+    return json({ version: published.version, publishedAt: published.publishedAt, faSha256: published.faSha256, enSha256: published.enSha256 });
+  }
+  if (method === 'GET' && path.startsWith('/api/admin/terms/versions/')) {
+    const version = await readTermsVersion(env, validateTermsVersion(decodeURIComponent(path.slice('/api/admin/terms/versions/'.length))));
+    if (!version) return json({ error: 'Terms version not found' }, 404);
+    return json({ version });
+  }
+  if (method === 'POST' && path.startsWith('/api/admin/terms/versions/') && path.endsWith('/restore')) {
+    validateTermsPublishRequest(await readJson(request));
+    const segment = path.slice('/api/admin/terms/versions/'.length, -'/restore'.length);
+    const restored = await restoreTermsVersion(env, validateTermsVersion(decodeURIComponent(segment)));
+    await auditAction(env, 'terms.restore', 'terms', restored.version);
+    return json({ version: restored.version, restoredFrom: restored.restoredFrom, publishedAt: restored.publishedAt });
+  }
+  if (method === 'GET' && path === '/api/admin/terms/consents') {
+    // Only what a consent record is: opaque customer id, the version, the UTC instant, the language. No email
+    // address, no display name, no session data — the panel must be able to answer "which version did this account
+    // accept" without becoming a customer export.
+    return json({ consents: await listTermsConsents(env), limit: TERMS_CONSENT_LIMIT });
+  }
   if (method === 'GET' && path === '/api/admin/gateways') return json({ gateways: await listGateways(env) });
   if (method === 'GET' && path === '/api/admin/enamad') {
     const enamad = await readEnamadSettings(env);
@@ -1121,6 +1188,24 @@ async function serveAssets(request, env) {
     const allowed = new Set(['/terms/terms.css', '/terms/terms.js']);
     const assetPath = path === '/terms/' ? '/terms/' : path;
     if (path !== '/terms/' && !allowed.has(assetPath)) return json({ error: 'Not found' }, 404);
+    // Once the owner has published, the text a customer is asked to accept is the published version stored in
+    // terms_versions, rendered from escaped plain text rather than from a file in the bundle. While nothing is
+    // published — the state of every deployed database today, and of any database that has not had migration 0012
+    // applied — the shipped draft document keeps being served byte-for-byte as before.
+    if (path === '/terms/') {
+      const current = await currentTermsVersion(env);
+      if (current) {
+        const published = await readTermsVersion(env, current.version);
+        const rendered = new Response(renderTermsDocument(published), {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
+        });
+        // Publishing a version is an editorial act, not the owner's legal acceptance, so the crawl policy still
+        // follows TERMS_IS_DRAFT rather than the existence of a row.
+        if (TERMS_IS_DRAFT) rendered.headers.set('X-Robots-Tag', 'noindex, follow');
+        return rendered;
+      }
+    }
     const asset = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), request));
     const response = new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers: new Headers(asset.headers) });
     // "Follow" keeps the links out of the closed shop crawlable; "noindex" keeps unfinished legal text out of the
