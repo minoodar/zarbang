@@ -224,6 +224,13 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 #panel-status .form-actions{flex-wrap:wrap}
 #panel-status .security-hint{margin:0;padding:11px 13px;border:1px solid #3a3550;border-radius:10px;background:rgba(91,81,133,.11);color:#9aa3b3;font-size:10px;line-height:1.9}
 @media(max-width:700px){#panel-status .settings-card{padding:15px}#panel-status .mode-option{min-height:56px;padding:11px 12px}}
+/* Read-only email outbox counts: one card spanning the status grid, so the table never squeezes its own columns. */
+#panel-status .outbox-card{grid-column:1/-1}
+#panel-status .outbox-table{min-width:520px}
+#panel-status .outbox-table th,#panel-status .outbox-table td{text-align:start}
+#panel-status .outbox-table .outbox-count{text-align:center;font-variant-numeric:tabular-nums}
+#panel-status .outbox-table .outbox-total{color:#dfe3e9;font-weight:600}
+#panel-status .outbox-table tr.is-idle td{color:#79828f}
 /* Public appearance controls and optional bilingual product fields. */
 #panel-settings .appearance-card{grid-column:1/-1}
 #panel-settings .appearance-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 15px}

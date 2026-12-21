@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import worker from '../worker/src/index.js';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { createSession } from '../worker/src/auth.js';
-import { CUSTOMER_CSRF_COOKIE } from '../worker/src/customer-auth.js';
+import { CUSTOMER_CSRF_COOKIE, hashCustomerPassword } from '../worker/src/customer-auth.js';
 import { TERMS_CONSENT_LIMIT, TERMS_DRAFT_KEYS, hashTermsText, renderTermsDocument, termsBodyHtml } from '../worker/src/terms-store.js';
 
 const root = 'https://zarbang.test';
@@ -350,6 +350,42 @@ test('the server decides which version a customer accepts and never trusts the b
   } finally { db.close(); }
 });
 
+// Audit item 14: the shipped draft name is reserved as "not published", so it cannot be turned into a consent
+// target by anything — not a deploy, not a migration, and not a hand-written row. This drives the worst local case:
+// a terms_versions row whose version is exactly zarbang-terms-v1, which the real publish path can never produce.
+test('a row that claims the reserved draft name still does not license registration', async () => {
+  const { env, db } = createEnv();
+  const session = await adminSession(env);
+  try {
+    await seedDraft(env, db);
+    const [faSha, enSha] = await Promise.all([hashTermsText('متن جعلی'), hashTermsText('Forged body')]);
+    db.prepare('INSERT INTO terms_versions(version, fa_text, en_text, fa_sha256, en_sha256, published_at, created_at, restored_from)'
+      + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('zarbang-terms-v1', 'متن جعلی', 'Forged body', faSha, enSha, 1700000000000, 1700000000000, null);
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM terms_versions').get().c, 1);
+
+    assert.equal((await customerConfig(env)).payload.termsVersion, null,
+      'the reserved name is never advertised as something a visitor is accepting');
+    assert.equal((await adminTerms(env, { session })).payload.consentTarget, null);
+
+    const blocked = await register(env, { email: 'forged@example.test', password: 'a-strong-customer-password', termsAccepted: true, language: 'fa' });
+    assert.equal(blocked.status, 503, 'a row named v1 is not a publication event');
+    assert.deepEqual(blocked.body, { error: 'Terms publication is required before accounts can be created' });
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM customers').get().c, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM customer_email_outbox').get().c, 0);
+    assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, 0);
+
+    // Once a real version exists the reserved name cannot be used as a claim either: the server decides, and a
+    // browser that asks to consent to v1 is refused rather than quietly recorded against the forged row.
+    assert.equal((await publish(env, session)).payload.version, 'zarbang-terms-v2');
+    const claimed = await register(env, { email: 'claim-v1@example.test', password: 'a-strong-customer-password', termsAccepted: true, termsVersion: 'zarbang-terms-v1' });
+    assert.equal(claimed.status, 409, 'consent to the reserved draft name cannot be manufactured');
+    assert.equal(db.prepare("SELECT COUNT(*) c FROM customers WHERE email_normalized = 'claim-v1@example.test'").get().c, 0);
+    const real = await register(env, { email: 'claim-v2@example.test', password: 'a-strong-customer-password', termsAccepted: true });
+    assert.equal(real.status, 200);
+    assert.equal(customerRow(db, 'claim-v2@example.test').terms_version, 'zarbang-terms-v2');
+  } finally { db.close(); }
+});
+
 test('acceptance requires an explicit unchecked-off box and records nothing without it', async () => {
   const { env, db } = createEnv();
   const session = await adminSession(env);
@@ -408,7 +444,7 @@ test('the consent history is admin-only and free of personal data', async () => 
   } finally { db.close(); }
 });
 
-test('a database without the terms migration behaves exactly as it did before this feature', async () => {
+test('a database without the terms migration cannot record consent, and nothing else changes', async () => {
   const { env, db } = createEnv({ withTermsMigration: false });
   const session = await adminSession(env);
   try {
@@ -419,9 +455,11 @@ test('a database without the terms migration behaves exactly as it did before th
     assert.ok(doc.text.includes('zarbang-terms-v1'));
     assert.equal(doc.headers.get('X-Robots-Tag'), 'noindex, follow');
 
+    // Audit item 14: the draft name is no longer a consent target, so the capability endpoint reports "nothing
+    // published" instead of advertising a label that would record acceptance of freely editable text.
     assert.deepEqual((await customerConfig(env)).payload,
-      { registrationEnabled: true, termsVersion: 'zarbang-terms-v1', languages: ['fa', 'en'] },
-      'the fallback version is advertised so the form keeps working');
+      { registrationEnabled: true, termsVersion: null, languages: ['fa', 'en'] },
+      'config says nothing is published rather than offering the draft as the consent version');
 
     // The owner can still prepare the text; only publishing needs the table, and it says so plainly.
     const read = await adminTerms(env, { session });
@@ -430,19 +468,32 @@ test('a database without the terms migration behaves exactly as it did before th
     assert.match(read.payload.storage.error, /0012_terms_versions\.sql/);
     assert.deepEqual(read.payload.versions, []);
     assert.equal(read.payload.current, null);
+    assert.equal(read.payload.consentTarget, null, 'the panel is told there is no consent target to promise');
+    assert.equal(read.payload.fallbackVersion, 'zarbang-terms-v1', 'the draft label is still reported for what it is');
     assert.equal((await saveDraft(env, { fa: FA, en: EN }, session)).status, 200);
     assert.equal((await publish(env, session)).status, 503);
     assert.equal((await consents(env, session)).status, 503);
     assert.equal(db.prepare('SELECT COUNT(*) c FROM site_settings WHERE setting_key LIKE ?').get('terms_draft%').c, 2);
 
-    // And consent still records against the fallback, so an un-migrated database loses nothing.
+    // Registration is the surface that needs an immutable row. It refuses, and it refuses before its first write,
+    // so an un-migrated database cannot accumulate accounts whose consent names freely editable draft text.
     const result = await register(env, { email: 'legacy@example.test', password: 'a-strong-customer-password', termsAccepted: true, language: 'fa' });
-    assert.equal(result.status, 200);
-    assert.equal(customerRow(db, 'legacy@example.test', { withLanguage: false }).terms_version, 'zarbang-terms-v1');
+    assert.equal(result.status, 503, 'nothing published means there is nothing a customer may consent to');
+    assert.deepEqual(result.body, { error: 'Terms publication is required before accounts can be created' });
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM customers').get().c, 0, 'a refused registration writes no account');
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM customer_email_outbox').get().c, 0, 'a refused registration queues no mail');
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM customer_email_tokens').get().c, 0, 'a refused registration mints no token');
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM customer_rate_limits').get().c, 0, 'the gate runs before signup quota is spent');
+    assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, 0, 'nothing is delivered');
 
-    // Sign-in must keep working too: the session query names terms_language, which this schema does not have.
-    db.prepare("UPDATE customers SET status = 'active', email_verified_at = ?, terms_accepted_at = ?, terms_version = 'zarbang-terms-v1'"
-      + " WHERE email_normalized = 'legacy@example.test'").run(Date.now(), Date.now());
+    // Sign-in must keep working for accounts that predate this gate: the session query names terms_language, which
+    // this schema does not have, and a stored consent row is read back without being re-interpreted. The account is
+    // written directly, hashed by the same code path, because no API route can create one while nothing is published.
+    const legacyHash = await hashCustomerPassword(env, 'a-strong-customer-password');
+    db.prepare("INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at,"
+      + " email_verified_at, display_name, terms_accepted_at, terms_version)"
+      + " VALUES ('legacy-1', 'legacy@example.test', ?, 'active', ?, ?, NULL, ?, NULL, ?, 'zarbang-terms-v1')")
+      .run(legacyHash, Date.now() - 86400000, Date.now(), Date.now() - 86400000, Date.now() - 86400000);
     const csrfResponse = await worker.fetch(new Request(root + '/api/customer/csrf', { headers: { Origin: root } }), env);
     const pair = await csrfResponse.json();
     const csrfCookie = (csrfResponse.headers.getSetCookie() || [])

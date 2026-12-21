@@ -100,7 +100,7 @@
       if (selectedName === 'pages') loadAdminPages();
       if (selectedName === 'content') loadAdminContent();
       if (selectedName === 'terms') loadAdminTerms();
-      if (selectedName === 'status') loadAdminSiteMode();
+      if (selectedName === 'status') { loadAdminSiteMode(); loadAdminEmailOutbox(); }
       if (selectedName === 'enamad') loadAdminEnamad();
       if (selectedName === 'settings') loadAdminSettings();
       if (selectedName === 'security') loadAdminSessions();
@@ -170,6 +170,8 @@
     });
     var refreshSiteModeButton = document.getElementById('refresh-site-mode');
     if (refreshSiteModeButton) refreshSiteModeButton.addEventListener('click', function () { loadAdminSiteMode(true); });
+    var refreshOutboxButton = document.getElementById('refresh-email-outbox');
+    if (refreshOutboxButton) refreshOutboxButton.addEventListener('click', function () { loadAdminEmailOutbox(true); });
     var refreshTermsButton = document.getElementById('refresh-terms');
     if (refreshTermsButton) refreshTermsButton.addEventListener('click', function () { loadAdminTerms(true); });
     var saveTermsButton = document.getElementById('save-terms-draft');
@@ -1475,6 +1477,189 @@
     });
   }
 
+  /* Read-only email outbox counts (audit item 11). Everything on screen comes from grouped counts and one fixed
+     reason code: the endpoint selects no column that could hold an address, customer id, token, ciphertext or
+     message body, and this panel offers no action that sends, retries, cancels or deletes anything. Values are
+     re-checked here before they reach the document, so a hand-edited settings row or an unexpected status name is
+     dropped rather than printed. */
+  var adminOutboxCache = null;
+  var adminOutboxRequest = null;
+  var OUTBOX_STATUS_LABELS = {
+    pending: 'در انتظار تلاش',
+    processing: 'در حال تلاش',
+    accepted: 'تحویل‌شده',
+    failed: 'ناموفق',
+    expired: 'منقضی‌شده'
+  };
+  var OUTBOX_TEMPLATE_ORDER = ['verify_email', 'password_reset', 'password_changed'];
+  var OUTBOX_DRAIN_REASONS = {
+    'email-disabled': 'ارسال رایانامه در این محیط خاموش است؛ صندوق بررسی نشد',
+    'drain-failed': 'اجرا با خطا متوقف شد'
+  };
+
+  function outboxCount(value) {
+    var number = Number(value);
+    return isFinite(number) && number >= 0 ? Math.floor(number) : null;
+  }
+
+  function setOutboxStatus(text, isError) {
+    var status = document.getElementById('outbox-status');
+    if (!status) return;
+    status.textContent = text || '';
+    status.classList.toggle('is-error', Boolean(isError));
+  }
+
+  // The retry budget is shown because it is the number that explains a growing "failed" or "pending" column. It is
+  // read from the server's policy rather than typed into the panel, so the two cannot drift apart.
+  function outboxPolicyLine(policy) {
+    var attempts = outboxCount(policy && policy.maxAttempts);
+    var cap = Number(policy && policy.backoffCapMs);
+    if (attempts === null || !isFinite(cap) || cap <= 0) return '';
+    var span = cap >= 3600000 ? Math.round(cap / 3600000) + ' ساعت' : Math.round(cap / 60000) + ' دقیقه';
+    return ' سیاست تلاش: حداکثر ' + attempts + ' بار، با فاصلهٔ رشدی تا ' + span + '.';
+  }
+
+  function outboxDrainLine(drain) {
+    if (!drain || typeof drain !== 'object') return 'هنوز اجرای زمان‌بندی‌شده‌ای در این پایگاه داده ثبت نشده است.';
+    var when = typeof drain.at === 'number' && isFinite(drain.at) ? termsUtcLabel(drain.at) : '—';
+    if (drain.skipped === true) {
+      return 'آخرین اجرای زمان‌بندی‌شده (' + when + '): ' + (OUTBOX_DRAIN_REASONS[drain.reason] || 'بدون هیچ اقدامی');
+    }
+    var parts = [
+      'تحویل ' + (outboxCount(drain.delivered) || 0),
+      'تلاش مجدد ' + (outboxCount(drain.retried) || 0),
+      'به‌تعویق ' + (outboxCount(drain.deferred) || 0),
+      'ناموفق ' + (outboxCount(drain.failed) || 0),
+      'بدون تغییر ' + (outboxCount(drain.lost) || 0)
+    ];
+    return 'آخرین اجرای زمان‌بندی‌شده (' + when + '): ' + parts.join('، ') + '.';
+  }
+
+  function clearOutboxRows(body) {
+    if (!body) return;
+    while (body.firstChild) body.removeChild(body.firstChild);
+  }
+
+  function renderAdminEmailOutbox(payload) {
+    var outbox = payload && payload.outbox;
+    var wrap = document.getElementById('outbox-table-wrap');
+    var body = document.getElementById('outbox-rows');
+    var empty = document.getElementById('outbox-empty');
+    var emptyTitle = document.getElementById('outbox-empty-title');
+    var emptyNote = document.getElementById('outbox-empty-note');
+    var line = document.getElementById('outbox-drain');
+    clearOutboxRows(body);
+    if (line) line.textContent = outboxDrainLine(payload && payload.drain) + outboxPolicyLine(payload && payload.policy);
+    if (!outbox || typeof outbox !== 'object') {
+      if (wrap) wrap.hidden = true;
+      if (empty) empty.hidden = true;
+      setOutboxStatus('ساختار پاسخ صندوق معتبر نیست.', true);
+      return;
+    }
+    if (outbox.available !== true) {
+      if (wrap) wrap.hidden = true;
+      if (empty) empty.hidden = false;
+      if (emptyTitle) emptyTitle.textContent = 'صندوق رایانامه در این پایگاه داده وجود ندارد';
+      if (emptyNote) emptyNote.textContent = 'با اعمال مهاجرت‌های ۰۰۰۸ و ۰۰۰۹ روی پایگاه داده، همین‌جا شمارش‌ها دیده می‌شوند.';
+      setOutboxStatus(typeof outbox.reason === 'string' && outbox.reason
+        ? outbox.reason
+        : 'شمارش صندوق در دسترس نیست.', true);
+      return;
+    }
+    var totals = Object.create(null);
+    var order = [];
+    (Array.isArray(outbox.statuses) ? outbox.statuses : []).forEach(function (item) {
+      if (!item || !OUTBOX_STATUS_LABELS[item.status]) return;
+      var status = String(item.status);
+      var count = outboxCount(item.count);
+      if (totals[status] === undefined) order.push(status);
+      totals[status] = (totals[status] || 0) + (count === null ? 0 : count);
+    });
+    var cross = Object.create(null);
+    (Array.isArray(outbox.cells) ? outbox.cells : []).forEach(function (cell) {
+      if (!cell) return;
+      var count = outboxCount(cell.count);
+      if (count === null) return;
+      var status = String(cell.status), template = String(cell.template);
+      if (totals[status] === undefined || OUTBOX_TEMPLATE_ORDER.indexOf(template) < 0) return;
+      var key = status + '|' + template;
+      cross[key] = (cross[key] || 0) + count;
+    });
+    var total = 0;
+    order.forEach(function (status) { total += totals[status]; });
+    if (total === 0 || !order.length) {
+      if (wrap) wrap.hidden = true;
+      if (empty) empty.hidden = false;
+      if (emptyTitle) emptyTitle.textContent = 'هیچ پیامی در صندوق نیست';
+      if (emptyNote) emptyNote.textContent = 'صندوق خالی است؛ شمارش‌ها پس از اولین ثبت‌نام تازه می‌شوند.';
+      setOutboxStatus('صندوق رایانامه خالی است.', false);
+      return;
+    }
+    if (empty) empty.hidden = true;
+    if (wrap) wrap.hidden = false;
+    order.forEach(function (status) {
+      var row = document.createElement('tr');
+      if (totals[status] === 0) row.className = 'is-idle';
+      var label = document.createElement('th');
+      label.scope = 'row';
+      label.textContent = OUTBOX_STATUS_LABELS[status];
+      row.appendChild(label);
+      OUTBOX_TEMPLATE_ORDER.forEach(function (template) {
+        var cell = document.createElement('td');
+        cell.className = 'outbox-count';
+        cell.dir = 'ltr';
+        cell.textContent = String(cross[status + '|' + template] || 0);
+        row.appendChild(cell);
+      });
+      var sum = document.createElement('td');
+      sum.className = 'outbox-count outbox-total';
+      sum.dir = 'ltr';
+      sum.textContent = String(totals[status]);
+      row.appendChild(sum);
+      if (body) body.appendChild(row);
+    });
+    var queued = (totals.pending || 0) + (totals.processing || 0);
+    var failed = (totals.failed || 0) + (totals.expired || 0);
+    setOutboxStatus('مجموع ' + total + ' پیام'
+      + (queued ? ' — ' + queued + ' پیام هنوز در انتظار ارسال است' : '')
+      + (failed ? ' — ' + failed + ' پیام به وضعیت پایان رسید' : '') + '.', failed > 0);
+  }
+
+  function loadAdminEmailOutbox(force) {
+    if (adminOutboxCache && !force) {
+      renderAdminEmailOutbox(adminOutboxCache);
+      return Promise.resolve(adminOutboxCache);
+    }
+    if (adminOutboxRequest) return adminOutboxRequest;
+    var button = document.getElementById('refresh-email-outbox');
+    if (button) { button.disabled = true; button.setAttribute('aria-busy', 'true'); }
+    setOutboxStatus('در حال خواندن شمارش صندوق…', false);
+    adminOutboxRequest = adminSessionReady.then(function () {
+      return api('/api/admin/email-outbox');
+    }).then(function (data) {
+      if (!data || !data.outbox) throw new Error('ساختار پاسخ صندوق معتبر نیست.');
+      adminOutboxCache = data;
+      renderAdminEmailOutbox(data);
+      return data;
+    }, function (error) {
+      adminOutboxCache = null;
+      setOutboxStatus(error.message || 'دریافت شمارش صندوق انجام نشد.', true);
+      throw error;
+    }).then(function (data) {
+      adminOutboxRequest = null;
+      if (button) { button.disabled = false; button.removeAttribute('aria-busy'); }
+      return data;
+    }, function (error) {
+      adminOutboxRequest = null;
+      if (button) { button.disabled = false; button.removeAttribute('aria-busy'); }
+      throw error;
+    });
+    // A tab activation nobody is watching must not surface as an unhandled rejection; the status line already
+    // reports the failure, and callers that do chain handlers still receive the error.
+    adminOutboxRequest.catch(function () {});
+    return adminOutboxRequest;
+  }
+
   /* Bilingual Terms of Service. Draft and publish are deliberately separate actions: saving a draft changes nothing a
      customer can see, and publishing is refused while unsaved edits exist so the text that goes live is always the
      text that was actually stored. Published versions are immutable at the database, so "restore" publishes the old
@@ -1660,11 +1845,13 @@
     }
     var note = document.getElementById('terms-current-note');
     if (note) {
+      // The consent target is not the same fact as "what /terms/ shows": the shipped draft file stays reachable while
+      // nothing is published, but it is no longer a version a registration may record, so the note must not promise it.
       note.textContent = !storageAvailable
         ? (state.storage.error || 'دادهٔ نسخه‌ها در دسترس نیست') + ' تا این مهاجرت اعمال نشود، پیش‌نویس را می‌توانید ذخیره کنید ولی انتشار ممکن نیست.'
-        : (state.current
-          ? 'صفحهٔ /terms/ همین متن را نمایش می‌دهد و ثبت‌نام همین نسخه را ثبت می‌کند. ویرایش پیش‌نویس تا زمان انتشار روی آن تأثیری ندارد.'
-          : 'تا اولین انتشار، صفحهٔ قوانین همان پیش‌نویس فایل را نشان می‌دهد و پذیرش با نام ' + state.fallbackVersion + ' ثبت می‌شود.');
+        : (state.consentTarget
+          ? 'صفحهٔ /terms/ همین متن را نمایش می‌دهد و ثبت‌نام نسخهٔ ' + state.consentTarget + ' را به‌عنوان پذیرش ثبت می‌کند. ویرایش پیش‌نویس تا زمان انتشار روی آن تأثیری ندارد.'
+          : 'تا اولین انتشار، ثبت‌نام با خطای ۵۰۳ متوقف می‌شود و هیچ پذیرشی ثبت نمی‌شود؛ صفحهٔ قوانین همچنان همان پیش‌نویس فایل را نشان می‌دهد.');
     }
     var draftNote = document.getElementById('terms-draft-note');
     if (draftNote) {

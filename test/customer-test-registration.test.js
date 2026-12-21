@@ -2,7 +2,7 @@
 // Local-only: in-memory SQLite, EMAIL_MODE=stub, no network, no provider, no real mailbox.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../worker/src/index.js';
@@ -19,10 +19,25 @@ const storeMigrationSql = await Promise.all((await readdir(storeMigrationUrl)).f
   .map(async (name) => readFile(new URL(name, storeMigrationUrl), 'utf8')));
 
 // A `null` argument means the key is absent from the environment, which is the state production is in today.
-function createEnv({ registration = false, testSwitch = 'true', testEmails = listed } = {}) {
+// A `terms` fixture is a precondition of registration now: consent may only name a published, immutable version,
+// and with no such row the route refuses with 503 (audit item 14). `terms: false` reproduces production's state.
+const PUBLISHED_TERMS_VERSION = 'zarbang-terms-v2';
+
+function publishTerms(db, version = PUBLISHED_TERMS_VERSION) {
+  const sha = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+  const fa = 'متن آزمایشی قوانین زربانگ';
+  const en = 'Test terms text for the controlled registration suite.';
+  const now = Date.now();
+  db.prepare('INSERT INTO terms_versions(version, fa_text, en_text, fa_sha256, en_sha256, published_at, created_at, restored_from)'
+    + ' VALUES (?, ?, ?, ?, ?, ?, ?, NULL)')
+    .run(version, fa, en, sha(fa), sha(en), now, now);
+}
+
+function createEnv({ registration = false, testSwitch = 'true', testEmails = listed, terms = true } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (const sql of storeMigrationSql) db.exec(sql);
+  if (terms) publishTerms(db);
   const env = {
     DB: createSqliteD1(db),
     HASH_KEY: 'customer-test-hash-key-0123456789abcdef',
@@ -103,7 +118,7 @@ test('test-only admission registers the allowlisted address while public registr
   assert.equal(customerRegistrationEnabled(env), false, 'the public registration flag stays closed');
   assert.equal(customerTestRegistrationEnabled(env), true);
   const config = await worker.fetch(request('/api/customer/config'), env);
-  assert.deepEqual(await config.json(), { registrationEnabled: false, termsVersion: 'zarbang-terms-v1', languages: ['fa', 'en'] },
+  assert.deepEqual(await config.json(), { registrationEnabled: false, termsVersion: PUBLISHED_TERMS_VERSION, languages: ['fa', 'en'] },
     'the visitor-facing config must keep advertising registration as closed');
   assert.equal((await register(env, listed)).response.status, 200);
   const row = db.prepare('SELECT status, email_verified_at, display_name FROM customers').get();

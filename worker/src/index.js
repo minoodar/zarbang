@@ -8,9 +8,9 @@ import {
   requireOrigin, requireSessionCsrf, startLogin, validateSetupToken, cookie
 } from './auth.js';
 import { getGatewayAdapter, listGatewayAdapters } from './gateways/registry.js';
-import { handleCustomer, CUSTOMER_TERMS_VERSION } from './customer-auth.js';
+import { handleCustomer, CUSTOMER_TERMS_VERSION, publishedTermsVersion } from './customer-auth.js';
 import { customerSurfaceLive } from './customer-flags.js';
-import { drainCustomerEmailOutbox } from './customer-email.js';
+import { drainCustomerEmailOutbox, EMAIL_OUTBOX_POLICY, readEmailDrainSummary, summarizeCustomerEmailOutbox } from './customer-email.js';
 import { simulatorAdapter } from './gateways/simulator.js';
 import { toPublicProduct } from './public-catalog.js';
 import {
@@ -688,6 +688,10 @@ async function handleAdmin(request, env, url, session) {
       publishedAt: current ? current.publishedAt : null,
       storage: storage,
       fallbackVersion: CUSTOMER_TERMS_VERSION,
+      // What a registration would record as consent today, or null when it would refuse with 503. Separate from
+      // fallbackVersion on purpose: the shipped draft file is still what /terms/ serves, but it is no longer a
+      // consent target, and the panel must not tell the owner that accounts are accepting it.
+      consentTarget: await publishedTermsVersion(env),
       languages: CONTENT_LANGUAGES.slice(),
       textMax: TERMS_TEXT_MAX,
       consentLimit: TERMS_CONSENT_LIMIT
@@ -726,6 +730,20 @@ async function handleAdmin(request, env, url, session) {
     // address, no display name, no session data — the panel must be able to answer "which version did this account
     // accept" without becoming a customer export.
     return json({ consents: await listTermsConsents(env), limit: TERMS_CONSENT_LIMIT });
+  }
+  // Read-only view of the customer email outbox (audit item 11). The owner needs to answer "is anything stuck, and
+  // how much" without platform logs, and the answer is counts: by status, by template, and the crossing of the two,
+  // plus the record of the last scheduled drain. There is deliberately no POST/PUT/DELETE counterpart on this path
+  // and no sibling that drains, retries, resends or deletes a message — a manual resend would need its own owner
+  // approval and an audit trail, so the panel reports and never acts. summarizeCustomerEmailOutbox selects no
+  // column that could hold an address, customer id, token, ciphertext or body, so no response shape of this route
+  // carries customer content, and it stays behind the same admin-session gate as every other /api/admin/* read.
+  if (method === 'GET' && path === '/api/admin/email-outbox') {
+    return json({
+      outbox: await summarizeCustomerEmailOutbox(env),
+      drain: await readEmailDrainSummary(env),
+      policy: EMAIL_OUTBOX_POLICY
+    });
   }
   if (method === 'GET' && path === '/api/admin/gateways') return json({ gateways: await listGateways(env) });
   if (method === 'GET' && path === '/api/admin/enamad') {

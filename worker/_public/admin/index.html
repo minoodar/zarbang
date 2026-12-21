@@ -201,6 +201,15 @@
               <div class="form-actions"><button class="button button-primary" type="button" id="apply-site-mode">اعمال وضعیت</button><a class="button button-muted" href="https://zarbang.ir/" target="_blank" rel="noopener noreferrer">دیدن سایت عمومی</a><a class="button button-muted" href="https://preview.zarbang.ir" target="_blank" rel="noopener noreferrer" title="پیش‌نمایش خصوصی سایت — فقط با Cloudflare Access · Private site preview, authenticated by Cloudflare Access">پیش‌نمایش خصوصی سایت<span lang="en"> · Private site preview</span></a><a class="button button-muted" href="/terms/" target="_blank" rel="noopener noreferrer">صفحهٔ قوانین</a></div>
               <p class="security-hint">تغییر این وضعیت هیچ حساب کاربری، ثبت‌نام، رایانامه، مزایده یا پرداختی را فعال نمی‌کند، ورود مدیر را در هیچ حالتی نمی‌بندد و صفحهٔ قوانین را از دسترس خارج نمی‌کند.</p>
             </section>
+            <section class="surface settings-card outbox-card" aria-labelledby="outbox-title">
+              <div class="section-heading"><div><h2 id="outbox-title">صندوق رایانامهٔ مشتریان</h2><p class="muted">فقط شمارش پیام‌ها. هیچ نشانی، شناسهٔ مشتری، توکن، متن پیام یا متن رمزگذاری‌شده در این بخش نمایش داده نمی‌شود.</p></div><span class="settings-icon" aria-hidden="true">✉</span></div>
+              <p class="mode-status" id="outbox-status" role="status" aria-live="polite">در حال خواندن…</p>
+              <div class="table-wrap" id="outbox-table-wrap" hidden><table class="outbox-table"><caption class="visually-hidden">شمارش پیام‌های صندوق بر پایهٔ وضعیت و قالب</caption><thead><tr><th scope="col">وضعیت</th><th scope="col">تأیید رایانامه</th><th scope="col">بازیابی گذرواژه</th><th scope="col">گذرواژه تغییر کرد</th><th scope="col">مجموع</th></tr></thead><tbody id="outbox-rows"></tbody></table></div>
+              <div class="empty-state compact" id="outbox-empty" hidden><strong id="outbox-empty-title">هیچ پیامی در صندوق نیست</strong><p id="outbox-empty-note">صندوق خالی است؛ شمارش‌ها پس از اولین ثبت‌نام تازه می‌شوند.</p></div>
+              <p class="mode-since" id="outbox-drain">—</p>
+              <div class="form-actions"><button class="button button-subtle" type="button" id="refresh-email-outbox">تازه‌سازی شمارش</button></div>
+              <p class="security-hint">این بخش فقط می‌خواند؛ هیچ دکمهٔ ارسال دوباره، تلاش مجدد، لغو یا حذف پیام وجود ندارد. پیام‌ها فقط در اجرای زمان‌بندی‌شدهٔ صندوق (Cron) تلاش می‌شوند و فعال‌سازی آن یک اقدام جداگانهٔ مالک است.</p>
+            </section>
           </div>
         </section>
 
