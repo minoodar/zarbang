@@ -769,7 +769,7 @@ test('the admin status tab drives the confirmed API and inherits the panel secur
   assert.equal(/<script(?![^>]*\bsrc=)/.test(html), false, 'the CSP forbids inline script in the panel document');
   assert.equal(html.includes('<style'), false, 'the CSP forbids inline styles in the panel document');
   assert.equal(/\son(click|change|input|submit)=/.test(html), false, 'the CSP forbids inline handlers in the panel document');
-  assert.match(script, /if \(selectedName === 'status'\) loadAdminSiteMode\(\)/, 'the panel loads the stored mode when the tab opens');
+  assert.match(script, /if \(selectedName === 'status'\) \{ loadAdminSiteMode\(\); loadAdminEmailOutbox\(\); \}/, 'the panel loads the stored mode and the outbox counts when the tab opens');
   assert.match(script, /typeof window\.confirm === 'function' && !window\.confirm\(/, 'a switch needs a second look, like every state-changing admin action');
   assert.match(script, /api\('\/api\/admin\/site-mode', \{ method: 'PUT', body: \{ mode: mode, confirm: true \} \}\)/, 'the panel sends the confirmed PUT and nothing else');
   assert.match(script, /aria-busy/, 'the button shows a busy state so a double click cannot resend');

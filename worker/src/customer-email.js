@@ -16,13 +16,43 @@ export const CUSTOMER_RESET_TTL_MS = 30 * 60 * 1000;            // password reco
 export const CUSTOMER_EMAIL_TOKEN_BYTES = 32;                   // >= 32 cryptographically random bytes
 
 const EMAIL_OUTBOX_LEASE_MS = 5 * 60 * 1000;
-const EMAIL_OUTBOX_BACKOFF_MS = 60 * 1000;
+const EMAIL_OUTBOX_BACKOFF_MS = 60 * 1000;                    // first retry waits one minute
+const EMAIL_OUTBOX_BACKOFF_CAP_MS = 4 * 60 * 60 * 1000;       // and no longer than four hours between attempts
 const EMAIL_OUTBOX_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const EMAIL_OUTBOX_MAX_ATTEMPTS = 8;
 const EMAIL_OUTBOX_BATCH = 25;
 const TOKEN_PATTERNS = { verify_email: /^verify_email$/, password_reset: /^password_reset$/ };
 const TEMPLATE_PATTERNS = /^verify_email$|^password_reset$|^password_changed$/;
 const LINK_PATHS = Object.freeze({ verify_email: '/account/verify', password_reset: '/account/reset' });
+
+// The status and template domains are fixed by the outbox table's CHECK constraints (migrations 0008 and 0009).
+// They are named here so the operator summary always reports every bucket, including the empty ones: a count that
+// is absent and a count of zero have to stay distinguishable on screen.
+export const EMAIL_OUTBOX_STATUSES = Object.freeze(['pending', 'processing', 'accepted', 'failed', 'expired']);
+export const EMAIL_OUTBOX_TEMPLATES = Object.freeze(['verify_email', 'password_reset', 'password_changed']);
+
+// The latest scheduled() drain result, kept as one settings row so the operator can see whether the schedule is
+// running at all. The value holds counters and a fixed reason code only — never an address, customer id, token or
+// payload — so it is safe to read back through the admin surface.
+export const EMAIL_DRAIN_SETTING_KEY = 'email_drain_last';
+export const EMAIL_DRAIN_REASONS = Object.freeze(['email-disabled', 'drain-failed']);
+const OUTBOX_MISSING_TABLE = 'Customer email outbox is unavailable; migrations 0008_customer_email_auth.sql and 0009_customer_email_hardening.sql have not been applied';
+
+// Exponential backoff, doubling from the 60-second base up to the four-hour cap, which attempt nine already
+// reaches. A flat 60-second wait burns the whole eight-attempt budget in about seven minutes, so a provider outage
+// of any length retired every queued message while its link was still valid for most of a day. These eight waits
+// instead carry a row through roughly the first four hours of an outage.
+export function outboxBackoffMs(attempts) {
+  const raw = Number(attempts);
+  const exponent = Number.isSafeInteger(raw) ? Math.min(20, Math.max(0, raw - 1)) : 0;
+  return Math.min(EMAIL_OUTBOX_BACKOFF_CAP_MS, EMAIL_OUTBOX_BACKOFF_MS * Math.pow(2, exponent));
+}
+
+// A retry is never scheduled past the row's own death: the age sweep would only expire it at the next run.
+function nextAttemptAt(row, now, delayMs) {
+  const deadline = (Number(row && row.created_at) || now) + EMAIL_OUTBOX_MAX_AGE_MS;
+  return Math.min(now + delayMs, deadline);
+}
 
 // Subquery resolving to the customer that owns the token this very operation consumed. Dependent writes key off
 // consumed_by so a lost single-use race updates zero rows instead of mutating another operation's outcome.
@@ -189,8 +219,9 @@ export async function queueCustomerEmail(env, { customerId, template, idempotenc
 // Hand one decrypted message to the adapter selected for this environment. The outbox owns retries and the row
 // keeps its stable idempotency_key, which the adapter may use for provider-side deduplication; that is why this
 // call may happen more than once per row and adapters must tolerate it. An adapter may set error.permanent = true
-// for a fault that retrying cannot fix; the outbox retires that row immediately. The local stub's hook/sink seam
-// is what the retry and lease-expiry tests drive.
+// when this exact row can never be delivered (the outbox retires it) or error.transport = true when the transport
+// itself is refusing everything and the owner can repair it (the outbox keeps the message and backs off). The
+// local stub's hook/sink seam is what the retry and lease-expiry tests drive.
 async function deliverViaAdapter(env, adapter, message, row) {
   return adapter.send(env, message, row);
 }
@@ -211,19 +242,25 @@ export async function decryptEmailPayload(env, row) {
 // That is precisely why every row carries a stable idempotency_key: a provider that supports idempotency keys
 // (approved in a later stage) should be handed this same value so a redelivery after a crash deduplicates at the
 // provider instead of sending twice. The local stub is idempotent by construction and contacts nothing.
+//
+// Terminal states are never relabelled. A row retired as 'failed' keeps reporting 'failed' for as long as it
+// exists, because 'failed' and 'expired' answer two different operational questions — "the transport refused this
+// message" versus "nobody used the link in time" — and overwriting the first with the second makes a customer who
+// never received a link indistinguishable from one who ignored it. Only the ciphertext is erased either way.
 export async function processCustomerEmailOutbox(env, { now = Date.now(), limit = EMAIL_OUTBOX_BATCH } = {}) {
   if (!customerEmailEnabled(env)) throw new HttpError(404, 'Not found');
   const adapter = requireEmailAdapter(env);
   requireOutboxLimit(limit);
   // 1) Age-expire every still-queued row past the maximum age, INCLUDING stale 'processing' rows left behind by
-  //    a worker that died inside its lease, so cleanup stays bounded and nothing is retried forever.
+  //    a worker that died inside its lease, so cleanup stays bounded and nothing is retried forever. Rows that
+  //    already reached the terminal 'failed' state are left alone: see the note above.
   await env.DB.prepare(`UPDATE customer_email_outbox SET status = 'expired', encrypted_payload = '', lease_until = NULL
-    WHERE status IN ('pending', 'processing', 'failed') AND created_at < ?`).bind(now - EMAIL_OUTBOX_MAX_AGE_MS).run();
+    WHERE status IN ('pending', 'processing') AND created_at < ?`).bind(now - EMAIL_OUTBOX_MAX_AGE_MS).run();
 
   // 2) Retire any queued message whose underlying token is no longer deliverable (expired, consumed, superseded
   //    or removed). Tokenless notices such as password_changed carry a NULL token_hash and are never retired here.
   await env.DB.prepare(`UPDATE customer_email_outbox SET status = 'expired', encrypted_payload = '', lease_until = NULL
-    WHERE status IN ('pending', 'processing', 'failed') AND token_hash IS NOT NULL
+    WHERE status IN ('pending', 'processing') AND token_hash IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM customer_email_tokens t
         WHERE t.token_hash = customer_email_outbox.token_hash AND t.consumed_at IS NULL AND t.expires_at > ?)`).bind(now).run();
 
@@ -235,9 +272,13 @@ export async function processCustomerEmailOutbox(env, { now = Date.now(), limit 
         WHERE t.token_hash = o.token_hash AND t.consumed_at IS NULL AND t.expires_at > ?))
     ORDER BY o.next_attempt_at ASC, o.created_at ASC LIMIT ?`).bind(now, now, now, limit).all();
 
+  // Every counter below is incremented only when the UPDATE that earns it actually changed the row, so a lease
+  // lost to another worker or a sweep can never be reported as work this run performed.
   let delivered = 0;
   let retried = 0;
+  let deferred = 0;
   let failed = 0;
+  let lost = 0;
   for (const candidate of (due && due.results) || []) {
     const leaseUntil = now + EMAIL_OUTBOX_LEASE_MS;
     // Atomic claim: only a still-due pending row, or a processing row whose lease already expired, is taken.
@@ -245,11 +286,11 @@ export async function processCustomerEmailOutbox(env, { now = Date.now(), limit 
     const claim = await env.DB.prepare(`UPDATE customer_email_outbox SET status = 'processing', lease_until = ?, attempt_count = attempt_count + 1
       WHERE id = ? AND ((status = 'pending' AND next_attempt_at <= ?) OR (status = 'processing' AND lease_until <= ?))`)
       .bind(leaseUntil, candidate.id, now, now).run();
-    if (!claim || !claim.meta || Number(claim.meta.changes) !== 1) continue;
+    if (!changedRows(claim)) continue;
 
     const row = await env.DB.prepare('SELECT id, customer_id, template, encrypted_payload, encryption_key_version, attempt_count, idempotency_key, created_at FROM customer_email_outbox WHERE id = ?')
       .bind(candidate.id).first();
-    if (!row) continue;
+    if (!row) { lost += 1; continue; }
 
     // A still-leased or decryptable failure that exceeds the retry budget is retired so it stops being rescheduled.
     let message = null;
@@ -259,48 +300,193 @@ export async function processCustomerEmailOutbox(env, { now = Date.now(), limit 
       // Undecryptable or malformed payload: fail closed, emit nothing, retire the ciphertext. The row id is the
       // only identifier logged; the payload, recipient and token are never readable here by construction.
       console.error('zarbang: customer email row ' + row.id + ' could not be decrypted and was retired without delivery');
-      await env.DB.prepare(`UPDATE customer_email_outbox SET status = 'failed', encrypted_payload = '', lease_until = NULL WHERE id = ? AND lease_until = ?`).bind(row.id, leaseUntil).run();
-      failed += 1;
+      const retired = await env.DB.prepare(`UPDATE customer_email_outbox SET status = 'failed', encrypted_payload = '', next_attempt_at = 0, lease_until = NULL WHERE id = ? AND lease_until = ?`)
+        .bind(row.id, leaseUntil).run();
+      if (changedRows(retired)) failed += 1; else lost += 1;
       continue;
     }
 
     try {
       await deliverViaAdapter(env, adapter, message, row);
     } catch (error) {
-      // A permanent fault (for example a non-retryable 4xx response, or invalid adapter configuration) cannot
-      // succeed on another identical attempt, so retire it now. A transient fault reuses this exact row (same
-      // idempotency key and message) on the next attempt, backing off until the attempt budget is exhausted.
-      // Retiring erases the ciphertext so an abandoned row cannot keep readable content in the database. Only the
-      // row id, the attempt count and the outcome are logged; adapter error text may contain provider detail.
+      // Three fault classes, deliberately separated:
+      //   permanent  — this row can never be delivered (a malformed payload the provider rejects, a row without
+      //                its idempotency key), so retire it now and erase the ciphertext.
+      //   transport  — the provider is refusing everything, not this message: a bad or rotated API key, an
+      //                unverified sender domain, missing transport configuration. The owner can repair all of
+      //                these while the link is still live, so the encrypted message is kept and retried under the
+      //                backoff ladder; the attempt budget does NOT retire it, because retiring on the provider's
+      //                behalf would destroy the customer's only verification link over a fault in our own setup.
+      //   anything else — an ordinary transient fault: back off and retry until the budget or the age runs out.
+      // Retirement is the only path that erases the ciphertext, and the age sweep ends any row that survives them
+      // all. Only the row id, the attempt count and the fault class are logged; adapter error text may contain
+      // provider detail and is never logged here.
       const attempts = Number(row.attempt_count) || 0;
       const permanent = Boolean(error && error.permanent === true);
+      const blocked = Boolean(error && error.transport === true);
       const exhausted = attempts >= EMAIL_OUTBOX_MAX_ATTEMPTS;
-      const retire = permanent || exhausted;
-      console.error('zarbang: customer email row ' + row.id + ' delivery attempt ' + attempts + ' failed (' + (permanent ? 'permanent fault, retired' : exhausted ? 'budget exhausted, retired' : 'scheduled for retry') + ')');
-      await env.DB.prepare(`UPDATE customer_email_outbox SET status = ?, encrypted_payload = ?, next_attempt_at = ?, lease_until = NULL WHERE id = ? AND status = 'processing' AND lease_until = ?`)
-        .bind(retire ? 'failed' : 'pending', retire ? '' : row.encrypted_payload, now + EMAIL_OUTBOX_BACKOFF_MS, row.id, leaseUntil).run();
-      if (retire) failed += 1; else retried += 1;
+      const retire = permanent || (exhausted && !blocked);
+      console.error('zarbang: customer email row ' + row.id + ' delivery attempt ' + attempts + ' failed ('
+        + (permanent ? 'permanent fault, retired' : blocked ? 'transport refused, message kept for retry'
+          : exhausted ? 'budget exhausted, retired' : 'scheduled for retry') + ')');
+      const outcome = await env.DB.prepare(`UPDATE customer_email_outbox SET status = ?, encrypted_payload = ?, next_attempt_at = ?, lease_until = NULL
+        WHERE id = ? AND status = 'processing' AND lease_until = ?`)
+        .bind(retire ? 'failed' : 'pending', retire ? '' : row.encrypted_payload,
+          retire ? 0 : nextAttemptAt(row, now, blocked && exhausted ? EMAIL_OUTBOX_BACKOFF_CAP_MS : outboxBackoffMs(attempts)),
+          row.id, leaseUntil).run();
+      const landed = changedRows(outcome);
+      if (!landed) lost += 1;
+      else if (retire) failed += 1;
+      else if (blocked) deferred += 1;
+      else retried += 1;
       continue;
     }
 
-    // Stub acceptance is not inbox delivery. Erase the ciphertext on success, keep sanitized metadata.
-    await env.DB.prepare(`UPDATE customer_email_outbox SET status = 'accepted', accepted_at = ?, next_attempt_at = ?, lease_until = NULL, encrypted_payload = ''
+    // Stub acceptance is not inbox delivery. Erase the ciphertext on success, keep sanitized metadata. The counter
+    // only moves when this write lands: an UPDATE that changed nothing means the row no longer belongs to this run.
+    const accepted = await env.DB.prepare(`UPDATE customer_email_outbox SET status = 'accepted', accepted_at = ?, next_attempt_at = ?, lease_until = NULL, encrypted_payload = ''
       WHERE id = ? AND status = 'processing' AND lease_until = ?`).bind(now, now, row.id, leaseUntil).run();
-    delivered += 1;
+    if (changedRows(accepted)) delivered += 1; else lost += 1;
   }
-  return { delivered, retried, failed };
+  return { delivered, retried, deferred, failed, lost };
+}
+
+// D1 reports the effect of a write in meta.changes; the local harness mirrors the same shape. Anything that does not
+// plainly report one changed row counts as "this run did not own the row".
+function changedRows(result) {
+  return Boolean(result && result.meta && Number(result.meta.changes) === 1);
 }
 
 // The lifecycle numbers a reader needs in one place, and the values the tests assert against instead of literals
-// copied into the test file: a lease lasts 5 minutes, a transient fault backs off for 60 seconds, a row lives at
-// most 24 hours, a row gets at most 8 attempts, and one run takes between 1 and 25 rows.
+// copied into the test file: a lease lasts 5 minutes, the first retry backs off for 60 seconds and doubles up to a
+// four-hour ceiling, a row lives at most 24 hours, a row gets at most 8 attempts, and one run takes between 1 and
+// 25 rows.
 export const EMAIL_OUTBOX_POLICY = Object.freeze({
   leaseMs: EMAIL_OUTBOX_LEASE_MS,
   backoffMs: EMAIL_OUTBOX_BACKOFF_MS,
+  backoffCapMs: EMAIL_OUTBOX_BACKOFF_CAP_MS,
   maxAgeMs: EMAIL_OUTBOX_MAX_AGE_MS,
   maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
   batch: EMAIL_OUTBOX_BATCH
 });
+
+function isMissingOutboxTable(error) {
+  return /no such table/i.test(String((error && error.message) || ''));
+}
+
+/** Operator read of the queue: how many messages sit in each status and belong to each template, and how the two
+ *  dimensions cross. One grouped query answers all three, so the summary cannot drift from the table it counts.
+ *
+ *  This returns numbers and fixed status/template names and nothing else. It deliberately selects no column that
+ *  could carry personal or secret content — no recipient, no customer id, no token hash, no ciphertext, no
+ *  timestamps — so there is no version of this response that leaks a customer. A database that has not had the
+ *  outbox migrations applied reports that instead of throwing, exactly as the terms surface does. */
+export async function summarizeCustomerEmailOutbox(env, { now = Date.now() } = {}) {
+  const statuses = () => EMAIL_OUTBOX_STATUSES.map((status) => ({ status, count: 0 }));
+  const templates = () => EMAIL_OUTBOX_TEMPLATES.map((template) => ({ template, count: 0 }));
+  let rows;
+  try {
+    ({ results: rows } = await env.DB.prepare(
+      'SELECT status, template, COUNT(*) AS count FROM customer_email_outbox GROUP BY status, template'
+    ).all());
+  } catch (error) {
+    if (isMissingOutboxTable(error)) {
+      return { available: false, reason: OUTBOX_MISSING_TABLE, generatedAt: now, total: 0, statuses: statuses(), templates: templates(), cells: [] };
+    }
+    throw error;
+  }
+  const byStatus = new Map();
+  const byTemplate = new Map();
+  const cells = [];
+  let total = 0;
+  for (const row of rows || []) {
+    const count = Number(row.count);
+    if (!Number.isSafeInteger(count) || count < 0) continue;
+    const status = String(row.status), template = String(row.template);
+    byStatus.set(status, (byStatus.get(status) || 0) + count);
+    byTemplate.set(template, (byTemplate.get(template) || 0) + count);
+    cells.push({ status, template, count });
+    total += count;
+  }
+  const statusOrder = new Map(EMAIL_OUTBOX_STATUSES.map((status, index) => [status, index]));
+  const templateOrder = new Map(EMAIL_OUTBOX_TEMPLATES.map((template, index) => [template, index]));
+  cells.sort((a, b) => (statusOrder.get(a.status) ?? 99) - (statusOrder.get(b.status) ?? 99)
+    || (templateOrder.get(a.template) ?? 99) - (templateOrder.get(b.template) ?? 99));
+  return {
+    available: true,
+    reason: null,
+    generatedAt: now,
+    total,
+    statuses: EMAIL_OUTBOX_STATUSES.map((status) => ({ status, count: byStatus.get(status) || 0 })),
+    templates: EMAIL_OUTBOX_TEMPLATES.map((template) => ({ template, count: byTemplate.get(template) || 0 })),
+    cells
+  };
+}
+
+// Only these fields ever leave or enter the drain record, and every one of them is a count, a timestamp or a value
+// from a fixed allowlist. Anything else found in a stored row is dropped on read, so a hand-edited or older row
+// cannot smuggle text into the admin surface.
+function drainCount(value) {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 0 && number <= 1e9 ? number : 0;
+}
+
+function toDrainRecord(result, now) {
+  return {
+    at: Number.isSafeInteger(Number(now)) ? Number(now) : Date.now(),
+    skipped: result.skipped === true,
+    reason: EMAIL_DRAIN_REASONS.includes(result.reason) ? result.reason : null,
+    delivered: drainCount(result.delivered),
+    retried: drainCount(result.retried),
+    deferred: drainCount(result.deferred),
+    failed: drainCount(result.failed),
+    lost: drainCount(result.lost)
+  };
+}
+
+function fromDrainRecord(value, updatedAt) {
+  let parsed;
+  try { parsed = JSON.parse(String(value)); } catch (_) { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const at = Number.isSafeInteger(Number(parsed.at)) ? Number(parsed.at)
+    : (Number.isSafeInteger(Number(updatedAt)) ? Number(updatedAt) : null);
+  return {
+    at,
+    skipped: parsed.skipped === true,
+    reason: EMAIL_DRAIN_REASONS.includes(parsed.reason) ? parsed.reason : null,
+    delivered: drainCount(parsed.delivered),
+    retried: drainCount(parsed.retried),
+    deferred: drainCount(parsed.deferred),
+    failed: drainCount(parsed.failed),
+    lost: drainCount(parsed.lost)
+  };
+}
+
+// Best effort by design: the drain has already done its work, and a settings write that fails (a database without
+// the table, a transient D1 fault) must never turn a delivered email into a failed invocation.
+async function recordEmailDrain(env, record) {
+  try {
+    await env.DB.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?)'
+      + ' ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at')
+      .bind(EMAIL_DRAIN_SETTING_KEY, JSON.stringify(record), record.at).run();
+    return record;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** The last scheduled() drain this database recorded, or null when no run has been recorded yet. */
+export async function readEmailDrainSummary(env) {
+  let row;
+  try {
+    row = await env.DB.prepare('SELECT setting_value, updated_at FROM site_settings WHERE setting_key = ?')
+      .bind(EMAIL_DRAIN_SETTING_KEY).first();
+  } catch (error) {
+    if (isMissingOutboxTable(error)) return null;
+    throw error;
+  }
+  return row ? fromDrainRecord(row.setting_value, row.updated_at) : null;
+}
 
 // Entry point for the Worker's scheduled() handler. There is deliberately no HTTP route that drains the outbox, so
 // a queued message can only leave through a cron invocation that the owner has to enable separately. Two failure
@@ -313,9 +499,26 @@ export const EMAIL_OUTBOX_POLICY = Object.freeze({
 //     fails. Either way nothing is sent.
 // The batch must be an explicit integer between 1 and the policy ceiling because a scheduled invocation has a
 // wall-clock budget; draining faster is a configuration change, not something a caller should be able to request.
+//
+// Every outcome is also recorded as one settings row so the operator can answer "is the schedule actually running,
+// and what did the last run do?" without reading platform logs. The record is counters, a fixed reason code and a
+// timestamp — never an address, customer id, token or payload — and a failure is recorded as a code only, so
+// nothing a provider says can reach the admin surface.
 export async function drainCustomerEmailOutbox(env, { now = Date.now(), limit = EMAIL_OUTBOX_BATCH } = {}) {
-  if (!customerEmailEnabled(env)) return { skipped: true, reason: 'email-disabled', delivered: 0, retried: 0, failed: 0 };
+  if (!customerEmailEnabled(env)) {
+    const skipped = toDrainRecord({ skipped: true, reason: 'email-disabled' }, now);
+    await recordEmailDrain(env, skipped);
+    return skipped;
+  }
   requireOutboxLimit(limit);
-  const result = await processCustomerEmailOutbox(env, { now, limit });
-  return { skipped: false, reason: null, delivered: result.delivered, retried: result.retried, failed: result.failed };
+  let result;
+  try {
+    result = await processCustomerEmailOutbox(env, { now, limit });
+  } catch (error) {
+    await recordEmailDrain(env, toDrainRecord({ skipped: false, reason: 'drain-failed' }, now));
+    throw error;
+  }
+  const summary = toDrainRecord(Object.assign({ skipped: false, reason: null }, result), now);
+  await recordEmailDrain(env, summary);
+  return summary;
 }

@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import vm from 'node:vm';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../worker/src/index.js';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import {
-  CUSTOMER_CSRF_COOKIE, CUSTOMER_SESSION_COOKIE, CUSTOMER_TERMS_VERSION
+  CUSTOMER_CSRF_COOKIE, CUSTOMER_SESSION_COOKIE
 } from '../worker/src/customer-auth.js';
 import { CUSTOMER_DISPLAY_NAME_MAX, validateCustomerDisplayName, validateTermsAcceptance } from '../worker/src/validation.js';
 
@@ -23,10 +23,26 @@ const storeUrl = new URL('../worker/migrations/store/', import.meta.url);
 const storeSql = await Promise.all((await readdir(storeUrl)).filter((n) => n.endsWith('.sql')).sort()
   .map(async (n) => readFile(new URL(n, storeUrl), 'utf8')));
 
+// Registration records consent against a published terms_versions row and refuses (503) while nothing is published,
+// so this fixture publishes one test version. The name is deliberately not the shipped draft label: consent must
+// name immutable stored text, which is the whole point of audit item 14.
+const PUBLISHED_TERMS_VERSION = 'zarbang-terms-v2';
+const TERMS_FA = 'متن آزمایشی قوانین زربانگ برای آزمون‌های سیاست داده';
+const TERMS_EN = 'Test terms text for the customer data policy suite.';
+
+function publishTerms(db) {
+  const sha = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+  const now = Date.now();
+  db.prepare('INSERT INTO terms_versions(version, fa_text, en_text, fa_sha256, en_sha256, published_at, created_at, restored_from)'
+    + ' VALUES (?, ?, ?, ?, ?, ?, ?, NULL)')
+    .run(PUBLISHED_TERMS_VERSION, TERMS_FA, TERMS_EN, sha(TERMS_FA), sha(TERMS_EN), now, now);
+}
+
 function createEnv() {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (const sql of storeSql) db.exec(sql);
+  publishTerms(db);
   const env = {
     DB: createSqliteD1(db),
     HASH_KEY: 'policy-test-hash-key-0123456789abcdef',
@@ -117,7 +133,7 @@ test('accepted terms are recorded with their version and a registration timestam
     .get('recorded@example.test');
   assert.ok(Number(row.terms_accepted_at) >= before && Number(row.terms_accepted_at) <= Date.now(),
     'the recorded consent moment is the registration moment');
-  assert.equal(row.terms_version, CUSTOMER_TERMS_VERSION, 'consent must name the version the customer saw');
+  assert.equal(row.terms_version, PUBLISHED_TERMS_VERSION, 'consent must name the published version the customer saw');
   assert.equal(row.display_name, null, 'an omitted handle stays null rather than an empty string');
   db.close();
 });
@@ -231,7 +247,7 @@ test('the profile reports consent and handle, and a pre-policy account is not br
   assert.equal(me.status, 200);
   const profile = await me.json();
   assert.equal(profile.displayName, 'Zarbang Handle');
-  assert.equal(profile.termsVersion, CUSTOMER_TERMS_VERSION);
+  assert.equal(profile.termsVersion, PUBLISHED_TERMS_VERSION);
   assert.ok(Number(profile.termsAcceptedAt) > 0);
 
   db.prepare('UPDATE customers SET display_name = NULL, terms_accepted_at = NULL, terms_version = NULL WHERE email_normalized = ?')

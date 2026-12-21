@@ -26,11 +26,13 @@ export const CUSTOMER_CSRF_MS = 10 * 60 * 1000;
 export const CUSTOMER_SESSION_COOKIE = '__Host-zarbang_customer_session';
 export const CUSTOMER_CSRF_COOKIE = '__Host-zarbang_customer_csrf';
 
-// Fallback name for the Terms a customer agreed to, used only while nothing has been published from the admin
-// panel — which is the production state today. zarbang-terms-v1 is the shipped draft document at /terms/, and the
-// panel cannot produce it: publishing starts at v2. Once a version exists in terms_versions, that row is the truth
-// and this constant is unused, so an older account keeps showing the version it actually accepted.
+// The name of the shipped draft document at /terms/. It is deliberately NOT a consent target any more: a
+// registration may only record acceptance of a version the owner published into terms_versions, because that is the
+// only text an insert trigger makes immutable. The constant survives as the label the admin panel uses to explain
+// what the file being served is, and as the reserved number that keeps the first publish at v2.
 export const CUSTOMER_TERMS_VERSION = 'zarbang-terms-v1';
+// One fixed, non-revealing message for the gate above. It names the operator action, never the customer's request.
+const TERMS_PUBLICATION_REQUIRED = 'Terms publication is required before accounts can be created';
 
 const CUSTOMER_PASSWORD_SALT_BYTES = 16;
 const CUSTOMER_PASSWORD_DERIVED_BYTES = 32;
@@ -461,12 +463,31 @@ async function issueCustomerCsrf(env) {
   return response;
 }
 
-/** The Terms version the server considers current: the newest published row, or the shipped v1 draft while nothing
- *  has been published. This is the only source of the value written to a consent row, so a client can never choose
- *  which version it is recorded as having accepted. */
-export async function resolveTermsVersion(env) {
+/** The Terms version a customer is asked to accept right now, or null while nothing has been published. Read-only
+ *  callers use this; it never throws and never invents the draft name. */
+export async function publishedTermsVersion(env) {
   const current = await currentTermsVersion(env);
-  return current ? current.version : CUSTOMER_TERMS_VERSION;
+  return current && current.version !== CUSTOMER_TERMS_VERSION ? current.version : null;
+}
+
+/**
+ * The consent target registration is allowed to write, or a hard stop.
+ *
+ * Recording `terms_accepted_at` against the shipped draft bound every new account to a document whose own banner
+ * said it was unreviewed and that no consent is collected against it, and a database without migration 0012 silently
+ * accepted that fallback. Both are refused here instead: an account may only be created against an immutable
+ * published row, so registration answers 503 until the owner publishes. 503 is the honest status — nothing about the
+ * customer's request is wrong, and retrying becomes possible the moment the publish happens. The same answer covers
+ * a database that lacks the table, because "no table" and "no published version" leave the operator the same single
+ * action: publish.
+ *
+ * The reserved draft name can never be the target either, so a row that somehow claims `zarbang-terms-v1` stops
+ * registration rather than quietly legitimising the draft.
+ */
+export async function requirePublishedTermsVersion(env) {
+  const version = await publishedTermsVersion(env);
+  if (!version) throw new HttpError(503, TERMS_PUBLICATION_REQUIRED);
+  return version;
 }
 
 // Read-only capability metadata for the account documents. It carries no personal data and no secret, so the UI
@@ -475,7 +496,7 @@ export async function resolveTermsVersion(env) {
 async function customerConfig(env) {
   return json({
     registrationEnabled: customerRegistrationEnabled(env),
-    termsVersion: await resolveTermsVersion(env),
+    termsVersion: await publishedTermsVersion(env),
     languages: ['fa', 'en']
   });
 }
@@ -540,7 +561,11 @@ async function registerCustomer(request, env) {
   // version — is rejected before the customer table is read at all, so it answers identically for a known and an
   // unknown address and cannot be used to probe accounts. A client that reports nothing (a cached page from before
   // this build) still gets the server's current version recorded, never its own label.
-  const termsVersion = await resolveTermsVersion(env);
+  //
+  // Nothing published, nothing consented: the gate runs after every input check and before the first read of the
+  // customers table or the signup quota, so an un-published Terms draft can never be recorded as consent and a
+  // stopped registration leaves no row, no quota and no audit entry behind.
+  const termsVersion = await requirePublishedTermsVersion(env);
   const claimedVersion = validateClaimedTermsVersion(body.termsVersion);
   if (claimedVersion !== null && claimedVersion !== termsVersion) {
     throw new HttpError(409, 'The terms have been updated. Review them and accept the current version.');

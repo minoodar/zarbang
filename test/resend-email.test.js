@@ -75,18 +75,25 @@ test('every attempt passes the same stable idempotency key through unchanged', a
   });
 });
 
-test('an authentication failure throws without echoing the key, token or provider body', async () => {
-  const providerBody = { message: 'invalid api key ' + API_KEY };
-  await withFetch(() => jsonResponse(providerBody, 401), async () => {
-    await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), (error) => {
-      assert.match(error.message, /status 401/);
-      assert.equal(error.permanent, true, 'an authentication failure cannot succeed on retry');
-      assert.equal(error.message.includes(API_KEY), false, 'the API key must never appear');
-      assert.equal(error.message.includes('local-test-token'), false, 'the email token must never appear');
-      assert.equal(error.message.includes('invalid api key'), false, 'the provider body must never be echoed');
-      return true;
+// Audit item 12: an account-level refusal (401 a rotated key, 403 an unverified sender) is the owner's to repair,
+// so it is tagged `transport`, which makes the outbox keep the encrypted message and back off. Tagging it
+// `permanent` would retire the row and erase the only verification link a customer holds.
+test('an account-level refusal is tagged transport, not permanent, and echoes nothing', async () => {
+  for (const status of [401, 403]) {
+    const providerBody = { message: 'invalid api key ' + API_KEY + ' for ' + MESSAGE.to };
+    await withFetch(() => jsonResponse(providerBody, status), async () => {
+      await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), (error) => {
+        assert.match(error.message, new RegExp('status ' + status));
+        assert.equal(error.transport, true, 'status ' + status + ' is a repairable transport refusal');
+        assert.equal(error.permanent, undefined, 'a repairable refusal must not retire the row or erase its ciphertext');
+        assert.equal(error.message.includes(API_KEY), false, 'the API key must never appear');
+        assert.equal(error.message.includes('local-test-token'), false, 'the email token must never appear');
+        assert.equal(error.message.includes('customer@example.test'), false, 'the recipient must never appear');
+        assert.equal(error.message.includes('invalid api key'), false, 'the provider body must never be echoed');
+        return true;
+      });
     });
-  });
+  }
 });
 
 test('an invalid request throws using only the status', async () => {
@@ -94,6 +101,7 @@ test('an invalid request throws using only the status', async () => {
     await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, ROW), (error) => {
       assert.match(error.message, /status 422/);
       assert.equal(error.permanent, true, 'an invalid request cannot succeed on retry');
+      assert.equal(error.transport, undefined, 'a rejected request is not a transport fault');
       assert.equal(error.message.includes('not verified'), false);
       return true;
     });
@@ -155,18 +163,23 @@ test('an accepted response without a usable id is treated as malformed', async (
   }
 });
 
-test('missing configuration or an idempotency key throws before any request is made', async () => {
+// Our own broken configuration is a transport fault, exactly like a rotated key: the owner can fix it while the
+// link is still live, so nothing queued may be destroyed over it. The row's missing idempotency key is different —
+// that is a defect in the row itself and can never deliver, so it stays permanent.
+test('missing configuration defers and an idempotency-key defect retires, both before any request', async () => {
   await withFetch(() => jsonResponse({ id: 'unused' }), async (calls) => {
     for (const env of [{ RESEND_FROM: FROM }, { RESEND_API_KEY: API_KEY }, { RESEND_API_KEY: API_KEY, RESEND_FROM: '   ' }]) {
       await assert.rejects(resendEmailAdapter.send(env, MESSAGE, ROW), (error) => {
         assert.match(error.message, /RESEND_(API_KEY|FROM)/);
-        assert.equal(error.permanent, true, 'missing configuration cannot succeed on retry');
+        assert.equal(error.transport, true, 'missing configuration is ours to repair, not the message’s verdict');
+        assert.equal(error.permanent, undefined, 'missing configuration must not retire a queued link');
         return true;
       });
     }
     await assert.rejects(resendEmailAdapter.send(RESEND_ENV, MESSAGE, {}), (error) => {
       assert.match(error.message, /idempotency key/);
-      assert.equal(error.permanent, true, 'a missing idempotency key cannot succeed on retry');
+      assert.equal(error.permanent, true, 'a row without its idempotency key can never be delivered');
+      assert.equal(error.transport, undefined);
       return true;
     });
     assert.equal(calls.length, 0, 'configuration failures must not reach the network');

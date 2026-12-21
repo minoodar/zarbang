@@ -421,3 +421,189 @@ test('admin appearance controls load saved values, save with CSRF, and persist a
   assert.equal(reloaded.enFont.value, 'manrope', 'saved English font survives a fresh admin load');
   assert.match(reloaded.status.textContent, /بارگذاری شد/);
 });
+
+// The read-only email outbox card (audit item 11). The panel is the surface a customer could theoretically be
+// disclosed through, so this drives the real shipped script against hostile payloads: nothing that is not a
+// allowlisted status name, template name or non-negative integer may reach the document, and no control other than
+// the refresh exists.
+function makeOutboxRows() {
+  const element = makeTreeElement('outbox-rows');
+  Object.defineProperty(element, 'firstChild', { get() { return element.children[0] || null; } });
+  element.removeChild = (child) => {
+    const index = element.children.indexOf(child);
+    if (index >= 0) element.children.splice(index, 1);
+    return child;
+  };
+  return element;
+}
+
+function runOutboxScript(payloads) {
+  const tab = makeElement('nav-status', {
+    attributes: { 'data-tab': 'status', 'aria-controls': 'panel-status', 'aria-selected': 'true' }
+  });
+  tab.tabIndex = 0;
+  const rows = makeOutboxRows();
+  const status = makeElement('outbox-status');
+  const wrap = makeElement('outbox-table-wrap', { hidden: true });
+  const empty = makeElement('outbox-empty', { hidden: true });
+  const emptyTitle = makeElement('outbox-empty-title');
+  const emptyNote = makeElement('outbox-empty-note');
+  const drain = makeElement('outbox-drain');
+  const refresh = makeElement('refresh-email-outbox');
+  const elements = {
+    'panel-status': makeElement('panel-status', { querySelectorAll() { return []; } }),
+    'outbox-rows': rows, 'outbox-status': status, 'outbox-table-wrap': wrap, 'outbox-empty': empty,
+    'outbox-empty-title': emptyTitle, 'outbox-empty-note': emptyNote, 'outbox-drain': drain,
+    'refresh-email-outbox': refresh
+  };
+  const requests = [];
+  const fetchImpl = async (url, options = {}) => {
+    requests.push({ url, method: options.method || 'GET', body: options.body });
+    if (url === '/api/auth/me') return { status: 200, ok: true, json: async () => ({ authenticated: true, csrfToken: 'csrf-token' }) };
+    if (url === '/api/admin/site-mode') {
+      return { status: 200, ok: true, json: async () => ({ mode: 'coming_soon', stored: true, unrecognized: false, updatedAt: 1700000000000 }) };
+    }
+    if (url === '/api/admin/email-outbox') {
+      const next = payloads.shift();
+      if (next instanceof Error) return { status: 500, ok: false, json: async () => ({ error: next.message }) };
+      return { status: 200, ok: true, json: async () => next };
+    }
+    throw new Error(`Unexpected outbox fetch: ${url}`);
+  };
+  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console };
+  const document = {
+    readyState: 'complete',
+    getElementById(id) { return elements[id] || null; },
+    querySelector() { return null; },
+    querySelectorAll(selector) { return selector === '[data-tab][aria-controls]' ? [tab] : []; },
+    createElement(tag) { return makeTreeElement(tag); },
+    addEventListener() {}
+  };
+  vm.runInNewContext(adminSource, {
+    window, document, fetch: fetchImpl, Promise, Intl, Date, Number, String, Object, Array, Boolean, Error,
+    URLSearchParams, setTimeout, clearTimeout, console, isFinite, isNaN, encodeURIComponent
+  });
+  return { tab, rows, status, wrap, empty, emptyTitle, emptyNote, drain, refresh, requests };
+}
+
+const OUTBOX_POLICY = {
+  leaseMs: 300000, backoffMs: 60000, backoffCapMs: 14400000,
+  maxAgeMs: 86400000, maxAttempts: 8, batch: 25
+};
+const outboxCounts = (statuses, cells, extra = {}) => Object.assign({
+  available: true, reason: null, generatedAt: 1700000000000,
+  total: statuses.reduce((sum, row) => sum + row.count, 0),
+  statuses, templates: [
+    { template: 'verify_email', count: 0 }, { template: 'password_reset', count: 0 }, { template: 'password_changed', count: 0 }
+  ], cells
+}, extra);
+
+test('the outbox card draws only allowlisted names and numbers, and never sends anything', async () => {
+  const payloads = [
+    {
+      outbox: outboxCounts([
+        { status: 'pending', count: 2 }, { status: 'processing', count: 1 }, { status: 'accepted', count: 3 },
+        { status: 'failed', count: 0 }, { status: 'expired', count: 1 }
+      ], [
+        { status: 'pending', template: 'verify_email', count: 2 },
+        { status: 'processing', template: 'password_reset', count: 1 },
+        { status: 'accepted', template: 'verify_email', count: 2 },
+        { status: 'accepted', template: 'password_changed', count: 1 },
+        { status: 'expired', template: 'password_reset', count: 1 },
+        // Hostile rows: a status or template outside the fixed domains is dropped, never printed.
+        { status: '<img src=x onerror=alert(1)>', template: 'verify_email', count: 9 },
+        { status: 'pending', template: 'secret_export', count: 9 }
+      ]),
+      drain: { at: 1700000000000, skipped: false, reason: null, delivered: 3, retried: 1, deferred: 2, failed: 0, lost: 0 },
+      policy: OUTBOX_POLICY
+    },
+    // A second, forced read must clear and rebuild the rows rather than append to them.
+    {
+      outbox: outboxCounts([{ status: 'accepted', count: 1 }, { status: 'pending', count: 0 }, { status: 'processing', count: 0 }, { status: 'failed', count: 0 }, { status: 'expired', count: 0 }],
+        [{ status: 'accepted', template: 'verify_email', count: 1 }]),
+      drain: { at: 1700000100000, skipped: true, reason: 'email-disabled', delivered: 0, retried: 0, deferred: 0, failed: 0, lost: 0 },
+      policy: OUTBOX_POLICY
+    }
+  ];
+  const panel = runOutboxScript(payloads);
+  await settle();
+  await settle();
+
+  assert.deepEqual(panel.requests.map((request) => request.url),
+    ['/api/auth/me', '/api/admin/site-mode', '/api/admin/email-outbox'], 'opening the status tab reads the queue once');
+  assert.deepEqual([...new Set(panel.requests.map((request) => request.method))], ['GET'],
+    'the card only ever reads; it has nothing to send');
+  assert.deepEqual(panel.requests.map((request) => request.body), [undefined, undefined, undefined]);
+
+  assert.equal(panel.wrap.hidden, false, 'counts appear in the table');
+  assert.equal(panel.empty.hidden, true);
+  assert.equal(panel.rows.children.length, 5, 'every status bucket gets a row, including the empty one');
+  const first = panel.rows.children[0];
+  assert.equal(first.children[0].textContent, 'در انتظار تلاش');
+  assert.deepEqual(first.children.slice(1).map((cell) => cell.textContent), ['2', '0', '0', '2']);
+  assert.deepEqual(first.children.slice(1).map((cell) => cell.dir), ['ltr', 'ltr', 'ltr', 'ltr'],
+    'digits stay left-to-right inside the RTL panel');
+  assert.equal(panel.rows.children[3].className, 'is-idle', 'a zero row is dimmed but still reported');
+  assert.deepEqual(panel.rows.children[2].children.slice(1).map((cell) => cell.textContent), ['2', '0', '1', '3']);
+  assert.match(panel.status.textContent, /مجموع 7 پیام/);
+  assert.match(panel.status.textContent, /۳|3/);
+  assert.equal(panel.status.textContent.includes('onerror'), false, 'an unknown status name is dropped, not printed');
+  assert.equal(panel.status.textContent.includes('secret_export'), false, 'an unknown template name is dropped, not printed');
+  assert.match(panel.drain.textContent, /تحویل 3/);
+  assert.match(panel.drain.textContent, /به‌تعویق 2/);
+  assert.match(panel.drain.textContent, /سیاست تلاش: حداکثر 8 بار، با فاصلهٔ رشدی تا 4 ساعت/,
+    'the retry budget is read from the server policy so the panel cannot drift from the code');
+  assert.equal(panel.refresh.disabled, false, 'the refresh button is released once the read lands');
+  assert.equal(panel.refresh.getAttribute('aria-busy'), null);
+
+  panel.refresh.handlers.click();
+  await settle();
+  await settle();
+  assert.equal(panel.requests.filter((request) => request.url === '/api/admin/email-outbox').length, 2,
+    'the refresh forces exactly one new read');
+  assert.equal(panel.rows.children.length, 5, 'one row per reported status bucket, as many as the payload carries');
+  const rebuilt = panel.rows.children[0];
+  assert.equal(rebuilt.children[0].textContent, 'تحویل‌شده',
+    'the second render replaces the rows: the old first row was the pending bucket');
+  assert.deepEqual(rebuilt.children.slice(1).map((cell) => cell.textContent), ['1', '0', '0', '1']);
+  assert.match(panel.status.textContent, /^مجموع 1 پیام/);
+  assert.match(panel.drain.textContent, /ارسال رایانامه در این محیط خاموش است/, 'a skipped cron run is named, not hidden');
+  assert.match(panel.drain.textContent, /سیاست تلاش/);
+
+  // The cached read is reused when the tab is simply reopened, so a second visit costs no request.
+  panel.tab.handlers.click();
+  await settle();
+  assert.equal(panel.requests.filter((request) => request.url === '/api/admin/email-outbox').length, 2);
+});
+
+test('a failed outbox read reports the failure, empties the table, and retries on the next visit', async () => {
+  const payloads = [
+    new Error('صندوق در دسترس نیست'),
+    { outbox: { available: false, reason: 'Customer email outbox is unavailable; migrations 0008_customer_email_auth.sql and 0009_customer_email_hardening.sql have not been applied', generatedAt: 1700000000000, total: 0, statuses: [], templates: [], cells: [] }, drain: null, policy: OUTBOX_POLICY },
+    { outbox: outboxCounts([], []), drain: null, policy: OUTBOX_POLICY }
+  ];
+  const panel = runOutboxScript(payloads);
+  await settle();
+  await settle();
+  assert.equal(panel.status.textContent, 'صندوق در دسترس نیست', 'the server error is surfaced to the operator');
+  assert.equal(panel.rows.children.length, 0);
+  assert.equal(panel.wrap.hidden, true);
+  assert.equal(panel.refresh.disabled, false, 'a failed read must not leave the button stuck');
+
+  panel.refresh.handlers.click();
+  await settle();
+  await settle();
+  assert.equal(panel.empty.hidden, false);
+  assert.equal(panel.emptyTitle.textContent, 'صندوق رایانامه در این پایگاه داده وجود ندارد');
+  assert.match(panel.status.textContent, /0008_customer_email_auth\.sql/);
+  assert.equal(panel.drain.textContent.includes('هنوز اجرای زمان‌بندی‌شده‌ای'), true, 'no record says so plainly');
+
+  panel.refresh.handlers.click();
+  await settle();
+  await settle();
+  assert.equal(panel.emptyTitle.textContent, 'هیچ پیامی در صندوق نیست');
+  assert.equal(panel.status.textContent, 'صندوق رایانامه خالی است.');
+  assert.equal(panel.wrap.hidden, true);
+  assert.equal(panel.rows.children.length, 0);
+  assert.equal(panel.requests.filter((request) => request.url === '/api/admin/email-outbox').length, 3);
+});

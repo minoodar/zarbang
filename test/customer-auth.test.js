@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,9 +13,11 @@ import {
   customerLoginDelayMs, getCustomerSession, hashCustomerPassword, verifyCustomerPassword
 } from '../worker/src/customer-auth.js';
 import {
-  consumeEmailToken, decryptEmailPayload, drainCustomerEmailOutbox, EMAIL_OUTBOX_POLICY,
-  emailTokenOwnerSql, hashEmailToken, issueEmailToken,
-  processCustomerEmailOutbox, queueCustomerEmail, renderEmailMessage, renderPasswordChangedMessage
+  consumeEmailToken, decryptEmailPayload, drainCustomerEmailOutbox, EMAIL_DRAIN_SETTING_KEY, EMAIL_OUTBOX_POLICY,
+  EMAIL_OUTBOX_STATUSES, EMAIL_OUTBOX_TEMPLATES,
+  emailTokenOwnerSql, hashEmailToken, issueEmailToken, outboxBackoffMs,
+  processCustomerEmailOutbox, queueCustomerEmail, readEmailDrainSummary,
+  renderEmailMessage, renderPasswordChangedMessage, summarizeCustomerEmailOutbox
 } from '../worker/src/customer-email.js';
 import { getEmailAdapter, listEmailAdapters, registerEmailAdapter } from '../worker/src/email/registry.js';
 import { isEmailAdapter } from '../worker/src/email/contract.js';
@@ -64,10 +66,28 @@ class SqliteD1 {
   }
 }
 
-function createEnv({ environment = 'local', enabled = true, registration = true, email = true } = {}) {
+// Registration may only record consent against a published, immutable terms_versions row (audit item 14), which is
+// exactly what the owner has not done in production yet. The shared fixture therefore publishes one, so every
+// lifecycle test exercises the flow rather than the gate. `terms: false` leaves the table empty and reproduces the
+// real production state, where registration must refuse with 503.
+const TEST_TERMS_VERSION = 'zarbang-terms-v2';
+const TEST_TERMS_FA = 'متن آزمایشی قوانین زربانگ برای آزمون‌ها';
+const TEST_TERMS_EN = 'Test terms text for the Zarbang registration suite.';
+
+function seedPublishedTerms(db, version = TEST_TERMS_VERSION) {
+  const now = Date.now();
+  const sha = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+  db.prepare('INSERT INTO terms_versions(version, fa_text, en_text, fa_sha256, en_sha256, published_at, created_at, restored_from)'
+    + ' VALUES (?, ?, ?, ?, ?, ?, ?, NULL)')
+    .run(version, TEST_TERMS_FA, TEST_TERMS_EN, sha(TEST_TERMS_FA), sha(TEST_TERMS_EN), now, now);
+  return { version, publishedAt: now };
+}
+
+function createEnv({ environment = 'local', enabled = true, registration = true, email = true, terms = true } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (const sql of storeMigrationSql) db.exec(sql);
+  const published = terms ? seedPublishedTerms(db) : null;
   const delays = [];
   const env = {
     DB: new SqliteD1(db),
@@ -88,7 +108,7 @@ function createEnv({ environment = 'local', enabled = true, registration = true,
   if (enabled && registration) env.CUSTOMER_REGISTRATION_ENABLED = 'true';
   if (enabled && email) env.CUSTOMER_EMAIL_ENABLED = 'true';
   if (enabled) env.EMAIL_MODE = 'stub';
-  return { env, db, raw: db, delays };
+  return { env, db, raw: db, delays, published };
 }
 
 function setCookies(response) {
@@ -1325,9 +1345,18 @@ test('email subsystem fails closed when disabled and rejects any unregistered de
     assert.equal(response.status, 404, path + ' must be closed when email is disabled');
   }
   // The drain is flag-governed too, and disabled means "nothing happens" rather than "error": production has no
-  // flags today, so a cron that somehow existed must be a silent no-op instead of a failing invocation.
+  // flags today, so a cron that somehow existed must be a silent no-op instead of a failing invocation. The record
+  // is the same object the operator sees in the admin panel, counters plus a fixed reason code and a timestamp.
   const skipped = await drainCustomerEmailOutbox(env);
-  assert.deepEqual(skipped, { skipped: true, reason: 'email-disabled', delivered: 0, retried: 0, failed: 0 });
+  assert.equal(skipped.skipped, true);
+  assert.equal(skipped.reason, 'email-disabled');
+  assert.deepEqual(
+    [skipped.delivered, skipped.retried, skipped.deferred, skipped.failed, skipped.lost],
+    [0, 0, 0, 0, 0],
+    'a skipped run reports no work in any bucket');
+  assert.deepEqual(Object.keys(skipped).sort(), ['at', 'deferred', 'delivered', 'failed', 'lost', 'reason', 'retried', 'skipped'],
+    'the drain record carries exactly its counters, its timestamp and its reason code');
+  assert.equal(await readEmailDrainSummary(env) === null, false, 'even a skipped run is recorded for the operator');
   assert.equal(outboxRows(db).length, 0, 'a skipped drain must not touch the outbox');
 
   // Finding F3: the queue and the worker enforce the flag themselves, not only at their route callers.
@@ -1460,7 +1489,10 @@ test('the scheduled handler is inert while the email flag is off or malformed', 
     const pending = [];
     await worker.scheduled({ scheduledTime: Date.now() }, env, { waitUntil: (p) => pending.push(p) });
     const result = await pending[0];
-    assert.deepEqual(result, { skipped: true, reason: 'email-disabled', delivered: 0, retried: 0, failed: 0 }, JSON.stringify(value) + ' must be treated as disabled');
+    assert.deepEqual(result, Object.assign({
+      skipped: true, reason: 'email-disabled', delivered: 0, retried: 0, deferred: 0, failed: 0, lost: 0
+    }, { at: result.at }), JSON.stringify(value) + ' must be treated as disabled');
+    assert.equal(Number.isSafeInteger(result.at) && result.at > 0, true, 'the inert run is still timestamped for the operator');
     assert.equal(outboxRows(db).length, 0);
     db.close();
   }
@@ -1773,7 +1805,8 @@ test('the capability config reports registration state without personal data, co
     const body = await response.json();
     assert.deepEqual(Object.keys(body).sort(), ['languages', 'registrationEnabled', 'termsVersion']);
     assert.equal(body.registrationEnabled, false, JSON.stringify(value));
-    assert.equal(body.termsVersion, CUSTOMER_TERMS_VERSION);
+    // Config advertises the version registration would record, which is the published row, never the draft name.
+    assert.equal(body.termsVersion, TEST_TERMS_VERSION);
     assert.deepEqual(body.languages, ['fa', 'en']);
     assert.equal('csrfToken' in body, false);
     assert.equal(/@example\.test/.test(JSON.stringify(body)), false, 'config carries no account data');
@@ -1786,6 +1819,15 @@ test('the capability config reports registration state without personal data, co
     assert.equal((await response.json()).registrationEnabled, true);
     const post = await worker.fetch(customerRequest('/api/customer/config', { method: 'POST', body: {} }), env);
     assert.equal(post.status, 404, 'config is GET-only');
+    db.close();
+  }
+  {
+    // Nothing published yet — the state production is in — and config says so instead of inventing the draft name,
+    // so the account documents hide the affordance rather than promise a consent record that cannot be made.
+    const { env, db } = createEnv({ terms: false });
+    const response = await worker.fetch(customerRequest('/api/customer/config'), env);
+    assert.equal(response.status, 200, 'the publication gate is a registration rule, not a reason to break config');
+    assert.equal((await response.json()).termsVersion, null);
     db.close();
   }
   {
@@ -2370,6 +2412,7 @@ test('Finding 2: a file-backed local D1 (the drain-script path) completes regist
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys = ON');
   for (const sql of storeMigrationSql) db.exec(sql);
+  seedPublishedTerms(db);
   try {
     const email = 'drain-e2e@example.test';
     const env = {
@@ -2480,7 +2523,10 @@ test('the Resend adapter sends the rendered bilingual verification email through
   }
 });
 
-test('the Resend adapter retries transient faults and retires permanent ones', async () => {
+// Audit item 12: a provider refusal that the owner can repair (a rotated key, an unverified sender) must never
+// destroy the encrypted message, and a flat retry wait must not retire every queued link inside seven minutes of an
+// outage. This test drives the real Resend adapter through a mocked transport and reads the outbox rows afterwards.
+test('the Resend adapter defers a repairable transport refusal and retires only a doomed message', async () => {
   const originalFetch = globalThis.fetch;
   try {
     const { env, db } = createEnv({ environment: 'production' });
@@ -2490,39 +2536,103 @@ test('the Resend adapter retries transient faults and retires permanent ones', a
     env.RESEND_FROM = 'Zarbang <no-reply@mail.zarbang.test>';
     const email = 'resend-outbox@example.test';
     assert.equal((await register(env, email, customerPassword)).response.status, 200);
-
+    const rowState = () => db.prepare("SELECT id, status, attempt_count, next_attempt_at, created_at, encrypted_payload"
+      + " FROM customer_email_outbox WHERE template = 'verify_email'").get();
     const respond = (status, body) => async () => new Response(body, { status, headers: { 'Content-Type': 'application/json' } });
-    globalThis.fetch = respond(429, '{"message":"rate limited"}');
-    const limited = await drainCustomerEmailOutbox(env);
-    assert.equal(limited.retried, 1, 'a rate limit is retried');
-    assert.equal(limited.failed, 0);
-
     let now = Date.now();
-    globalThis.fetch = respond(200, 'not json');
-    now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
-    const malformed = await drainCustomerEmailOutbox(env, { now });
-    assert.equal(malformed.retried, 1, 'a malformed acceptance is retried');
 
+    // The ladder itself: doubling from 60 seconds, with the four-hour ceiling only reached far past the budget.
+    assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8].map(outboxBackoffMs),
+      [60000, 120000, 240000, 480000, 960000, 1920000, 3840000, 7680000],
+      'each attempt waits twice the previous one');
+    assert.equal(outboxBackoffMs(9), EMAIL_OUTBOX_POLICY.backoffCapMs, 'the ladder is capped, not open-ended');
+    assert.equal(outboxBackoffMs(9999), EMAIL_OUTBOX_POLICY.backoffCapMs);
+    assert.equal(outboxBackoffMs('nonsense'), EMAIL_OUTBOX_POLICY.backoffMs, 'a malformed attempt count falls back to the base wait');
+
+    // 1) A rate limit is transient: retry, keep the message, wait the first ladder step.
+    globalThis.fetch = respond(429, '{"message":"rate limited"}');
+    const limited = await drainCustomerEmailOutbox(env, { now });
+    assert.equal(limited.retried, 1, 'a rate limit is retried');
+    assert.equal(limited.deferred, 0);
+    assert.equal(limited.failed, 0);
+    let state = rowState();
+    assert.equal(state.status, 'pending');
+    assert.equal(state.attempt_count, 1);
+    assert.equal(state.next_attempt_at, now + EMAIL_OUTBOX_POLICY.backoffMs);
+    assert.notEqual(state.encrypted_payload, '', 'a retry keeps its message');
+
+    // 2) The retry waits climb the ladder rather than staying flat, and no wait passes the row's own deadline.
+    for (const attempt of [2, 3, 4]) {
+      now = rowState().next_attempt_at;
+      assert.equal((await drainCustomerEmailOutbox(env, { now })).retried, 1);
+      state = rowState();
+      assert.equal(state.attempt_count, attempt);
+      assert.equal(state.next_attempt_at, now + outboxBackoffMs(attempt), 'attempt ' + attempt + ' waits its own ladder step');
+    }
+
+    // 3) A 401 is our configuration fault, not the message's fault: defer it, keep the ciphertext, and do not let
+    //    the attempt budget retire a row the transport is refusing. The link stays live for most of a day.
     globalThis.fetch = respond(401, '{"message":"invalid api key"}');
-    now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
-    const permanent = await drainCustomerEmailOutbox(env, { now });
-    assert.equal(permanent.retried, 0, 'an authentication failure is not rescheduled');
-    assert.equal(permanent.failed, 1, 'it retires immediately instead of exhausting the budget');
-    const status = db.prepare("SELECT status, encrypted_payload FROM customer_email_outbox WHERE template = 'verify_email'").get();
-    assert.equal(status.status, 'failed');
-    assert.equal(status.encrypted_payload, '', 'the terminal row keeps no readable payload');
+    let requestsWithKeyBroken = 0;
+    const counting = async (url, options) => { requestsWithKeyBroken += 1; return respond(401, '{"message":"invalid api key"}')(url, options); };
+    globalThis.fetch = counting;
+    for (let attempt = 5; attempt <= EMAIL_OUTBOX_POLICY.maxAttempts + 2; attempt += 1) {
+      now = rowState().next_attempt_at;
+      const refused = await drainCustomerEmailOutbox(env, { now });
+      assert.equal(refused.deferred, 1, 'attempt ' + attempt + ' defers instead of failing');
+      assert.equal(refused.retried, 0, 'a transport refusal is not reported as an ordinary retry');
+      assert.equal(refused.failed, 0, 'a repairable refusal never retires the row');
+      state = rowState();
+      assert.equal(state.status, 'pending', 'attempt ' + attempt + ' leaves the row queued');
+      assert.notEqual(state.encrypted_payload, '', 'the verification link survives a broken API key');
+      assert.equal(state.next_attempt_at <= now + EMAIL_OUTBOX_POLICY.backoffCapMs, true, 'no wait exceeds the ceiling');
+    }
+    assert.equal(requestsWithKeyBroken, EMAIL_OUTBOX_POLICY.maxAttempts + 2 - 4, 'every deferred attempt really tried');
 
+    // 4) Same for 403 (an unverified sender), and for a transport that is not configured at all: nothing is sent,
+    //    and nothing is destroyed.
+    globalThis.fetch = respond(403, '{"message":"domain not verified"}');
+    now = rowState().next_attempt_at;
+    assert.equal((await drainCustomerEmailOutbox(env, { now })).deferred, 1, 'an unverified sender defers too');
+
+    const unconfigured = { ...env, RESEND_API_KEY: undefined };
+    let requestsWithoutKey = 0;
+    globalThis.fetch = async () => { requestsWithoutKey += 1; return new Response('{}', { status: 200 }); };
+    now = rowState().next_attempt_at;
+    const blind = await drainCustomerEmailOutbox(unconfigured, { now });
+    assert.equal(requestsWithoutKey, 0, 'a missing key sends nothing');
+    assert.equal(blind.deferred, 1, 'missing configuration is repairable, not a verdict on the message');
+    assert.equal(blind.failed, 0);
+    assert.notEqual(rowState().encrypted_payload, '', 'missing configuration cannot erase the ciphertext');
+
+    // 5) Age, not the attempt budget, is what ends a row the transport keeps refusing.
+    now = rowState().created_at + EMAIL_OUTBOX_POLICY.maxAgeMs + 1;
+    const aged = await drainCustomerEmailOutbox(env, { now });
+    assert.equal(aged.delivered, 0);
+    assert.equal(rowState().status, 'expired', 'the maximum age retires a refused row');
+    assert.equal(rowState().encrypted_payload, '', 'the expired row keeps no ciphertext');
+
+    // 6) A 4xx about this request itself is permanent: retire it, erase the ciphertext, and never send it again.
+    const doomed = { ...env, CUSTOMER_EMAIL_TEST_SINK: [] };
+    assert.equal((await register(doomed, 'resend-permanent@example.test', customerPassword)).response.status, 200);
+    const doomedRow = () => db.prepare("SELECT status, encrypted_payload FROM customer_email_outbox WHERE customer_id IS NOT NULL ORDER BY created_at DESC LIMIT 1").get();
+    globalThis.fetch = respond(422, '{"message":"invalid recipient address"}');
+    const permanent = await drainCustomerEmailOutbox(doomed, { now: Date.now() });
+    assert.equal(permanent.failed, 1, 'a rejected request retires its row at once');
+    assert.equal(permanent.retried, 0);
+    const retired = doomedRow();
+    assert.equal(retired.status, 'failed', 'audit item 12: a permanent fault is reported as failed, not relabelled expired');
+    assert.equal(retired.encrypted_payload, '', 'the retired row keeps no readable payload');
     let laterRequests = 0;
     globalThis.fetch = async () => {
       laterRequests += 1;
       return new Response('{"id":"unexpected"}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
-    now += EMAIL_OUTBOX_POLICY.backoffMs + 1;
-    const later = await drainCustomerEmailOutbox(env, { now });
-    assert.equal(laterRequests, 0, 'a permanently failed row is not sent again');
+    const later = await drainCustomerEmailOutbox(doomed, { now: Date.now() + EMAIL_OUTBOX_POLICY.backoffCapMs });
+    assert.equal(laterRequests, 0, 'a retired row is never sent again');
     assert.equal(later.delivered, 0);
     assert.equal(later.retried, 0);
-    assert.equal(later.failed, 0);
+    assert.equal(later.failed, 0, 'a terminal row is not recounted by a later run');
     db.close();
   } finally {
     globalThis.fetch = originalFetch;
