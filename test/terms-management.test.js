@@ -98,6 +98,10 @@ const saveDraft = (env, body, session, origin = root) =>
 const publish = (env, session, body = { confirm: true }) => call('/api/admin/terms/publish', env, { method: 'POST', body, session });
 const consents = (env, session, origin = root) => call('/api/admin/terms/consents', env, { session, origin });
 const termsDocument = (env) => call('/terms/', env);
+// The public Terms page answers only while the site is open, so a test that looks at the served document opens it
+// first. Publishing and the admin surfaces never consult the mode, which the mode tests assert separately.
+const openSite = (env, session) =>
+  call('/api/admin/site-mode', env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
 
 async function customerCall(path, env, body) {
   const csrfResponse = await worker.fetch(new Request(root + '/api/customer/csrf', {
@@ -207,6 +211,11 @@ test('publishing copies the stored draft into a new immutable version and keeps 
     assert.equal(first.payload.enSha256, await hashTermsText(EN));
     assert.equal(versionRows(db).length, 1);
 
+    // A published row is not yet a public page: while the shop is closed nothing of the published text is reachable.
+    const hidden = await termsDocument(env);
+    assert.equal(hidden.status, 404, 'a published version is not public while the site is closed');
+    assert.equal(hidden.text.includes('English body of the first published version.'), false);
+    await openSite(env, session);
     // The published page now comes from the database, not from the bundle.
     const doc = await termsDocument(env);
     assert.equal(doc.status, 200);
@@ -284,6 +293,7 @@ test('restoring an old version appends a new one instead of rewriting history', 
     assert.equal(rows[2].en_text, rows[0].en_text, 'the restored copy must equal the original text');
     assert.equal(rows[0].en_text, EN, 'the original row must be untouched');
 
+    await openSite(env, session);
     const doc = await termsDocument(env);
     assert.ok(doc.text.includes('zarbang-terms-v4') && doc.text.includes('English body of the first published version.'),
       'the page must serve the restored text under the new version id');
@@ -342,6 +352,7 @@ test('the server decides which version a customer accepts and never trusts the b
     assert.equal((await register(env, { email: 'consent-e@example.test', password: 'a-strong-customer-password', termsAccepted: true, termsVersion: 'garbage' })).status, 400);
 
     // The signed-in account reports the consent it was given, and the served page is the newest version.
+    await openSite(env, session);
     const doc = await termsDocument(env);
     assert.ok(doc.text.includes('English body of the second published version.'),
       'the page must serve the newest published text');
@@ -448,12 +459,14 @@ test('a database without the terms migration cannot record consent, and nothing 
   const { env, db } = createEnv({ withTermsMigration: false });
   const session = await adminSession(env);
   try {
-    const shipped = await readFile(new URL('terms/index.html', PUBLIC_DIR), 'utf8');
+    // The published document comes from terms_versions or not at all: an un-migrated database has published nothing,
+    // so no Terms page is public here, and the copy shipped in the bundle is never used as a fallback.
     const doc = await termsDocument(env);
-    assert.equal(doc.status, 200);
-    assert.equal(doc.text, shipped, 'the shipped draft document must keep being served untouched');
-    assert.ok(doc.text.includes('zarbang-terms-v1'));
-    assert.equal(doc.headers.get('X-Robots-Tag'), 'noindex, follow');
+    assert.equal(doc.status, 404, 'a database without the table publishes no Terms document');
+    assert.equal(doc.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    assert.equal(doc.text.includes('zarbang-terms-v1'), false, 'the shipped draft file must not be served as a fallback');
+    await openSite(env, session);
+    assert.equal((await termsDocument(env)).status, 404, 'opening the shop publishes nothing by itself');
 
     // Audit item 14: the draft name is no longer a consent target, so the capability endpoint reports "nothing
     // published" instead of advertising a label that would record acceptance of freely editable text.

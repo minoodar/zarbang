@@ -7,6 +7,7 @@ import worker from '../worker/src/index.js';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { createSession } from '../worker/src/auth.js';
 import { SITE_MODES, SITE_MODE_DEFAULT } from '../worker/src/validation.js';
+import { hashTermsText } from '../worker/src/terms-store.js';
 import { PAGES_FILES } from '../scripts/build-pages.mjs';
 
 // Managed Site Mode. Three promises are checked here against the real handler and a real SQLite database:
@@ -89,6 +90,14 @@ function storeMode(db, value) {
 function storeMobile(db) {
   db.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at')
     .run('phone_mobile', '0912-000-0000', 1700000000000);
+}
+// Publishing is normally an owner action through the admin panel. A test that only needs "a version exists" writes the
+// append-only row the same way the publish endpoint does, so the mode gate can be examined without dragging the whole
+// terms-management surface into this file.
+async function publishTermsRow(db, version, fa, en) {
+  db.prepare('INSERT INTO terms_versions(version, fa_text, en_text, fa_sha256, en_sha256, published_at, created_at, restored_from)'
+    + ' VALUES (?, ?, ?, ?, ?, ?, ?, NULL)')
+    .run(version, fa, en, await hashTermsText(fa), await hashTermsText(en), 1700000000000, 1700000000000);
 }
 async function publicSite(env) {
   const response = await worker.fetch(new Request(root + '/api/public/site'), env);
@@ -280,14 +289,17 @@ test('the mode stays out of the settings whitelist on both settings surfaces', a
     const site = await publicSite(env);
     assert.deepEqual(Object.keys((await adminResponse.json()).settings).sort(),
       ['addressEn', 'addressFa', 'defaultGateway', 'phone', 'phoneMobile', 'visitorsChooseGateway']);
-    assert.deepEqual(Object.keys(site.payload.settings).sort(), ['address_en', 'address_fa', 'phone', 'phone_mobile'],
-      'the public settings object carries the four contact facts and nothing else');
+    assert.deepEqual(Object.keys(site.payload.settings), [],
+      'a closed site carries no contact facts at all, not even empty ones');
     assert.equal('site_mode' in site.payload.settings, false);
     assert.equal(site.payload.siteMode, 'coming_soon', 'the mode travels as its own additive field');
     assert.deepEqual(site.payload.pages, {}, 'the closed mode delivers no content-page text');
     await modeRequest(env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
     const opened = await publicSite(env);
     assert.equal(opened.payload.pages.rules.title, 'Rules', 'the content pages keep their shape when the site reopens');
+    assert.deepEqual(Object.keys(opened.payload.settings).sort(), ['address_en', 'address_fa', 'phone', 'phone_mobile'],
+      'the open site is the only place the four contact facts appear, and the whitelist never widens');
+    assert.equal('defaultGateway' in opened.payload.settings, false, 'no admin key rides along with the contact facts');
   } finally { db.close(); }
 });
 
@@ -368,39 +380,58 @@ test('the status tab is served to the owner in the closed mode and hidden from v
   } finally { db.close(); }
 });
 
-test('the Terms document is public, marked draft and mode-independent', async () => {
+test('the Terms document is public only when the site is open and a version is published', async () => {
   const { env, db } = createEnv();
   try {
     const session = await adminSession(env);
+    const paths = ['/terms', '/terms/', '/terms/terms.css', '/terms/terms.js'];
+    // Two independent switches: the managed mode and the owner's publication record. A file inside the bundle is
+    // neither of them, so no deploy can publish legal text and no closed site can hand out the page that carries the
+    // owner's identity and contact details. Both switches answer the identical controlled 404.
+    for (const mode of SITE_MODES) {
+      await modeRequest(env, { method: 'PUT', body: { mode, confirm: true }, session });
+      for (const path of paths) {
+        const response = await worker.fetch(new Request(root + path), env);
+        const body = await response.text();
+        assert.equal(response.status, 404, path + ' must stay unpublished in ' + mode);
+        assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, nofollow', path + ' in ' + mode);
+        assert.equal(body.includes('draft-banner'), false, path + ' in ' + mode + ': the bundle draft is not a fallback');
+      }
+    }
+
+    publishTermsRow(db, 'zarbang-terms-v2', 'متن نمونهٔ فارسی.', 'Sample English published body.');
+    await modeRequest(env, { method: 'PUT', body: { mode: 'coming_soon', confirm: true }, session });
+    const whileClosed = await worker.fetch(new Request(root + '/terms/'), env);
+    assert.equal(whileClosed.status, 404, 'a published version does not survive the shop being closed');
+    assert.equal((await whileClosed.text()).includes('Sample English published body.'), false);
+
+    await modeRequest(env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
     const bare = await worker.fetch(new Request(root + '/terms'), env);
     assert.equal(bare.status, 302);
     assert.equal(new URL(bare.headers.get('Location'), root).pathname, '/terms/');
-    for (const mode of SITE_MODES) {
-      await modeRequest(env, { method: 'PUT', body: { mode, confirm: true }, session });
-      const page = await worker.fetch(new Request(root + '/terms/'), env);
-      const html = await page.text();
-      assert.equal(page.status, 200, mode);
-      assert.equal(page.headers.get('X-Robots-Tag'), 'noindex, follow',
-        mode + ': unfinished legal text stays readable but out of the index, in either site mode');
-      assert.match(html, /<meta name="robots" content="noindex, follow">/, mode + ': the document must not contradict its own header');
-      assert.match(html, /<link rel="canonical" href="https:\/\/api\.zarbang\.ir\/terms\/">/, mode + ': the legal page has exactly one URL');
-      assert.match(html, /role="tablist"/, mode);
-      assert.match(html, /id="panel-fa"/, mode);
-      assert.match(html, /id="panel-en"/, mode);
-      assert.match(html, /class="pending"/, mode + ': unfinished legal text must stay visibly pending');
-      assert.match(html, /href="\/login\/"/, mode + ': the admin entry stays reachable from the legal page in both modes');
-      for (const asset of ['/terms/terms.css', '/terms/terms.js']) {
-        const res = await worker.fetch(new Request(root + asset), env);
-        assert.equal(res.status, 200, asset + ' in ' + mode);
-        assert.equal(res.headers.get('X-Robots-Tag'), null, asset + ' must not inherit the admin noindex');
-      }
-      // Only the two known assets are reachable: the block must not degrade into a general file reader.
-      for (const leak of ['/terms/index.html', '/terms/terms.html', '/terms/admin/index.html', '/terms/notes.txt']) {
-        const res = await worker.fetch(new Request(root + leak), env);
-        assert.equal(res.status, 404, leak + ' must not be served in ' + mode);
-      }
-      // Terms needs no session in any mode, so a legal document never disappears behind the shop being closed.
-      assert.equal((await worker.fetch(new Request(root + '/terms/'), env)).status, 200, mode);
+    const page = await worker.fetch(new Request(root + '/terms/'), env);
+    const html = await page.text();
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('X-Robots-Tag'), 'noindex, follow',
+      'publishing a version is an editorial act, so the draft crawl policy still applies');
+    assert.match(html, /<meta name="robots" content="noindex, follow">/, 'the document must not contradict its own header');
+    assert.match(html, /<link rel="canonical" href="https:\/\/api\.zarbang\.ir\/terms\/">/, 'the legal page has exactly one URL');
+    assert.match(html, /role="tablist"/);
+    assert.match(html, /id="panel-fa"/);
+    assert.match(html, /id="panel-en"/);
+    assert.match(html, /href="\/login\/"/, 'the admin entry stays reachable from the legal page');
+    assert.ok(html.includes('zarbang-terms-v2'));
+    assert.ok(html.includes('Sample English published body.'), 'the text comes from the published row');
+    assert.ok(html.includes('متن نمونهٔ فارسی.'), 'the Persian panel must be visible on the published document');
+    assert.equal(html.includes('draft-banner'), false, 'the shipped draft banner must be replaced, not merged');
+    for (const asset of ['/terms/terms.css', '/terms/terms.js']) {
+      const res = await worker.fetch(new Request(root + asset), env);
+      assert.equal(res.status, 200, asset);
+      assert.equal(res.headers.get('X-Robots-Tag'), null, asset + ' must not inherit the admin noindex');
+    }
+    // Only the two known assets are reachable: the block must not degrade into a general file reader.
+    for (const leak of ['/terms/index.html', '/terms/terms.html', '/terms/admin/index.html', '/terms/notes.txt']) {
+      assert.equal((await worker.fetch(new Request(root + leak), env)).status, 404, leak + ' must not be served');
     }
   } finally { db.close(); }
 });
@@ -480,8 +511,8 @@ test('the public catalog is withheld by the API while the site is closed', async
     assert.deepEqual(closedSite.payload.products, [], 'a closed site delivers no catalog rows at all');
     assert.equal(closedSite.payload.catalogOpen, false);
     assert.deepEqual(Object.keys(closedSite.payload.pages), [], 'the content pages are full-site content too');
-    assert.deepEqual(Object.keys(closedSite.payload.settings).sort(), ['address_en', 'address_fa', 'phone', 'phone_mobile'],
-      'the contact whitelist is untouched by the gate: the mode hides the section, the API keeps the same four facts');
+    assert.deepEqual(closedSite.payload.settings, {},
+      'the contact facts are full-site content like everything else behind the gate, so a closed site carries none');
     assert.equal(JSON.stringify(closedSite.payload).includes('Orbit Vessel'), false, 'no product title may survive in the payload');
     assert.equal(JSON.stringify(closedSite.payload).includes('1200000'), false, 'no price may survive either');
 
@@ -499,6 +530,8 @@ test('the public catalog is withheld by the API while the site is closed', async
     await modeRequest(env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
     const reopened = await publicSite(env);
     assert.equal(reopened.payload.products.length, 1, 'restoring the mode restores the catalog with no other change');
+    assert.deepEqual(Object.keys(reopened.payload.settings).sort(), ['address_en', 'address_fa', 'phone', 'phone_mobile'],
+      'and the same four whitelisted facts come back, which proves the closed answer was gating, not deletion');
     assert.equal(reopened.payload.products[0].name || reopened.payload.products[0].title, 'Orbit Vessel');
     const again = await jsonGet(env, '/api/public/pages/rules');
     assert.equal(again.status, 200, 'the same request works again the moment the site reopens');

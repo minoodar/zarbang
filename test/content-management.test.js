@@ -325,6 +325,10 @@ test('the public content endpoint serves only approved copy and never breaks a p
     assert.equal(damaged.status, 200, 'a damaged copy row must not turn a public page into a 500');
     assert.deepEqual(damaged.payload, { fa: {}, en: {} }, 'a damaged row means "use the shipped copy"');
 
+    const closedSite = await publicSite({ ...env, DB: createSqliteD1(db) });
+    assert.equal(closedSite.status, 200);
+    assert.deepEqual(closedSite.payload.settings, {}, 'a closed site projects no contact fact at all');
+    await call(root + '/api/admin/site-mode', env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
     const site = await publicSite({ ...env, DB: createSqliteD1(db) });
     assert.equal(site.status, 200);
     assert.deepEqual(Object.keys(site.payload.settings).sort(), ['address_en', 'address_fa', 'phone'],

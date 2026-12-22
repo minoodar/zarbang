@@ -193,20 +193,24 @@ async function handlePublic(request, env, url) {
     return json({ id, code, enabled });
   }
   if (request.method === 'GET' && path === '/api/public/site') {
-    const [pageRows, settingRows, siteMode] = await Promise.all([
-      env.DB.prepare('SELECT page_key, title, markdown FROM site_pages ORDER BY page_key').all(),
-      env.DB.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key IN ('phone','phone_mobile','address_en','address_fa')").all(),
-      readSiteMode(env)
-    ]);
+    const siteMode = await readSiteMode(env);
     const closed = catalogClosed(siteMode);
-    // A closed site is not a shop with a hidden sign: the catalog rows and the content pages are simply not queried,
-    // so nothing sensitive can leak through a future column added to either projection.
-    const products = closed ? [] : (await listProducts(env, true)).map((product) => toPublicProduct(product));
+    // A closed site is not a shop with a hidden sign: nothing behind the gate is queried at all — not the catalog
+    // rows, not the content pages, not the owner's contact settings — so no column added to any of those tables can
+    // leak through a projection, and the answer is indistinguishable from an empty store.
     const pages = Object.create(null), settings = Object.create(null);
-    if (!closed) (pageRows.results || []).forEach((row) => { pages[row.page_key] = { title: row.title, markdown: row.markdown }; });
-    (settingRows.results || []).forEach((row) => { settings[row.setting_key] = row.setting_value; });
-    // The mode is the only switch the public page reads from here. Both new fields are additive: an older bundle that
-    // ignores them keeps the full site, and a newer bundle meeting a response without them also keeps the full site.
+    let products = [];
+    if (!closed) {
+      const [pageRows, settingRows] = await Promise.all([
+        env.DB.prepare('SELECT page_key, title, markdown FROM site_pages ORDER BY page_key').all(),
+        env.DB.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key IN ('phone','phone_mobile','address_en','address_fa')").all()
+      ]);
+      (pageRows.results || []).forEach((row) => { pages[row.page_key] = { title: row.title, markdown: row.markdown }; });
+      (settingRows.results || []).forEach((row) => { settings[row.setting_key] = row.setting_value; });
+      products = (await listProducts(env, true)).map((product) => toPublicProduct(product));
+    }
+    // Both mode fields are additive: an older bundle that ignores them keeps the full site, and a newer bundle
+    // meeting a response without them also keeps the full site.
     return json({ products, pages, settings, siteMode: siteMode.mode, catalogOpen: !closed, apiVersion: 1 });
   }
   if (request.method === 'GET' && path === '/api/public/products') {
@@ -688,9 +692,10 @@ async function handleAdmin(request, env, url, session) {
       publishedAt: current ? current.publishedAt : null,
       storage: storage,
       fallbackVersion: CUSTOMER_TERMS_VERSION,
-      // What a registration would record as consent today, or null when it would refuse with 503. Separate from
-      // fallbackVersion on purpose: the shipped draft file is still what /terms/ serves, but it is no longer a
-      // consent target, and the panel must not tell the owner that accounts are accepting it.
+      // What a registration would record as consent, or null when it would refuse with 503. Separate from
+      // fallbackVersion on purpose: that name belongs to the shipped draft file, which no public route serves any
+      // more (every Terms surface answers 404 until the owner publishes) and which is no longer a consent target
+      // either, so the panel must not tell the owner that accounts are accepting it.
       consentTarget: await publishedTermsVersion(env),
       languages: CONTENT_LANGUAGES.slice(),
       textMax: TERMS_TEXT_MAX,
@@ -1166,6 +1171,14 @@ async function handleApi(request, env) {
   return response || json({ error: 'Not found' }, 404);
 }
 
+// Whether a Terms document is public right now: the site must be open and the owner must have published a version.
+// Checking the mode first also means a closed site never queries terms_versions, so a hidden document is indistinguishable
+// from a database without migration 0012.
+async function publicTermsVersion(env) {
+  if (catalogClosed(await readSiteMode(env))) return null;
+  return currentTermsVersion(env);
+}
+
 async function serveAssets(request, env) {
   const path = new URL(request.url).pathname;
   if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'Method not allowed' }, 405);
@@ -1197,41 +1210,33 @@ async function serveAssets(request, env) {
     return response;
   }
   // Public legal documents, Worker-hosted for the same reason /account/ is: they belong to the durable service, not
-  // to the static Pages bundle. Deliberately outside every gate in this handler — no session, no site mode, no
-  // feature flag is consulted — so the Terms page stays reachable while the shop is closed and never reveals an
-  // admin surface. It is the only non-admin asset path exempted from the blanket noindex, nofollow, because the
-  // document is meant to be readable; while its text is a draft it still carries noindex, follow below.
-  if (path === '/terms') return Response.redirect(new URL('/terms/', request.url), 302);
-  if (path === '/terms/' || path.startsWith('/terms/')) {
+  // to the static Pages bundle. Two independent switches decide whether any Terms surface is public: the managed
+  // site mode, and the owner's publication record in terms_versions. A file inside the bundle is neither switch, so a
+  // deploy can never publish legal text, and while the shop is closed the document is unreachable — which matters
+  // because the legal copy carries the owner's identity and contact details. Both switches answer the same controlled
+  // 404, so probing the path reveals nothing about which one is down or whether a version exists.
+  if (path === '/terms' || path === '/terms/' || path.startsWith('/terms/')) {
+    const current = await publicTermsVersion(env);
+    if (!current) return json({ error: 'Not found' }, 404, { 'X-Robots-Tag': 'noindex, nofollow' });
+    if (path === '/terms') return Response.redirect(new URL('/terms/', request.url), 302);
     const allowed = new Set(['/terms/terms.css', '/terms/terms.js']);
     const assetPath = path === '/terms/' ? '/terms/' : path;
     if (path !== '/terms/' && !allowed.has(assetPath)) return json({ error: 'Not found' }, 404);
-    // Once the owner has published, the text a customer is asked to accept is the published version stored in
-    // terms_versions, rendered from escaped plain text rather than from a file in the bundle. While nothing is
-    // published — the state of every deployed database today, and of any database that has not had migration 0012
-    // applied — the shipped draft document keeps being served byte-for-byte as before.
+    // The text a customer is asked to accept is the published row in terms_versions, rendered from escaped plain
+    // text. Nothing else is a Terms document: the bundle copy stays a draft that no public route serves.
     if (path === '/terms/') {
-      const current = await currentTermsVersion(env);
-      if (current) {
-        const published = await readTermsVersion(env, current.version);
-        const rendered = new Response(renderTermsDocument(published), {
-          status: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
-        });
-        // Publishing a version is an editorial act, not the owner's legal acceptance, so the crawl policy still
-        // follows TERMS_IS_DRAFT rather than the existence of a row.
-        if (TERMS_IS_DRAFT) rendered.headers.set('X-Robots-Tag', 'noindex, follow');
-        return rendered;
-      }
+      const published = await readTermsVersion(env, current.version);
+      const rendered = new Response(renderTermsDocument(published), {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
+      });
+      // Publishing a version is an editorial act, not the owner's legal acceptance, so the crawl policy still
+      // follows TERMS_IS_DRAFT rather than the existence of a row.
+      if (TERMS_IS_DRAFT) rendered.headers.set('X-Robots-Tag', 'noindex, follow');
+      return rendered;
     }
-    const asset = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), request));
-    const response = new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers: new Headers(asset.headers) });
-    // "Follow" keeps the links out of the closed shop crawlable; "noindex" keeps unfinished legal text out of the
-    // results. Only the document carries it: a stylesheet and a script are not indexable, and the asset responses must
-    // stay byte-comparable to what they were before the gate existed. This is the whole crawl policy for the draft —
-    // the page collects no consent and promises nothing.
-    if (TERMS_IS_DRAFT && assetPath === '/terms/') response.headers.set('X-Robots-Tag', 'noindex, follow');
-    return response;
+    // Only the two known assets are reachable, and a stylesheet or script carries no crawl policy of its own.
+    return env.ASSETS.fetch(new Request(new URL(assetPath, request.url), request));
   }
   // Customer email-link surface (verification + password reset). Worker-hosted like the admin, never copied to
   // Pages, and kept out of search indexes because its links carry single-use tokens in the URL fragment.
@@ -1293,19 +1298,21 @@ export default {
     if (new URL(request.url).pathname.startsWith('/api/public/')) response = withCors(response, request, env);
     const finalPath = new URL(request.url).pathname;
     // The Terms page is the one Worker-served document meant to be read by the public, so it is the one asset path
-    // exempted from the blanket noindex, nofollow that covers /login/, /admin/ and /account/ — serveAssets answers it
-    // with noindex, follow instead while the text is a draft.
+    // exempted from the blanket noindex, nofollow that covers /login/, /admin/ and /account/. The exemption only ever
+    // reaches a document that passed the publication gate; a gated Terms path sets noindex, nofollow for itself.
     const termsSurface = finalPath === '/terms' || finalPath.startsWith('/terms/');
     return applySecurity(response, (adminSurface && !termsSurface) || finalPath.startsWith('/api/admin/'));
   },
 
   // The only path that drains the customer email outbox. It exists solely as a cron entry point: no route in
   // handleApi or serveAssets calls it, so nothing a visitor can request can push a queued message towards a
-  // transport. drainCustomerEmailOutbox returns immediately while CUSTOMER_EMAIL_ENABLED is not 'true', which is
-  // the state of every deployed environment today, and an enabled-but-unconfigured environment throws rather than
-  // silently doing nothing. The local stub is additionally refused outside ENVIRONMENT=local. Note that no
-  // `crons` key exists in worker/wrangler.toml or worker/wrangler.production.toml, so this handler never fires
-  // until the owner approves adding a schedule as an activation step.
+  // transport. drainCustomerEmailOutbox answers a skipped record while the email feature flag is not enabled, and an
+  // enabled-but-unconfigured environment throws rather than silently doing nothing; the local stub is additionally
+  // refused outside ENVIRONMENT=local. Sending is conditional at both ends upstream: an account has to exist before
+  // anything can be queued, and only a queued row can reach a transport, so a closed registration gate leaves the
+  // outbox empty whatever the schedule does. Whether a schedule is registered, and what any flag holds in a deployed
+  // environment, is owner-operated configuration outside this repository, and no code path here depends on it. No
+  // checked-in wrangler config declares a `crons` key, so a config deploy neither creates nor removes a schedule.
   async scheduled(event, env, ctx) {
     ctx.waitUntil(drainCustomerEmailOutbox(env, { now: Date.parse(event && event.scheduledTime) || Date.now() }));
   }

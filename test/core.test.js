@@ -1084,7 +1084,10 @@ test('Enamad admin settings are authenticated, saved atomically, and exposed pub
   assert.equal(publicSite.status, 200);
   const publicSiteBody = await publicSite.json();
   assert.equal(Object.hasOwn(publicSiteBody.settings, 'enamad_config'), false);
-  assert.match(publicSettingsSql, /IN \('phone','phone_mobile','address_en','address_fa'\)/);
+  // This database has no site_mode row, so it resolves to the fail-closed default: the contact settings must not be
+  // queried at all, which is what makes "closed means nothing was read" observable instead of inferred.
+  assert.equal(publicSettingsSql, '', 'a closed site must never issue the contact settings query');
+  assert.deepEqual(publicSiteBody.settings, {});
 
   const unauthenticatedSave = await worker.fetch(new Request('https://zarbang.test/api/admin/enamad', {
     method: 'PUT', headers: { Origin: 'https://zarbang.test', 'Content-Type': 'application/json' },
