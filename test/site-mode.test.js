@@ -84,6 +84,12 @@ function storeMode(db, value) {
   db.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at')
     .run('site_mode', value, 1700000000000);
 }
+// The store migration predates the mobile field, so a test that wants four contact facts writes the row the way the
+// admin panel writes it: one upsert into the same key/value table, no schema change anywhere.
+function storeMobile(db) {
+  db.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at')
+    .run('phone_mobile', '0912-000-0000', 1700000000000);
+}
 async function publicSite(env) {
   const response = await worker.fetch(new Request(root + '/api/public/site'), env);
   return { status: response.status, payload: await response.json() };
@@ -265,6 +271,7 @@ test('the mode stays out of the settings whitelist on both settings surfaces', a
   const { env, db } = createEnv();
   try {
     const session = await adminSession(env);
+    storeMobile(db);
     // The seeded database already stores keys the public payload must never echo, so this is a real whitelist check
     // rather than an empty-table accident.
     assert.ok(countRow(db, "SELECT COUNT(*) AS n FROM site_settings WHERE setting_key = 'default_gateway'"), 'the settings table holds non-public keys');
@@ -272,9 +279,9 @@ test('the mode stays out of the settings whitelist on both settings surfaces', a
     const adminResponse = await worker.fetch(new Request(root + '/api/admin/settings', { headers: { Cookie: '__Host-zarbang_session=' + session.token } }), env);
     const site = await publicSite(env);
     assert.deepEqual(Object.keys((await adminResponse.json()).settings).sort(),
-      ['addressEn', 'addressFa', 'defaultGateway', 'phone', 'visitorsChooseGateway']);
-    assert.deepEqual(Object.keys(site.payload.settings).sort(), ['address_en', 'address_fa', 'phone'],
-      'the public settings object must keep exactly the keys it has always exposed');
+      ['addressEn', 'addressFa', 'defaultGateway', 'phone', 'phoneMobile', 'visitorsChooseGateway']);
+    assert.deepEqual(Object.keys(site.payload.settings).sort(), ['address_en', 'address_fa', 'phone', 'phone_mobile'],
+      'the public settings object carries the four contact facts and nothing else');
     assert.equal('site_mode' in site.payload.settings, false);
     assert.equal(site.payload.siteMode, 'coming_soon', 'the mode travels as its own additive field');
     assert.deepEqual(site.payload.pages, {}, 'the closed mode delivers no content-page text');
@@ -460,6 +467,7 @@ test('the public catalog is withheld by the API while the site is closed', async
   const { env, db } = createEnv();
   try {
     seedProduct(db);
+    storeMobile(db);
     const session = await adminSession(env);
     await modeRequest(env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
     const opened = await publicSite(env);
@@ -472,7 +480,8 @@ test('the public catalog is withheld by the API while the site is closed', async
     assert.deepEqual(closedSite.payload.products, [], 'a closed site delivers no catalog rows at all');
     assert.equal(closedSite.payload.catalogOpen, false);
     assert.deepEqual(Object.keys(closedSite.payload.pages), [], 'the content pages are full-site content too');
-    assert.deepEqual(Object.keys(closedSite.payload.settings).sort(), ['address_en', 'address_fa', 'phone'], 'the settings whitelist is untouched by the gate');
+    assert.deepEqual(Object.keys(closedSite.payload.settings).sort(), ['address_en', 'address_fa', 'phone', 'phone_mobile'],
+      'the contact whitelist is untouched by the gate: the mode hides the section, the API keeps the same four facts');
     assert.equal(JSON.stringify(closedSite.payload).includes('Orbit Vessel'), false, 'no product title may survive in the payload');
     assert.equal(JSON.stringify(closedSite.payload).includes('1200000'), false, 'no price may survive either');
 

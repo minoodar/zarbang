@@ -10,7 +10,11 @@ function runSite(protocol, hostname, fetch) {
     'product-grid': { innerHTML: '', textContent: '' },
     'product-details': { innerHTML: '', textContent: '' },
     'join-form': { checkValidity: () => true, reportValidity() {}, addEventListener() {} },
-    'form-message': { textContent: '' }
+    'form-message': { textContent: '' },
+    'contact-list': { hidden: true, textContent: '' },
+    'contact-phone-row': { hidden: true }, 'contact-phone': { hidden: true, textContent: '' },
+    'contact-mobile-row': { hidden: true }, 'contact-mobile': { hidden: true, textContent: '' },
+    'contact-address-row': { hidden: true }, 'contact-address': { hidden: true, textContent: '' }
   };
   const seal = { src: '', attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } };
   const badge = { hidden: false, href: '', querySelector(selector) { return selector === '.zt__seal' ? seal : null; } };
@@ -74,4 +78,53 @@ test('public page replaces fallback with a valid API catalog using Toman values'
   assert.match(elements['product-grid'].innerHTML, /120,000 Toman/);
   assert.doesNotMatch(elements['product-grid'].innerHTML, /FICTIONAL SAMPLE/);
   assert.match(elements['product-details'].innerHTML, /Entries open soon/);
+});
+
+// The contact block is settings-driven: nothing in the bundle owns an address or a number, and an absent value shows
+// no row instead of a placeholder the owner would have to hunt for later.
+function runContactSite(settings) {
+  const result = runSite('http:', 'localhost', async (url) => {
+    if (url.endsWith('/api/public/enamad')) return { ok: true, json: async () => ({ id: '1', code: 'c', enabled: false }) };
+    return { ok: true, json: async () => ({ products: [], settings, siteMode: 'full_site' }) };
+  });
+  return new Promise((resolve) => setImmediate(() => resolve(result)));
+}
+
+test('public contact rows render the four owner-managed facts and nothing invented', async () => {
+  const { elements } = await runContactSite({
+    phone: '028-000-0000', phone_mobile: '0912-000-0000',
+    address_en: 'No. 1, Example Street, Qazvin, Iran', address_fa: 'قزوین، خیابان نمونه، پلاک ۱'
+  });
+  assert.equal(elements['contact-list'].hidden, false, 'a usable setting must reveal the contact list');
+  assert.equal(elements['contact-phone-row'].hidden, false);
+  assert.equal(elements['contact-phone'].textContent, '028-000-0000');
+  assert.equal(elements['contact-mobile'].textContent, '0912-000-0000');
+  assert.equal(elements['contact-address'].textContent, 'قزوین، خیابان نمونه، پلاک ۱',
+    'with no language chosen the page is Persian, so the Persian address is the one shown');
+});
+
+test('a missing contact setting hides its own row instead of leaving a placeholder behind', async () => {
+  const { elements } = await runContactSite({ phone: '028-000-0000', address_fa: '   ' });
+  assert.equal(elements['contact-phone'].textContent, '028-000-0000');
+  assert.equal(elements['contact-mobile-row'].hidden, true, 'an unsaved mobile must not appear as an empty line');
+  assert.equal(elements['contact-address-row'].hidden, true, 'a blank address is an unsaved address');
+  assert.equal(elements['contact-address'].textContent, '');
+
+  const empty = await runContactSite(undefined);
+  assert.equal(empty.elements['contact-list'].hidden, true, 'no settings at all means no contact block at all');
+});
+
+// The shipped document owns labels, not facts: the owner's address and numbers live in the settings the panel writes,
+// so a correction there needs no bundle edit and the file can never serve a stale number.
+test('the shipped contact block carries labels only and no placeholder text', async () => {
+  for (const file of ['../index.html', '../docs/index.html']) {
+    const html = await readFile(new URL(file, import.meta.url), 'utf8');
+    const block = html.match(/<div class="contact-anchor" id="contact">[\s\S]*?<\/div>/);
+    assert.ok(block, file + ' must carry the settings-driven contact block');
+    assert.equal(/<span class="contact-value"[^>]*>[^<\s]/.test(block[0]), false, 'every value slot ships empty');
+    assert.equal(block[0].includes('data-i18n="footer.placeholderText"'), false, 'the contact section is no longer a placeholder');
+    assert.equal(/\d{4}/.test(block[0].replace(/id="[^"]*"/g, '')), false, 'no phone digits may be baked into the bundle');
+    assert.equal((html.match(/data-i18n="footer\.placeholderText"/g) || []).length, 3,
+      'the three content pages keep their placeholder line and the contact block does not');
+  }
 });

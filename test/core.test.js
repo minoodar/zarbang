@@ -4,7 +4,7 @@ import {
   base32Decode, decryptSecret, encryptSecret, hashPassword, hashRecoveryCode, recoveryCodes,
   totpCode, verifyPassword, verifyTotp
 } from '../worker/src/security.js';
-import { parseCsvCell, validateEnamadSettings, validateMarkdown, validateProduct, validateSettings } from '../worker/src/validation.js';
+import { parseCsvCell, validateContactSettings, validateEnamadSettings, validateMarkdown, validateProduct, validateSettings } from '../worker/src/validation.js';
 import { toPublicProduct } from '../worker/src/public-catalog.js';
 import { zibalAdapter, ZIBAL_DOCS_VERIFIED } from '../worker/src/gateways/zibal.js';
 import { createFirstAdmin, finishLogin, startLogin, validateSetupToken } from '../worker/src/auth.js';
@@ -514,8 +514,22 @@ test('public catalog maps D1 products into the static page contract without expo
 
 test('site settings preserve the exact supplied Persian address', () => {
   const address = 'قزوین، خیابان فردوسی، کوچه ۲۴، پلاک ۲۵۱';
-  const settings = validateSettings({ phone: '+98-28-33322811', addressEn: 'Qazvin, Ferdowsi St., Alley 24, No. 251', addressFa: address, defaultGateway: 'zibal', visitorsChooseGateway: false });
+  const settings = validateSettings({ phone: '+98-28-33322811', phoneMobile: '0912-000-0000', addressEn: 'Qazvin, Ferdowsi St., Alley 24, No. 251', addressFa: address, defaultGateway: 'zibal', visitorsChooseGateway: false });
   assert.equal(settings.addressFa, address);
+  assert.equal(settings.phoneMobile, '0912-000-0000');
+});
+
+// The four contact facts are four independent values, and the two numbers share one shape rule so the owner can keep
+// either the local (028…, 0912…) or the international (+98…) form they prefer. Fictional digits only: a committed
+// fixture must never carry a real subscriber number.
+test('contact settings require both numbers and reject anything that is not a phone', () => {
+  const base = { phone: '028-000-0000', phoneMobile: '0912-000-0000', addressEn: 'No. 1, Example Street, Qazvin, Iran', addressFa: 'قزوین، خیابان نمونه، پلاک ۱' };
+  assert.deepEqual(validateContactSettings(base), base);
+  assert.equal(validateContactSettings({ ...base, phoneMobile: '  0912 000 0000  ' }).phoneMobile, '0912 000 0000');
+  assert.equal(validateContactSettings({ ...base, phoneMobile: '+98-912-000-0000' }).phoneMobile, '+98-912-000-0000');
+  for (const bad of [undefined, '', 'call us', '0912<script>', '0912']) {
+    assert.throws(() => validateContactSettings({ ...base, phoneMobile: bad }), /Mobile phone/, 'a mobile number of ' + JSON.stringify(bad) + ' must be refused');
+  }
 });
 
 test('CSV cells neutralize formula prefixes after whitespace', () => {
@@ -756,6 +770,7 @@ test('contact settings endpoint updates only contact keys and preserves gateway 
   };
   const settingsRows = {
     phone: { setting_value: '+98-28-33322811', updated_at: 101 },
+    phone_mobile: { setting_value: '0912-000-0000', updated_at: 104 },
     address_en: { setting_value: 'Old English address', updated_at: 102 },
     address_fa: { setting_value: 'نشانی قبلی', updated_at: 103 },
     default_gateway: { setting_value: 'zibal', updated_at: 501 },
@@ -795,7 +810,7 @@ test('contact settings endpoint updates only contact keys and preserves gateway 
         for (const statement of statements) {
           assert.match(statement.sql, /INSERT INTO site_settings\(setting_key, setting_value, updated_at\) VALUES \(\?, \?, \?\)/);
           const [key, value, updatedAt] = statement.bindings;
-          assert.ok(['phone', 'address_en', 'address_fa'].includes(key));
+          assert.ok(['phone', 'phone_mobile', 'address_en', 'address_fa'].includes(key));
           settingsRows[key] = { setting_value: value, updated_at: updatedAt };
         }
         return statements.map(() => ({ meta: { changes: 1 } }));
@@ -810,6 +825,7 @@ test('contact settings endpoint updates only contact keys and preserves gateway 
   };
   const contactSettings = {
     phone: '+98-21-12345678',
+    phoneMobile: '0912-123-4567',
     addressEn: 'Qazvin, Example Street 12',
     addressFa: 'قزوین، خیابان نمونه، پلاک ۱۲'
   };
@@ -820,10 +836,11 @@ test('contact settings endpoint updates only contact keys and preserves gateway 
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { settings: contactSettings });
   assert.equal(batches.length, 1);
-  assert.equal(batches[0].length, 3);
-  assert.deepEqual(batches[0].map((statement) => statement.bindings[0]).sort(), ['address_en', 'address_fa', 'phone']);
+  assert.equal(batches[0].length, 4);
+  assert.deepEqual(batches[0].map((statement) => statement.bindings[0]).sort(), ['address_en', 'address_fa', 'phone', 'phone_mobile']);
   assert.equal(new Set(batches[0].map((statement) => statement.bindings[2])).size, 1);
   assert.deepEqual(settingsRows.phone, { setting_value: contactSettings.phone, updated_at: batches[0][0].bindings[2] });
+  assert.deepEqual(settingsRows.phone_mobile, { setting_value: contactSettings.phoneMobile, updated_at: batches[0][0].bindings[2] });
   assert.deepEqual(settingsRows.address_en, { setting_value: contactSettings.addressEn, updated_at: batches[0][0].bindings[2] });
   assert.deepEqual(settingsRows.address_fa, { setting_value: contactSettings.addressFa, updated_at: batches[0][0].bindings[2] });
   assert.deepEqual({
@@ -837,6 +854,13 @@ test('contact settings endpoint updates only contact keys and preserves gateway 
   }), env);
   assert.equal(invalidResponse.status, 400);
   assert.equal(batches.length, 1);
+
+  // A missing mobile is refused the same way, so the public contact block can never be half-saved into an empty row.
+  const missingMobileResponse = await worker.fetch(new Request('https://zarbang.test/api/admin/settings/contact', {
+    method: 'PUT', headers, body: JSON.stringify({ ...contactSettings, phoneMobile: undefined })
+  }), env);
+  assert.equal(missingMobileResponse.status, 400);
+  assert.equal(batches.length, 1, 'a refused contact save must not open a second batch');
   assert.deepEqual({
     default_gateway: settingsRows.default_gateway,
     visitors_choose_gateway: settingsRows.visitors_choose_gateway
@@ -1060,7 +1084,7 @@ test('Enamad admin settings are authenticated, saved atomically, and exposed pub
   assert.equal(publicSite.status, 200);
   const publicSiteBody = await publicSite.json();
   assert.equal(Object.hasOwn(publicSiteBody.settings, 'enamad_config'), false);
-  assert.match(publicSettingsSql, /IN \('phone','address_en','address_fa'\)/);
+  assert.match(publicSettingsSql, /IN \('phone','phone_mobile','address_en','address_fa'\)/);
 
   const unauthenticatedSave = await worker.fetch(new Request('https://zarbang.test/api/admin/enamad', {
     method: 'PUT', headers: { Origin: 'https://zarbang.test', 'Content-Type': 'application/json' },

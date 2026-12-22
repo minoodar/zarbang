@@ -121,13 +121,20 @@ export function validateMarkdown(value) {
   return text;
 }
 
+const PHONE_PATTERN = /^\+?[0-9][0-9 ()-]{6,28}$/;
+
+// The four public contact facts are stored as four independent site_settings keys, so the owner can correct one
+// address without retyping the others and no published document ever has to be edited to change a number. Both
+// numbers share one pattern on purpose: the local forms (028…, 0912…) and the +98 forms must all be savable.
 export function validateContactSettings(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Settings must be an object');
-  const phone = requireString(input.phone, 'Phone', 8, 30);
-  if (!/^\+?[0-9][0-9 ()-]{6,28}$/.test(phone)) throw new HttpError(400, 'Phone format is invalid');
+  const phone = requireString(input.phone, 'Landline', 8, 30);
+  if (!PHONE_PATTERN.test(phone)) throw new HttpError(400, 'Landline format is invalid');
+  const phoneMobile = requireString(input.phoneMobile, 'Mobile phone', 8, 30);
+  if (!PHONE_PATTERN.test(phoneMobile)) throw new HttpError(400, 'Mobile phone format is invalid');
   const addressEn = requireString(input.addressEn, 'English address', 5, 300);
   const addressFa = requireString(input.addressFa, 'Persian address', 5, 300);
-  return { phone, addressEn, addressFa };
+  return { phone, phoneMobile, addressEn, addressFa };
 }
 
 export function validateEnamadSettings(input) {
@@ -286,11 +293,11 @@ export function validateClaimedTermsVersion(value) {
 }
 
 export function validateSettings(input) {
-  const { phone, addressEn, addressFa } = validateContactSettings(input);
+  const { phone, phoneMobile, addressEn, addressFa } = validateContactSettings(input);
   const defaultGateway = requireString(input.defaultGateway, 'Default gateway', 1, 40);
   if (defaultGateway !== 'zibal') throw new HttpError(400, 'Default gateway is not supported yet');
   const visitorsChooseGateway = input.visitorsChooseGateway === true;
-  return { phone, addressEn, addressFa, defaultGateway, visitorsChooseGateway };
+  return { phone, phoneMobile, addressEn, addressFa, defaultGateway, visitorsChooseGateway };
 }
 
 export function validateGateway(input) {

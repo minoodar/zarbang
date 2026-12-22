@@ -195,7 +195,7 @@ async function handlePublic(request, env, url) {
   if (request.method === 'GET' && path === '/api/public/site') {
     const [pageRows, settingRows, siteMode] = await Promise.all([
       env.DB.prepare('SELECT page_key, title, markdown FROM site_pages ORDER BY page_key').all(),
-      env.DB.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key IN ('phone','address_en','address_fa')").all(),
+      env.DB.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key IN ('phone','phone_mobile','address_en','address_fa')").all(),
       readSiteMode(env)
     ]);
     const closed = catalogClosed(siteMode);
@@ -606,7 +606,7 @@ async function handleAdmin(request, env, url, session) {
   }
   if (method === 'PUT' && path === '/api/admin/settings/contact') {
     const settings = validateContactSettings(await readJson(request)); const now = Date.now();
-    const statements = Object.entries({ phone: settings.phone, address_en: settings.addressEn, address_fa: settings.addressFa })
+    const statements = Object.entries({ phone: settings.phone, phone_mobile: settings.phoneMobile, address_en: settings.addressEn, address_fa: settings.addressFa })
       .map(([key, value]) => env.DB.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at').bind(key, value, now));
     await env.DB.batch(statements);
     await auditAction(env, 'settings.update', 'settings', 'site');
@@ -647,7 +647,7 @@ async function handleAdmin(request, env, url, session) {
   }
   if (method === 'PUT' && path === '/api/admin/settings') {
     const settings = validateSettings(await readJson(request)); const now = Date.now();
-    const statements = Object.entries({ phone: settings.phone, address_en: settings.addressEn, address_fa: settings.addressFa, default_gateway: settings.defaultGateway, visitors_choose_gateway: settings.visitorsChooseGateway ? '1' : '0' })
+    const statements = Object.entries({ phone: settings.phone, phone_mobile: settings.phoneMobile, address_en: settings.addressEn, address_fa: settings.addressFa, default_gateway: settings.defaultGateway, visitors_choose_gateway: settings.visitorsChooseGateway ? '1' : '0' })
       .map(([key, value]) => env.DB.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at').bind(key, value, now));
     await env.DB.batch(statements); await auditAction(env, 'settings.update', 'settings', 'site'); return json({ settings });
   }
@@ -1023,7 +1023,7 @@ async function handleAdmin(request, env, url, session) {
 async function readSettings(env) {
   const rows = await env.DB.prepare('SELECT setting_key, setting_value FROM site_settings').all(); const values = Object.create(null);
   (rows.results || []).forEach((row) => { values[row.setting_key] = row.setting_value; });
-  return { phone: values.phone || '', addressEn: values.address_en || '', addressFa: values.address_fa || '', defaultGateway: values.default_gateway || 'zibal', visitorsChooseGateway: values.visitors_choose_gateway === '1' };
+  return { phone: values.phone || '', phoneMobile: values.phone_mobile || '', addressEn: values.address_en || '', addressFa: values.address_fa || '', defaultGateway: values.default_gateway || 'zibal', visitorsChooseGateway: values.visitors_choose_gateway === '1' };
 }
 
 // Public appearance lives in the same key/value settings table as the other site settings. Each stored value is

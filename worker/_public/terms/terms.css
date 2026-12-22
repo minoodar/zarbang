@@ -144,6 +144,8 @@ a { color: inherit; }
   background: var(--gold-soft);
 }
 .draft-banner p { margin: 0; color: var(--paper); font-size: 12.5px; line-height: 1.85; }
+/* The draft warning holds one paragraph per language, and .draft-banner p zeroes their margins, so the break lives here. */
+.banner-text { display: flex; flex-direction: column; row-gap: 12px; }
 /* A published version carries the same note box without the draft wording, so the banner shape stays one thing in
    the stylesheet and only its flag changes. Rendered by worker/src/terms-store.js. */
 .version-banner {

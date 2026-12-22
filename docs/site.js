@@ -234,6 +234,47 @@
     }
   }
 
+  // The contact facts belong to the owner's settings, not to this file. The admin panel writes four independent
+  // fields and the page renders whatever the API returns, so correcting a number never means editing the bundle.
+  // A blank or absent value hides its own row and a payload with nothing usable keeps the whole list hidden, which
+  // is why the shipped markup carries no placeholder text that could outlive a settings change.
+  var contactSettings = null;
+  function contactSettingText(key) {
+    var value = contactSettings ? contactSettings[key] : '';
+    if (typeof value !== 'string') return '';
+    var clean = value.replace(/^\s+|\s+$/g, '');
+    return clean.length && clean.length <= 300 ? clean : '';
+  }
+  function renderContactSettings() {
+    var list = document.getElementById('contact-list');
+    if (!list) return;
+    var language = i18n && typeof i18n.getLanguage === 'function' ? i18n.getLanguage() : 'fa';
+    var rows = [
+      ['contact-phone-row', 'contact-phone', contactSettingText('phone')],
+      ['contact-mobile-row', 'contact-mobile', contactSettingText('phone_mobile')],
+      ['contact-address-row', 'contact-address', contactSettingText(language === 'en' ? 'address_en' : 'address_fa')]
+    ];
+    var shown = 0;
+    rows.forEach(function (row) {
+      var value = document.getElementById(row[1]);
+      var container = document.getElementById(row[0]);
+      if (!value || !container) return;
+      if (row[2]) {
+        value.textContent = row[2];
+        container.hidden = false;
+        shown += 1;
+      } else {
+        value.textContent = '';
+        container.hidden = true;
+      }
+    });
+    list.hidden = shown === 0;
+  }
+  function applyContactSettings(settings) {
+    contactSettings = settings && typeof settings === 'object' ? settings : null;
+    renderContactSettings();
+  }
+
   render(fallback);
   if (window.location.protocol !== 'file:') {
     loadEnamadSettings();
@@ -241,6 +282,7 @@
     if (endpoint) {
       requestJson(endpoint, 3500).then(function (payload) {
         applySiteMode(payload && payload.siteMode);
+        applyContactSettings(payload && payload.settings);
         var products = validApiProducts(payload);
         if (products.length) render(products);
       }).catch(function () {
@@ -252,6 +294,7 @@
   if (i18n && typeof i18n.onLanguageChange === 'function') {
     i18n.onLanguageChange(function () {
       if (siteClosed) return;
+      renderContactSettings();
       if (currentItems) render(currentItems);
       var disc = document.querySelector('.landing__disc');
       if (disc && disc.getAttribute('href') === '#products') {

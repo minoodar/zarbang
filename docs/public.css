@@ -444,13 +444,15 @@ a:hover {
   color:var(--muted);
   font-size:11px
 }
-.placeholder-anchor {
+.placeholder-anchor,
+.contact-anchor {
   flex-basis:calc(50% - 16px);
   padding-block:12px;
   border-block-start:1px solid var(--line);
   scroll-margin-top:20px
 }
-.placeholder-anchor h2 {
+.placeholder-anchor h2,
+.contact-anchor h2 {
   font-size:15px;
   font-weight:400
 }
@@ -458,6 +460,27 @@ a:hover {
   margin:4px 0 0;
   color:var(--muted);
   font-size:12px
+}
+/* Owner-managed contact facts, rendered from /api/public/site. Kept on the placeholder typography so the block
+   cannot drift from the rest of the footer; the numbers stay ltr because a phone is read the same in both languages. */
+.contact-list {
+  margin:6px 0 0;
+  padding:0;
+  list-style:none;
+  display:grid;
+  gap:4px
+}
+.contact-row {
+  display:flex;
+  gap:10px;
+  align-items:baseline;
+  font-size:12px
+}
+.contact-label {
+  color:var(--muted)
+}
+.contact-value[dir="ltr"] {
+  font-variant-numeric:tabular-nums
 }
 
 
@@ -557,7 +580,8 @@ a:hover {
   width:calc(100% - 36px);
   padding-block-end:130px
 }
-.placeholder-anchor {
+.placeholder-anchor,
+.contact-anchor {
   flex-basis:100%
 }
 .page-section>* {
@@ -703,6 +727,7 @@ body.is-coming-soon #products,
 body.is-coming-soon #join,
 body.is-coming-soon #how,
 body.is-coming-soon .placeholder-anchor,
+body.is-coming-soon .contact-anchor,
 body.is-coming-soon .landing__cta,
 body.is-coming-soon [data-nav="information"],
 body.is-coming-soon [data-service="account"] {

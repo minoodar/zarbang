@@ -68,7 +68,7 @@ export async function readPreviewSite(env) {
   const [pageRows, settingRows, products] = await Promise.all([
     previewDb(env).prepare('SELECT page_key, title, markdown FROM site_pages ORDER BY page_key').all(),
     previewDb(env).prepare(
-      "SELECT setting_key, setting_value FROM site_settings WHERE setting_key IN ('phone','address_en','address_fa')"
+      "SELECT setting_key, setting_value FROM site_settings WHERE setting_key IN ('phone','phone_mobile','address_en','address_fa')"
     ).all(),
     listPreviewProducts(env)
   ]);

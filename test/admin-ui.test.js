@@ -44,6 +44,7 @@ function runAdminScript(fetchImpl) {
   const tab = makeElement('nav-settings', { attributes: { 'data-tab': 'settings', 'aria-controls': 'panel-settings' } });
   tab.tabIndex = 0;
   const phone = makeElement('site-phone');
+  const phoneMobile = makeElement('site-phone-mobile');
   const addressEn = makeElement('site-address-en');
   const addressFa = makeElement('site-address-fa');
   const allowChoice = makeElement('allow-choice', { type: 'checkbox' });
@@ -54,7 +55,7 @@ function runAdminScript(fetchImpl) {
   const toast = makeElement('toast');
   const panel = makeElement('panel-settings', {
     querySelectorAll(selector) {
-      if (selector === 'input') return [phone, addressEn, addressFa, allowChoice];
+      if (selector === 'input') return [phone, phoneMobile, addressEn, addressFa, allowChoice];
       if (selector === 'select, button') return [defaultGateway, saveButton];
       return [];
     }
@@ -62,6 +63,7 @@ function runAdminScript(fetchImpl) {
   const elements = {
     'panel-settings': panel,
     'site-phone': phone,
+    'site-phone-mobile': phoneMobile,
     'site-address-en': addressEn,
     'site-address-fa': addressFa,
     'allow-choice': allowChoice,
@@ -82,7 +84,7 @@ function runAdminScript(fetchImpl) {
     window, document, fetch: fetchImpl, Promise, Intl, Date, Number, String, Object, Array, Boolean, Error,
     URLSearchParams, setTimeout, clearTimeout, console, isFinite, isNaN, encodeURIComponent
   });
-  return { tab, phone, saveButton, toast };
+  return { tab, phone, phoneMobile, saveButton, toast };
 }
 
 test('reopening admin settings re-enables the controls and save button from cache', async () => {
@@ -94,7 +96,7 @@ test('reopening admin settings re-enables the controls and save button from cach
       return {
         status: 200,
         ok: true,
-        json: async () => ({ settings: { phone: '+98-21-00000000', addressEn: 'Address', addressFa: 'نشانی', defaultGateway: 'zibal', visitorsChooseGateway: false } })
+        json: async () => ({ settings: { phone: '+98-21-00000000', phoneMobile: '0912-000-0000', addressEn: 'Address', addressFa: 'نشانی', defaultGateway: 'zibal', visitorsChooseGateway: false } })
       };
     }
     if (url === '/api/admin/gateways') {
@@ -107,11 +109,12 @@ test('reopening admin settings re-enables the controls and save button from cach
     throw new Error(`Unexpected admin fetch: ${url}`);
   };
 
-  const { tab, phone, saveButton } = runAdminScript(fetchImpl);
+  const { tab, phone, phoneMobile, saveButton } = runAdminScript(fetchImpl);
   await settle();
   await settle();
   assert.equal(saveButton.disabled, false, 'the first visit must enable the save button');
   assert.equal(phone.readOnly, false);
+  assert.equal(phoneMobile.value, '0912-000-0000', 'the fourth contact field is filled from the same settings read');
 
   tab.handlers.click();
   assert.equal(saveButton.disabled, false, 'the cached re-entry must not leave the save button disabled');
@@ -119,6 +122,7 @@ test('reopening admin settings re-enables the controls and save button from cach
   await settle();
   assert.equal(saveButton.disabled, false, 'cached settings must not leave the save button disabled');
   assert.equal(phone.readOnly, false, 'cached settings must leave the contact fields editable');
+  assert.equal(phoneMobile.readOnly, false, 'the mobile field is editable like the other three contact facts');
   assert.deepEqual(calls.slice(0, 3), ['/api/auth/me', '/api/admin/settings', '/api/admin/gateways']);
   assert.equal(calls.length, 3, 'cached settings must not be fetched again on re-entry');
 });
@@ -375,7 +379,7 @@ test('admin appearance controls load saved values, save with CSRF, and persist a
       return {
         status: 200,
         ok: true,
-        json: async () => ({ settings: { phone: '+98-21-00000000', addressEn: 'Address', addressFa: 'نشانی', defaultGateway: 'zibal', visitorsChooseGateway: false } })
+        json: async () => ({ settings: { phone: '+98-21-00000000', phoneMobile: '0912-000-0000', addressEn: 'Address', addressFa: 'نشانی', defaultGateway: 'zibal', visitorsChooseGateway: false } })
       };
     }
     if (url === '/api/admin/gateways') {

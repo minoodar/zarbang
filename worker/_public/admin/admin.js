@@ -3,6 +3,20 @@
 /* Authenticated same-origin client restored from the base admin panel. */
 (function () {
   var csrfToken = '';
+  // The four public contact facts, each its own editable field, each its own site_settings key. The panel is the only
+  // place a visitor-facing address or number is written, so the public page never carries a copy of its own.
+  var contactFields = [
+    { id: 'site-address-fa', key: 'addressFa' },
+    { id: 'site-address-en', key: 'addressEn' },
+    { id: 'site-phone', key: 'phone' },
+    { id: 'site-phone-mobile', key: 'phoneMobile' }
+  ];
+  function applyContactValues(settings) {
+    contactFields.forEach(function (field, index) {
+      var element = document.getElementById(field.id);
+      if (element) element.value = String(settings[field.key] || '');
+    });
+  }
   function api(path, options) {
     options = options || {};
     var headers = { Accept: 'application/json' };
@@ -697,9 +711,10 @@
   function makeAdminSettingsReadOnly() {
     var panel = document.getElementById('panel-settings');
     if (!panel) return;
+    var writableIds = contactFields.map(function (field) { return field.id; });
     panel.querySelectorAll('input').forEach(function (control) {
       if (control.type === 'checkbox' || control.type === 'radio') control.disabled = true;
-      else control.readOnly = ['site-phone', 'site-address-en', 'site-address-fa'].indexOf(control.id) === -1;
+      else control.readOnly = writableIds.indexOf(control.id) === -1;
     });
     panel.querySelectorAll('select, button').forEach(function (control) { control.disabled = true; });
   }
@@ -2051,28 +2066,23 @@
   }
 
   function saveAdminSettings() {
-    var phone = document.getElementById('site-phone');
-    var addressEn = document.getElementById('site-address-en');
-    var addressFa = document.getElementById('site-address-fa');
+    var fields = contactFields.map(function (field) { return document.getElementById(field.id); });
     var button = document.getElementById('save-settings');
-    if (!phone || !addressEn || !addressFa || !button || adminSettingsSavePending) return;
+    if (fields.indexOf(null) !== -1 || !button || adminSettingsSavePending) return;
     if (!adminSettingsCache || typeof adminSettingsCache !== 'object') {
       setAdminSettingsSaveMessage('تنظیمات بارگذاری نشده‌اند؛ ذخیره انجام نشد.', true);
       return;
     }
 
-    var originalFieldDisabled = [phone.disabled, addressEn.disabled, addressFa.disabled];
+    var originalFieldDisabled = fields.map(function (field) { return field.disabled; });
     adminSettingsSavePending = true;
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
-    [phone, addressEn, addressFa].forEach(function (field) { field.disabled = true; });
+    fields.forEach(function (field) { field.disabled = true; });
     setAdminSettingsSaveMessage('در حال ذخیرهٔ تنظیمات عمومی...', false);
 
-    var payload = {
-      phone: phone.value,
-      addressEn: addressEn.value,
-      addressFa: addressFa.value
-    };
+    var payload = {};
+    contactFields.forEach(function (field, index) { payload[field.key] = fields[index].value; });
 
     adminSessionReady.then(function () {
       return api('/api/admin/settings/contact', { method: 'PUT', body: payload });
@@ -2087,20 +2097,16 @@
           throw new Error('ساختار پاسخ تازه‌سازی تنظیمات معتبر نیست.');
         }
         adminSettingsCache = freshData.settings;
-        phone.value = String(freshData.settings.phone || '');
-        addressEn.value = String(freshData.settings.addressEn || '');
-        addressFa.value = String(freshData.settings.addressFa || '');
+        applyContactValues(freshData.settings);
         setAdminSettingsSaveMessage('تنظیمات عمومی ذخیره و دوباره بارگذاری شد.', false);
       }).catch(function (error) {
-        phone.value = String(data.settings.phone || '');
-        addressEn.value = String(data.settings.addressEn || '');
-        addressFa.value = String(data.settings.addressFa || '');
+        applyContactValues(data.settings);
         setAdminSettingsSaveMessage('تنظیمات ذخیره شد، اما تازه‌سازی ناموفق بود: ' + (error.message || 'خطا در دریافت تنظیمات.'), true);
       });
     }).catch(function (error) {
       setAdminSettingsSaveMessage(error.message || 'ذخیرهٔ تنظیمات انجام نشد.', true);
     }).then(function () {
-      [phone, addressEn, addressFa].forEach(function (field, index) { field.disabled = originalFieldDisabled[index]; });
+      fields.forEach(function (field, index) { field.disabled = originalFieldDisabled[index]; });
       adminSettingsSavePending = false;
       button.disabled = false;
       button.removeAttribute('aria-busy');
@@ -2281,14 +2287,9 @@
   }
 
   function renderAdminSettings(settings, gateways) {
-    var phone = document.getElementById('site-phone');
-    var addressEn = document.getElementById('site-address-en');
-    var addressFa = document.getElementById('site-address-fa');
     var allowChoice = document.getElementById('allow-choice');
     var defaultGateway = document.getElementById('default-gateway');
-    if (phone) phone.value = String(settings.phone || '');
-    if (addressEn) addressEn.value = String(settings.addressEn || '');
-    if (addressFa) addressFa.value = String(settings.addressFa || '');
+    applyContactValues(settings);
     if (allowChoice) allowChoice.checked = Boolean(settings.visitorsChooseGateway);
     if (defaultGateway) {
       var defaultOption = Array.prototype.find.call(defaultGateway.options, function (option) {
