@@ -498,7 +498,9 @@ const outboxCounts = (statuses, cells, extra = {}) => Object.assign({
   available: true, reason: null, generatedAt: 1700000000000,
   total: statuses.reduce((sum, row) => sum + row.count, 0),
   statuses, templates: [
-    { template: 'verify_email', count: 0 }, { template: 'password_reset', count: 0 }, { template: 'password_changed', count: 0 }
+    { template: 'verify_email', count: 0 }, { template: 'password_reset', count: 0 }, { template: 'password_changed', count: 0 },
+    { template: 'auction_joined', count: 0 }, { template: 'auction_outbid', count: 0 }, { template: 'auction_proposed', count: 0 },
+    { template: 'auction_confirmed', count: 0 }, { template: 'auction_refund_due', count: 0 }
   ], cells
 }, extra);
 
@@ -506,17 +508,19 @@ test('the outbox card draws only allowlisted names and numbers, and never sends 
   const payloads = [
     {
       outbox: outboxCounts([
-        { status: 'pending', count: 2 }, { status: 'processing', count: 1 }, { status: 'accepted', count: 3 },
+        { status: 'pending', count: 3 }, { status: 'processing', count: 1 }, { status: 'accepted', count: 3 },
         { status: 'failed', count: 0 }, { status: 'expired', count: 1 }
       ], [
         { status: 'pending', template: 'verify_email', count: 2 },
+        { status: 'pending', template: 'auction_joined', count: 1 },
         { status: 'processing', template: 'password_reset', count: 1 },
         { status: 'accepted', template: 'verify_email', count: 2 },
         { status: 'accepted', template: 'password_changed', count: 1 },
         { status: 'expired', template: 'password_reset', count: 1 },
         // Hostile rows: a status or template outside the fixed domains is dropped, never printed.
         { status: '<img src=x onerror=alert(1)>', template: 'verify_email', count: 9 },
-        { status: 'pending', template: 'secret_export', count: 9 }
+        { status: 'pending', template: 'secret_export', count: 9 },
+        { status: 'pending', template: 'auction_invoice_paid', count: 9 }
       ]),
       drain: { at: 1700000000000, skipped: false, reason: null, delivered: 3, retried: 1, deferred: 2, failed: 0, lost: 0 },
       policy: OUTBOX_POLICY
@@ -544,13 +548,14 @@ test('the outbox card draws only allowlisted names and numbers, and never sends 
   assert.equal(panel.rows.children.length, 5, 'every status bucket gets a row, including the empty one');
   const first = panel.rows.children[0];
   assert.equal(first.children[0].textContent, 'در انتظار تلاش');
-  assert.deepEqual(first.children.slice(1).map((cell) => cell.textContent), ['2', '0', '0', '2']);
-  assert.deepEqual(first.children.slice(1).map((cell) => cell.dir), ['ltr', 'ltr', 'ltr', 'ltr'],
+  assert.deepEqual(first.children.slice(1).map((cell) => cell.textContent), ['2', '0', '0', '1', '3'],
+    'the account columns come first, then the auction column, then the status total');
+  assert.deepEqual(first.children.slice(1).map((cell) => cell.dir), ['ltr', 'ltr', 'ltr', 'ltr', 'ltr'],
     'digits stay left-to-right inside the RTL panel');
   assert.equal(panel.rows.children[3].className, 'is-idle', 'a zero row is dimmed but still reported');
-  assert.deepEqual(panel.rows.children[2].children.slice(1).map((cell) => cell.textContent), ['2', '0', '1', '3']);
-  assert.match(panel.status.textContent, /مجموع 7 پیام/);
-  assert.match(panel.status.textContent, /۳|3/);
+  assert.deepEqual(panel.rows.children[2].children.slice(1).map((cell) => cell.textContent), ['2', '0', '1', '0', '3']);
+  assert.match(panel.status.textContent, /مجموع 8 پیام/);
+  assert.match(panel.status.textContent, /— 4 پیام هنوز در انتظار/);
   assert.equal(panel.status.textContent.includes('onerror'), false, 'an unknown status name is dropped, not printed');
   assert.equal(panel.status.textContent.includes('secret_export'), false, 'an unknown template name is dropped, not printed');
   assert.match(panel.drain.textContent, /تحویل 3/);
@@ -569,7 +574,7 @@ test('the outbox card draws only allowlisted names and numbers, and never sends 
   const rebuilt = panel.rows.children[0];
   assert.equal(rebuilt.children[0].textContent, 'تحویل‌شده',
     'the second render replaces the rows: the old first row was the pending bucket');
-  assert.deepEqual(rebuilt.children.slice(1).map((cell) => cell.textContent), ['1', '0', '0', '1']);
+  assert.deepEqual(rebuilt.children.slice(1).map((cell) => cell.textContent), ['1', '0', '0', '0', '1']);
   assert.match(panel.status.textContent, /^مجموع 1 پیام/);
   assert.match(panel.drain.textContent, /ارسال رایانامه در این محیط خاموش است/, 'a skipped cron run is named, not hidden');
   assert.match(panel.drain.textContent, /سیاست تلاش/);
@@ -583,7 +588,7 @@ test('the outbox card draws only allowlisted names and numbers, and never sends 
 test('a failed outbox read reports the failure, empties the table, and retries on the next visit', async () => {
   const payloads = [
     new Error('صندوق در دسترس نیست'),
-    { outbox: { available: false, reason: 'Customer email outbox is unavailable; migrations 0008_customer_email_auth.sql and 0009_customer_email_hardening.sql have not been applied', generatedAt: 1700000000000, total: 0, statuses: [], templates: [], cells: [] }, drain: null, policy: OUTBOX_POLICY },
+    { outbox: { available: false, reason: 'Customer email outbox is unavailable; migrations 0008_customer_email_auth.sql, 0009_customer_email_hardening.sql and 0014_auction_notifications.sql have not been applied', generatedAt: 1700000000000, total: 0, statuses: [], templates: [], cells: [] }, drain: null, policy: OUTBOX_POLICY },
     { outbox: outboxCounts([], []), drain: null, policy: OUTBOX_POLICY }
   ];
   const panel = runOutboxScript(payloads);

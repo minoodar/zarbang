@@ -15,7 +15,8 @@ const storeTables = [
   'gateways', 'entries', 'idempotency_keys', 'audit_log', 'gateway_payments',
   'test_payment_orders', 'setup_token_consumptions', 'admin_operation_limits',
   'customers', 'customer_sessions', 'customer_rate_limits', 'customer_audit_logs',
-  'customer_email_tokens', 'customer_email_outbox', 'terms_versions'
+  'customer_email_tokens', 'customer_email_outbox', 'terms_versions',
+  'auction_tariffs', 'auction_participation', 'auction_bids', 'auction_results', 'settlements', 'settlement_ledger'
 ];
 const visitorTables = ['public_visitors', 'public_visitor_rate_limits'];
 
@@ -68,7 +69,9 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0009_customer_email_hardening.sql',
     '0010_customer_data_policy.sql',
     '0011_product_translations.sql',
-    '0012_terms_versions.sql'
+    '0012_terms_versions.sql',
+    '0013_auction_cycle.sql',
+    '0014_auction_notifications.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {
@@ -228,6 +231,89 @@ test('fresh store migrations apply and create the expected schema', async () => 
     assert.deepEqual(
       ['legal_name', 'phone', 'address', 'postal_code', 'national_id', 'date_of_birth', 'card_number'].filter((column) => customerColumns.has(column)),
       [], 'the customer record must stay free of Stage B/C personal data');
+
+    // 0013: the auction cycle. A tariff is pinned at join time and frozen, one lot keeps one live leader, a
+    // decided owner outcome cannot be reopened, an entry fee is never refundable, and a deposit is never
+    // refunded beyond what was held. Each of those is asserted against the database, not against the caller.
+    const auctionProductColumns = columnNames(db, 'products');
+    for (const column of ['tariff_id', 'auction_state', 'minimum_bid_toman', 'bid_increment_toman', 'reserve_price_toman', 'anti_snipe_seconds']) {
+      assert.ok(auctionProductColumns.has(column), '0013 must add products.' + column);
+    }
+    const untouchedLot = db.prepare("SELECT auction_state, anti_snipe_seconds, tariff_id FROM products WHERE id = 'legacy-product'").get();
+    assert.equal(untouchedLot.auction_state, 'draft', 'an existing lot must stay in draft rather than becoming live');
+    assert.equal(untouchedLot.tariff_id, null, 'an existing lot must not inherit a tariff it never agreed');
+
+    db.prepare(`INSERT INTO auction_tariffs(tariff_id, rules_json, fingerprint, created_at, created_by)
+      VALUES ('tariff-2026-1', '{"entryFeeToman":500000,"depositToman":2000000}', ?, 1, NULL)`).run('c'.repeat(64));
+    assert.throws(() => db.prepare("UPDATE auction_tariffs SET rules_json = '{\"entryFeeToman\":1}' WHERE tariff_id = 'tariff-2026-1'").run(),
+      /a published auction tariff is immutable/i, '0013 must refuse to edit a pinned tariff retroactively');
+    assert.throws(() => db.prepare(`INSERT INTO auction_participation(id, product_id, customer_id, tariff_id, joined_at, updated_at)
+      VALUES ('part-x', 'legacy-product', 'customer-1', 'tariff-unseen', 1, 1)`).run(),
+      /FOREIGN KEY constraint failed/i, 'participation must pin a tariff that exists');
+
+    db.prepare(`INSERT INTO auction_participation(id, product_id, customer_id, tariff_id, status, deposit_status, entry_fee_rial, deposit_rial, joined_at, updated_at)
+      VALUES ('part-1', 'legacy-product', 'customer-1', 'tariff-2026-1', 'active', 'held', 5000000, 20000000, 1, 1)`).run();
+    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
+      VALUES ('customer-bob', 'bob@example.test', 'hash', 'pending', 1, 1, NULL)`).run();
+    db.prepare(`INSERT INTO auction_participation(id, product_id, customer_id, tariff_id, status, deposit_status, entry_fee_rial, deposit_rial, joined_at, updated_at)
+      VALUES ('part-2', 'legacy-product', 'customer-bob', 'tariff-2026-1', 'active', 'held', 5000000, 20000000, 2, 2)`).run();
+    assert.throws(() => db.prepare(`INSERT INTO auction_participation(id, product_id, customer_id, tariff_id, joined_at, updated_at)
+      VALUES ('part-3', 'legacy-product', 'customer-1', 'tariff-2026-1', 3, 3)`).run(),
+      /UNIQUE constraint failed/i, 'one customer may join a lot only once');
+    assert.throws(() => db.prepare("DELETE FROM auction_tariffs WHERE tariff_id = 'tariff-2026-1'").run(),
+      /cannot be deleted/i, 'a tariff that pins a live entry cannot be removed');
+
+    db.prepare(`INSERT INTO auction_bids(id, product_id, customer_id, participation_id, amount_rial, status, placed_at)
+      VALUES ('bid-1', 'legacy-product', 'customer-1', 'part-1', 200000000, 'active', 3)`).run();
+    assert.throws(() => db.prepare(`INSERT INTO auction_bids(id, product_id, customer_id, participation_id, amount_rial, status, placed_at)
+      VALUES ('bid-2', 'legacy-product', 'customer-bob', 'part-2', 210000000, 'active', 4)`).run(),
+      /UNIQUE constraint failed/i, 'a lot may not hold two live leaders at once');
+    assert.throws(() => db.prepare("INSERT INTO auction_bids(id, product_id, customer_id, participation_id, amount_rial, status, placed_at) VALUES ('bid-fraction', 'legacy-product', 'customer-bob', 'part-2', 0, 'withdrawn', 5)").run(),
+      /CHECK constraint failed/i, 'a bid must be a positive whole rial amount');
+    db.prepare("UPDATE auction_bids SET status = 'outbid' WHERE id = 'bid-1'").run();
+    db.prepare(`INSERT INTO auction_bids(id, product_id, customer_id, participation_id, amount_rial, status, placed_at)
+      VALUES ('bid-2', 'legacy-product', 'customer-bob', 'part-2', 210000000, 'active', 5)`).run();
+    db.prepare(`INSERT INTO auction_bids(id, product_id, customer_id, participation_id, amount_rial, status, placed_at)
+      VALUES ('bid-3', 'legacy-product', 'customer-bob', 'part-2', 205000000, 'withdrawn', 6)`).run();
+    assert.throws(() => db.prepare("UPDATE auction_bids SET status = 'active' WHERE id = 'bid-3'").run(),
+      /cannot be revived/i, 'a withdrawn bid may not be put back into the running');
+
+    // The top bid only proposes a winner: an invoice is refused until the owner records a decision, and once a
+    // decision exists neither the verdict nor the bidder it was about can be changed under it.
+    db.prepare(`INSERT INTO auction_results(product_id, state, proposed_bid_id, proposed_customer_id, proposed_amount_rial, proposed_at, decided_at, revision)
+      VALUES ('legacy-product', 'awaiting_owner_decision', 'bid-2', 'customer-bob', 210000000, 7, NULL, 1)`).run();
+    assert.throws(() => db.prepare(`INSERT INTO settlements(id, product_id, customer_id, participation_id, tariff_id, engine_version, stage, inputs_json, record_json, record_fingerprint, buyer_payable_rial, refundable_rial, final_invoice, created_at)
+      VALUES ('set-early', 'legacy-product', 'customer-bob', 'part-2', 'tariff-2026-1', '1.0.0', 'confirmed', '{}', '{}', ?, 191200000, 0, 1, 8)`).run('d'.repeat(64)),
+      /final invoice requires a confirmed auction outcome/i, 'a proposal must not be billable before the owner decides');
+    db.prepare("UPDATE auction_results SET state = 'confirmed', decided_at = 9 WHERE product_id = 'legacy-product'").run();
+    db.prepare(`INSERT INTO settlements(id, product_id, customer_id, participation_id, tariff_id, engine_version, stage, inputs_json, record_json, record_fingerprint, buyer_payable_rial, refundable_rial, seller_net_rial, final_invoice, created_at)
+      VALUES ('set-1', 'legacy-product', 'customer-bob', 'part-2', 'tariff-2026-1', '1.0.0', 'confirmed', '{"hammerPriceToman":21000000}', '{"buyerPayableRial":"191200000"}', ?, 191200000, 0, 189000000, 1, 10)`).run('d'.repeat(64));
+    assert.throws(() => db.prepare(`INSERT INTO settlements(id, product_id, customer_id, participation_id, tariff_id, engine_version, stage, inputs_json, record_json, record_fingerprint, buyer_payable_rial, final_invoice, created_at)
+      VALUES ('set-2', 'legacy-product', 'customer-bob', 'part-2', 'tariff-2026-1', '1.0.0', 'confirmed', '{}', '{}', ?, 191200000, 1, 11)`).run('e'.repeat(64)),
+      /UNIQUE constraint failed/i, 'a lot may carry one final invoice per customer');
+    assert.throws(() => db.prepare("UPDATE settlements SET buyer_payable_rial = 1 WHERE id = 'set-1'").run(),
+      /a settlement record is immutable/i, '0013 must refuse to rewrite a settlement calculation');
+    assert.throws(() => db.prepare("DELETE FROM settlements WHERE id = 'set-1'").run(),
+      /a settlement record is immutable/i, '0013 must refuse to erase a settlement calculation');
+    assert.throws(() => db.prepare("UPDATE auction_results SET state = 'rejected', decided_at = 12 WHERE product_id = 'legacy-product'").run(),
+      /owner decision is final/i, 'a recorded verdict may not be quietly reopened');
+    assert.throws(() => db.prepare("UPDATE auction_results SET proposed_bid_id = 'bid-3' WHERE product_id = 'legacy-product'").run(),
+      /proposal behind a decided outcome is immutable/i, 'the decided verdict must stay attached to the same bid');
+
+    db.prepare(`INSERT INTO settlement_ledger(id, settlement_id, product_id, customer_id, kind, direction, amount_rial, provider_reference, idempotency_key_hash, recorded_at)
+      VALUES ('led-1', 'set-1', 'legacy-product', 'customer-bob', 'entry', 'capture', 5000000, 'loc-1', 'k1', 12)`).run();
+    assert.throws(() => db.prepare(`INSERT INTO settlement_ledger(id, product_id, customer_id, kind, direction, amount_rial, idempotency_key_hash, recorded_at)
+      VALUES ('led-2', 'legacy-product', 'customer-bob', 'entry', 'refund', 5000000, 'k2', 13)`).run(),
+      /entry fee is not refundable/i, 'the database must refuse to return an entry fee');
+    db.prepare(`INSERT INTO settlement_ledger(id, product_id, customer_id, kind, direction, amount_rial, idempotency_key_hash, recorded_at)
+      VALUES ('led-3', 'legacy-product', 'customer-bob', 'deposit', 'refund', 20000000, 'k3', 14)`).run();
+    assert.throws(() => db.prepare(`INSERT INTO settlement_ledger(id, product_id, customer_id, kind, direction, amount_rial, idempotency_key_hash, recorded_at)
+      VALUES ('led-4', 'legacy-product', 'customer-bob', 'deposit', 'refund', 1000, 'k4', 15)`).run(),
+      /cannot be refunded beyond the amount held/i, 'a second deposit refund must be refused');
+    assert.throws(() => db.prepare(`INSERT INTO settlement_ledger(id, product_id, customer_id, kind, direction, amount_rial, idempotency_key_hash, recorded_at)
+      VALUES ('led-5', 'legacy-product', 'customer-bob', 'entry', 'capture', 5000000, 'k1', 16)`).run(),
+      /UNIQUE constraint failed/i, 'a replayed ledger write must be refused');
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM settlement_ledger").get().n, 2, 'the rejected ledger writes must leave nothing behind');
   } finally {
     db.close();
   }

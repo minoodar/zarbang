@@ -28,7 +28,10 @@ const storeMigrationUrl = new URL('../worker/migrations/store/', import.meta.url
 const storeMigrationNames = (await readdir(storeMigrationUrl)).filter((name) => name.endsWith('.sql')).sort();
 const storeMigrationSql = new Map(await Promise.all(storeMigrationNames.map(async (name) =>
   [name, await readFile(new URL(name, storeMigrationUrl), 'utf8')])));
-const OUTBOX_MIGRATIONS = ['0008_customer_email_auth.sql', '0009_customer_email_hardening.sql'];
+// The outbox chain as a unit: 0008 creates the table, 0009 adds the token column, 0014 rebuilds it with the auction
+// notice templates. A database "without the outbox migrations" means none of the three, because 0014 is a
+// copy-and-swap of a table that must already exist.
+const OUTBOX_MIGRATIONS = ['0008_customer_email_auth.sql', '0009_customer_email_hardening.sql', '0014_auction_notifications.sql'];
 
 // Every value a customer could be identified by, chosen so that a single stray column in the summary would show up
 // as one of these substrings. They are obvious local placeholders, not data.
@@ -148,11 +151,12 @@ test('the operator summary counts every status, every template and their crossin
     assert.deepEqual(empty.cells, [], 'no crossing has happened yet');
     assert.deepEqual(empty.statuses.map((row) => row.count), [0, 0, 0, 0, 0], 'every bucket is reported even when empty');
 
-    // Six real rows through the real encryption path, spread over every status and every template.
+    // Seven real rows through the real encryption path, spread over every status and both template families.
     const ids = [];
     for (const [template, status] of [
       ['verify_email', 'pending'], ['verify_email', 'pending'], ['verify_email', 'accepted'],
-      ['password_reset', 'processing'], ['password_reset', 'expired'], ['password_changed', 'failed']
+      ['password_reset', 'processing'], ['password_reset', 'expired'], ['password_changed', 'failed'],
+      ['auction_joined', 'pending']
     ]) {
       const created = await queueMessage(env, { template });
       assert.equal(created, true);
@@ -162,13 +166,17 @@ test('the operator summary counts every status, every template and their crossin
     }
 
     const summary = await summarizeCustomerEmailOutbox(env, { now: 1700000000001 });
-    assert.equal(summary.total, 6);
+    assert.equal(summary.total, 7);
     assert.deepEqual(Object.fromEntries(summary.statuses.map((row) => [row.status, row.count])),
-      { pending: 2, processing: 1, accepted: 1, failed: 1, expired: 1 });
+      { pending: 3, processing: 1, accepted: 1, failed: 1, expired: 1 });
     assert.deepEqual(Object.fromEntries(summary.templates.map((row) => [row.template, row.count])),
-      { verify_email: 3, password_reset: 2, password_changed: 1 });
+      {
+        verify_email: 3, password_reset: 2, password_changed: 1,
+        auction_joined: 1, auction_outbid: 0, auction_proposed: 0, auction_confirmed: 0, auction_refund_due: 0
+      }, 'the auction notices are reported as their own buckets, empty ones included');
     assert.deepEqual(summary.cells, [
       { status: 'pending', template: 'verify_email', count: 2 },
+      { status: 'pending', template: 'auction_joined', count: 1 },
       { status: 'processing', template: 'password_reset', count: 1 },
       { status: 'accepted', template: 'verify_email', count: 1 },
       { status: 'failed', template: 'password_changed', count: 1 },
@@ -427,7 +435,8 @@ test('the shipped panel draws the counts as text and offers no action at all', a
   for (const id of ['outbox-status', 'outbox-table-wrap', 'outbox-rows', 'outbox-empty', 'outbox-empty-title', 'outbox-empty-note', 'outbox-drain', 'refresh-email-outbox']) {
     assert.ok(card.includes('id="' + id + '"'), 'the card needs #' + id);
   }
-  assert.equal((card.match(/<th scope="col">/g) || []).length, 5, 'status plus three templates plus a total');
+  assert.equal((card.match(/<th scope="col">/g) || []).length, 6, 'status plus three account templates plus the auction column plus a total');
+  assert.match(card, /<th scope="col">مزایده<\/th><th scope="col">مجموع<\/th>/, 'the auction column sits before the total, matching the row order the panel builds');
   assert.match(card, /role="status" aria-live="polite"/, 'the count line is announced, not painted silently');
   // Read-only by construction: no form, no input, no select, no textarea, no inline handler, and the only button is
   // the refresh, which re-reads the same GET.
@@ -449,7 +458,8 @@ test('the shipped panel draws the counts as text and offers no action at all', a
   assert.equal(block.includes('innerHTML'), false, 'every count reaches the document as textContent');
   assert.equal(block.includes('createElement'), true, 'rows are built node by node');
   assert.match(block, /OUTBOX_STATUS_LABELS\[item\.status\]/, 'an unknown status name is dropped, not printed');
-  assert.match(block, /OUTBOX_TEMPLATE_ORDER\.indexOf\(template\) < 0/, 'an unknown template name is dropped, not printed');
+  assert.match(block, /var OUTBOX_AUCTION_ORDER = \[/, 'the five auction notices have their own domain in the panel');
+  assert.match(block, /if \(accountIndex < 0 && auctionIndex < 0\) return;/, 'a template outside both fixed domains is dropped, not printed');
   assert.match(block, /function \(error\) \{\s*adminOutboxCache = null;/, 'a failed read clears the cache so the next visit retries');
   assert.match(script, /if \(selectedName === 'status'\) \{ loadAdminSiteMode\(\); loadAdminEmailOutbox\(\); \}/);
   assert.match(css, /#panel-status \.outbox-table \.outbox-count\{text-align:center;font-variant-numeric:tabular-nums\}/);

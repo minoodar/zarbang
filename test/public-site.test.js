@@ -67,9 +67,12 @@ test('public page replaces fallback with a valid API catalog using Toman values'
       }] })
     };
   });
-  await new Promise((resolve) => setImmediate(resolve));
+  await settle();
   const { elements, badge, seal } = result;
-  assert.deepEqual(calls, ['http://localhost:8787/api/public/enamad', 'http://localhost:8787/api/public/site']);
+  assert.deepEqual(calls, [
+    'http://localhost:8787/api/public/enamad', 'http://localhost:8787/api/public/site',
+    'http://localhost:8787/api/public/auction/lots/object-live'
+  ], 'a live catalog lot also asks for its published cost disclosure');
   assert.equal(badge.hidden, false);
   assert.equal(badge.href, 'https://trustseal.enamad.ir/?id=123456&Code=safeCodeToken123');
   assert.equal(seal.src, 'https://trustseal.enamad.ir/logo.aspx?id=123456&Code=safeCodeToken123');
@@ -127,4 +130,152 @@ test('the shipped contact block carries labels only and no placeholder text', as
     assert.equal((html.match(/data-i18n="footer\.placeholderText"/g) || []).length, 3,
       'the three content pages keep their placeholder line and the contact block does not');
   }
+});
+
+// The pre-entry cost disclosure is the one part of an auction page a customer is bound by, so it is proven against
+// the real site.js: only server-computed figures reach the document, an undecided rule renders nothing rather than
+// a zero, one lot asks the API once, and a closed site asks nothing at all. Local evidence only — the route answers
+// only after migrations 0013 and 0014 are applied and the site mode is open.
+
+function settle(times = 10) {
+  let chain = Promise.resolve();
+  for (let i = 0; i < times; i += 1) chain = chain.then(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  return chain;
+}
+
+const CATALOG = {
+  products: [{
+    id: 'object-live', name: 'Live Object', description: 'From local API', sample: false,
+    status: 'open', basePriceToman: 120000, entryFeeToman: 2500,
+    opensAt: null, closesAt: null, specifications: { Material: 'Polymer' }, artwork: 'art-orbit'
+  }]
+};
+
+const FULL_DISCLOSURE = {
+  stage: 'pre-entry', tariffId: 'tariff-2027-1', currency: 'IRR',
+  entryFeeRial: 5000000, entryFeeToman: 500000, entryFeeRefundable: false, entryFeeDeductedFromPrice: false,
+  depositRial: 20000000, depositToman: 2000000, depositRefundable: true,
+  buyerFee: { mode: 'flat', rateBps: 0, amountRial: 3000000, amountToman: 300000 },
+  shippingPayer: 'buyer', shippingEstimateRial: 1000000, shippingEstimateToman: 100000, shippingConfirmed: false,
+  payableNowRial: 25000000, payableNowToman: 2500000
+};
+
+/** Runs site.js against a stub whose detail sections exist, and records what the cost block was asked to insert. */
+function runDisclosureSite({ siteMode = 'full_site', disclosure = FULL_DISCLOSURE, disclosureStatus = 200 } = {}) {
+  const calls = [];
+  const inserted = [];
+  const holders = [];
+  const factList = { nextSibling: null, parentNode: null };
+  const disc = { getAttribute: () => '#products', setAttribute() {} };
+  const section = {
+    querySelector(selector) { return selector === '.fact-list' ? factList : null; },
+    insertBefore(node) { inserted.push(node); }
+  };
+  factList.parentNode = section;
+  const elements = {
+    'product-grid': { innerHTML: '', textContent: '' },
+    'product-details': { innerHTML: '', textContent: '' },
+    'coming-soon': { hidden: true },
+    'object-object-live': section,
+    'join-form': { checkValidity: () => true, reportValidity() {}, addEventListener() {} },
+    'form-message': { textContent: '' },
+    'contact-list': { hidden: true }, 'contact-phone-row': { hidden: true }, 'contact-phone': { hidden: true },
+    'contact-mobile-row': { hidden: true }, 'contact-mobile': { hidden: true },
+    'contact-address-row': { hidden: true }, 'contact-address': { hidden: true }
+  };
+  const createElement = () => {
+    const holder = { firstChild: null, set innerHTML(value) { this._html = value; this.firstChild = { nodeType: 1, outerHTML: value }; } };
+    holders.push(holder);
+    return holder;
+  };
+  const fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).endsWith('/api/public/enamad')) return { ok: true, json: async () => ({}) };
+    if (String(url).includes('/api/public/auction/lots/')) {
+      if (disclosureStatus !== 200) return { ok: false, status: disclosureStatus, json: async () => ({}) };
+      return { ok: true, json: async () => ({ productId: 'object-live', tariffId: 'tariff-2027-1', auctionState: 'open', open: true, disclosure }) };
+    }
+    return { ok: true, json: async () => ({ siteMode, settings: {}, products: CATALOG.products }) };
+  };
+  const window = {
+    location: { protocol: 'http:', hostname: 'localhost', hash: '#products', pathname: '/', search: '' },
+    history: { replaceState() {} },
+    fetch, setTimeout, clearTimeout, console: { warn() {} }
+  };
+  vm.runInNewContext(source, {
+    window,
+    document: {
+      getElementById: (id) => elements[id], querySelector: (selector) => (selector === '.landing__disc' ? disc : null),
+      createElement, body: { classList: { add() {}, remove() {} } }
+    },
+    Promise, Intl, Date, Number, String, Object, Array, encodeURIComponent, isNaN, isFinite, JSON, Math
+  });
+  return settle().then(() => ({ calls, inserted, holders, elements }));
+}
+
+test('an open lot publishes its cost block from the server figures alone', async () => {
+  const { calls, inserted, holders } = await runDisclosureSite();
+  assert.deepEqual(calls.filter((url) => url.includes('/auction/lots/')),
+    ['http://localhost:8787/api/public/auction/lots/object-live'], 'exactly one disclosure request per lot');
+  assert.equal(inserted.length, 1, 'the block is inserted into the detail card');
+  const html = holders[holders.length - 1]._html;
+  assert.match(html, /class="fee-disclosure"/);
+  assert.match(html, /What taking part costs/);
+  assert.match(html, /500,000 Toman/);
+  assert.match(html, /2,000,000 Toman/);
+  assert.match(html, /300,000 Toman/);
+  assert.match(html, /2,500,000 Toman/);
+  assert.match(html, /estimate, confirmed before invoicing/);
+  assert.match(html, /The highest bid alone does not decide a winner/);
+  assert.doesNotMatch(html, /16000000|16,000,000/, 'the live top bid is never printed on a public page');
+  assert.doesNotMatch(html, /style="|onclick=|onchange=|<script/, 'the disclosure adds no inline style, handler or script');
+  assert.equal(html.includes('NaN'), false);
+});
+
+test('a percentage buyer fee is stated as a rate, never as an invented amount', async () => {
+  const { holders } = await runDisclosureSite({
+    disclosure: Object.assign({}, FULL_DISCLOSURE, { buyerFee: { mode: 'percent', rateBps: 750, amountRial: null, amountToman: null } })
+  });
+  const html = holders[holders.length - 1]._html;
+  assert.match(html, /7\.5% of the hammer price/, 'basis points are printed as text, not float-divided');
+  assert.doesNotMatch(html, /undefined|NaN/);
+});
+
+test('a figure the owner has not decided is left out rather than shown as zero', async () => {
+  const { holders } = await runDisclosureSite({
+    disclosure: Object.assign({}, FULL_DISCLOSURE, {
+      entryFeeToman: null, depositToman: -5, payableNowToman: 12.5, buyerFee: { mode: 'none', rateBps: 0, amountRial: 0, amountToman: 0 }
+    })
+  });
+  const html = holders[holders.length - 1]._html;
+  assert.equal(html.includes('Entry fee'), false, 'a null entry fee is not a free entry');
+  assert.equal(html.includes('Refundable deposit'), false, 'a negative deposit is not a deposit');
+  assert.equal(html.includes('Payable to enter'), false, 'a fractional total is refused, not rounded');
+  assert.equal(html.includes('Buyer fee'), false, 'a tariff with no buyer fee says so by silence');
+  assert.match(html, /Shipping/, 'the shipping line is independent of the money that was refused');
+});
+
+test('a lot with no published tariff, or a refused disclosure request, shows no cost block', async () => {
+  for (const status of [404, 500]) {
+    const { inserted, holders } = await runDisclosureSite({ disclosureStatus: status });
+    assert.equal(inserted.length, 0, 'nothing is inserted when the API refuses (status ' + status + ')');
+    assert.equal(holders.some((holder) => holder._html && holder._html.includes('fee-disclosure')), false);
+  }
+});
+
+test('a closed site asks for no auction disclosure, and the fictional samples never do', async () => {
+  const { calls } = await runDisclosureSite({ siteMode: 'coming_soon' });
+  assert.equal(calls.some((url) => url.includes('/auction/lots/')), false, 'the closed catalog publishes no fee sheet');
+  const direct = runSite('file:', '', () => { throw new Error('direct-file fallback must not fetch'); });
+  assert.ok(direct.elements['product-grid'].innerHTML.includes('object-card'), 'the offline samples still render');
+});
+
+test('every public label the page uses exists in both shipped dictionaries', async () => {
+  const bundle = await readFile(new URL('../docs/i18n.js', import.meta.url), 'utf8');
+  const resolved = [...source.matchAll(/tr\('((?:detail|card)\.[A-Za-z]+)'/g)].map((match) => match[1]);
+  assert.ok(resolved.length >= 20, 'the cards and detail views are fully localised, found ' + resolved.length + ' keys');
+  const en = bundle.slice(bundle.indexOf("    en: {"), bundle.indexOf("    fa: {"));
+  const fa = bundle.slice(bundle.indexOf("    fa: {"), bundle.indexOf('};', bundle.indexOf("    fa: {")));
+  const missing = resolved.filter((key) => !en.includes("'" + key + "'") || !fa.includes("'" + key + "'"));
+  assert.deepEqual([...new Set(missing)], [], 'no public label may exist in one language only');
 });

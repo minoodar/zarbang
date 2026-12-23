@@ -134,6 +134,10 @@
       var eyebrow = item.sample ? tr('product.artSampleLabel', 'FICTIONAL SAMPLE · NOT OPEN') : tr('product.artAuctionLabel', 'AUCTION OBJECT');
       return '<section class="item-detail" id="object-' + encodeURIComponent(item.id) + '" aria-labelledby="title-' + encodeURIComponent(item.id) + '" data-morph-node="detail-' + encodeURIComponent(item.id) + '">' + cornerAnchors + '<a class="breadcrumb" href="#products">' + escapeHTML(tr('detail.back', '← Back to objects')) + '</a><div class="item-layout">' + art(item, true) + '<div class="item-copy"><p class="eyebrow">' + escapeHTML(eyebrow) + '</p><h2 id="title-' + encodeURIComponent(item.id) + '"><bdi>' + escapeHTML(item.name) + '</bdi></h2><p class="lead"><bdi>' + escapeHTML(item.description) + '</bdi></p><dl class="fact-list"><div><dt>' + escapeHTML(tr('detail.status', 'Status')) + '</dt><dd><bdi>' + escapeHTML(status) + '</bdi></dd></div><div><dt>' + escapeHTML(tr('detail.basePrice', 'Base price')) + '</dt><dd><bdi>' + escapeHTML(number(item.basePriceToman)) + '</bdi></dd></div><div><dt>' + escapeHTML(tr('detail.entryFee', 'Entry fee')) + '</dt><dd><bdi>' + escapeHTML(number(item.entryFeeToman)) + '</bdi></dd></div><div><dt>' + escapeHTML(tr('detail.opens', 'Opens')) + '</dt><dd><bdi>' + escapeHTML(dateLabel(item.opensAt, item.sample)) + '</bdi></dd></div><div><dt>' + escapeHTML(tr('detail.closes', 'Closes')) + '</dt><dd><bdi>' + escapeHTML(dateLabel(item.closesAt, item.sample)) + '</bdi></dd></div></dl><p class="fine-print">' + escapeHTML(note) + '</p>' + localTest + '<dl class="spec-list">' + specs + '</dl></div></div></section>';
     }).join('');
+
+    // A re-render replaces every detail section, so the cost blocks are drawn again from what was already read.
+    loadDisclosures(items);
+    items.forEach(function (item) { if (disclosureCache[item.id]) applyDisclosure(item.id); });
   }
 
   function requestJson(url, timeoutMs) {
@@ -273,6 +277,112 @@
   function applyContactSettings(settings) {
     contactSettings = settings && typeof settings === 'object' ? settings : null;
     renderContactSettings();
+  }
+
+  // The pre-entry cost disclosure the fee engine publishes. Every figure is read from the API response, in toman,
+  // and never derived here: a line the owner has not decided is left out rather than estimated, and a lot with no
+  // published tariff gets no cost block at all. Requests happen only for lots that came from the API, only while the
+  // site is open, and never over file:, so the offline page and the closed notice keep their current shape.
+  var disclosureCache = Object.create(null);
+
+  function auctionApiUrl(id) {
+    var configured = window.ZARBANG_API_BASE;
+    var path = '/api/public/auction/lots/' + encodeURIComponent(id);
+    if (configured) return configured.replace(/\/$/, '') + path;
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      return window.location.protocol + '//' + window.location.hostname + ':8787' + path;
+    }
+    return '';
+  }
+
+  function toman(value) {
+    return typeof value === 'number' && isFinite(value) && value >= 0 && Math.floor(value) === value;
+  }
+
+  // A rate is printed from its integer basis points instead of a float division: 750 -> 7.5, 5 -> 0.05, 500 -> 5.
+  function rateText(bps) {
+    if (typeof bps !== 'number' || !isFinite(bps) || bps < 0) return '';
+    var whole = Math.floor(bps / 100);
+    var frac = bps % 100;
+    if (!frac) return String(whole);
+    var digits = (frac < 10 ? '0' : '') + String(frac);
+    return whole + '.' + digits.replace(/0+$/, '');
+  }
+
+  function disclosureRows(d) {
+    var rows = [];
+    if (toman(d.entryFeeToman)) {
+      rows.push([tr('detail.entryFee', 'Entry fee'), number(d.entryFeeToman), tr('detail.entryFeeNote', 'Non-refundable and never deducted from the hammer price.')]);
+    }
+    if (toman(d.depositToman)) {
+      rows.push([tr('detail.deposit', 'Refundable deposit'), number(d.depositToman), tr('detail.depositNote', 'Returned if you do not win, and credited to the winner the owner confirms.')]);
+    }
+    var fee = d.buyerFee;
+    if (fee && fee.mode === 'flat' && toman(fee.amountToman)) {
+      rows.push([tr('detail.buyerFee', 'Buyer fee'), number(fee.amountToman), tr('detail.buyerFeeNote', 'Added to the invoice. Never refunded.')]);
+    } else if (fee && fee.mode === 'percent') {
+      rows.push([tr('detail.buyerFee', 'Buyer fee'), tr('detail.buyerFeePercent', '{rate}% of the hammer price', { rate: rateText(fee.rateBps) }),
+        tr('detail.buyerFeeNote', 'Added to the invoice. Never refunded.')]);
+    }
+    if (d.shippingPayer === 'buyer' || d.shippingPayer === 'seller') {
+      var shippingValue = toman(d.shippingEstimateToman)
+        ? number(d.shippingEstimateToman) + (d.shippingConfirmed ? '' : ' · ' + tr('detail.shippingEstimate', 'estimate, confirmed before invoicing'))
+        : tr('detail.shippingArranged', 'Arranged by the owner');
+      rows.push([
+        tr('detail.shipping', 'Shipping'), shippingValue,
+        tr(d.shippingPayer === 'buyer' ? 'detail.shippingBuyer' : 'detail.shippingSeller',
+          d.shippingPayer === 'buyer' ? 'Paid by the buyer.' : 'Paid by the seller.')
+      ]);
+    }
+    if (toman(d.payableNowToman)) {
+      rows.push([tr('detail.payableNow', 'Payable to enter'), number(d.payableNowToman), tr('detail.payableNowNote', 'The entry fee plus the refundable deposit. The hammer price is not part of it.')]);
+    }
+    return rows;
+  }
+
+  function disclosureMarkup(payload) {
+    var d = payload && payload.disclosure;
+    if (!d) return '';
+    var rows = disclosureRows(d);
+    if (!rows.length) return '';
+    var body = rows.map(function (row) {
+      return '<div><dt><bdi>' + escapeHTML(row[0]) + '</bdi></dt><dd><bdi>' + escapeHTML(row[1]) + '</bdi>'
+        + '<span>' + escapeHTML(row[2]) + '</span></dd></div>';
+    }).join('');
+    return '<div class="fee-disclosure"><h3>' + escapeHTML(tr('detail.costsTitle', 'What taking part costs')) + '</h3><dl>' + body
+      + '</dl><p class="fine-print">' + escapeHTML(tr('detail.decisionNote',
+        'The highest bid alone does not decide a winner. When the auction closes the owner reviews the proposal and makes the final decision.')) + '</p></div>';
+  }
+
+  function applyDisclosure(id) {
+    var section = document.getElementById('object-' + id);
+    var cached = disclosureCache[id];
+    if (!section) return;
+    var previous = section.querySelector('.fee-disclosure');
+    if (previous && previous.parentNode) previous.parentNode.removeChild(previous);
+    if (!cached) return;
+    var holder = document.createElement('div');
+    holder.innerHTML = disclosureMarkup(cached);
+    var block = holder.firstChild;
+    var facts = section.querySelector('.fact-list');
+    if (block && facts && facts.parentNode) facts.parentNode.insertBefore(block, facts.nextSibling);
+  }
+
+  function loadDisclosures(items) {
+    if (siteClosed || window.location.protocol === 'file:') return;
+    items.forEach(function (raw) {
+      var item = raw && !raw.sample ? raw : null;
+      if (!item || disclosureCache[item.id] !== undefined) return;
+      var url = auctionApiUrl(item.id);
+      if (!url) return;
+      disclosureCache[item.id] = null;
+      requestJson(url, 3500).then(function (payload) {
+        disclosureCache[item.id] = payload && payload.disclosure ? payload : null;
+        applyDisclosure(item.id);
+      }).catch(function () {
+        // No cost block is honest; a guessed one is not. The key stays claimed so one lot costs one request.
+      });
+    });
   }
 
   render(fallback);

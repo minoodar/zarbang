@@ -175,7 +175,9 @@ test('a second click during an in-flight verification sends exactly one request'
 
 const DASHBOARD_IDS = ['dash-error', 'sessions-list', 'sessions-empty', 'dash-view', 'gate-view', 'fact-email',
   'fact-status', 'fact-created', 'fact-last-login', 'fact-expires', 'fact-display-name', 'fact-terms', 'logout-current', 'logout-all',
-  'confirm-all', 'confirm-actions', 'confirm-no', 'confirm-yes'];
+  'confirm-all', 'confirm-actions', 'confirm-no', 'confirm-yes', 'auction-panel', 'auction-note', 'auction-lots',
+  'auction-lots-empty', 'auction-positions', 'auction-positions-empty', 'auction-detail', 'bid-box', 'bid-lot',
+  'bid-form', 'bid-amount', 'bid-hint', 'bid-error', 'bid-submit', 'bid-cancel', 'auction-reload'];
 const NOW = Date.UTC(2026, 11, 12, 9, 30);
 
 function dashboardSessions(current) {
@@ -226,7 +228,7 @@ async function runDashboard({ fetchImpl, settleRounds = 8, search = '' } = {}) {
     }
     return out;
   };
-  return { elements, calls, navigations, revokeButtons: walk(list, []), window };
+  return { elements, calls, navigations, revokeButtons: walk(list, []), buttonsIn: (id) => walk(elements[id], []), window };
 }
 
 function meOk() {
@@ -248,7 +250,10 @@ test('the dashboard renders both sessions and gives the other one a working revo
   const page = await runDashboard({ fetchImpl: dashFetch() });
   assert.equal(page.elements['dash-view'].hidden, false, 'a signed-in customer sees the dashboard');
   assert.equal(page.elements['gate-view'].hidden, true);
-  assert.equal(page.elements['fact-email'].textContent, 'dash@example.test');  // A profile without the optional handle or a recorded acceptance reports the absence rather than inventing one.  assert.equal(page.elements['fact-display-name'].textContent, '—');  assert.equal(page.elements['fact-terms'].textContent, '—');
+  assert.equal(page.elements['fact-email'].textContent, 'dash@example.test');
+  // A profile without the optional handle or a recorded acceptance reports the absence rather than inventing one.
+  assert.equal(page.elements['fact-display-name'].textContent, '—');
+  assert.equal(page.elements['fact-terms'].textContent, '—');
   assert.equal(page.elements['sessions-list'].children.length, 2, 'both rows render');
   assert.equal(page.revokeButtons.length, 1, 'only the non-current session offers a revoke button');
   assert.equal(page.revokeButtons[0].textContent, 'خروج');
@@ -409,6 +414,286 @@ test('the dashboard renders the optional handle and the recorded terms acceptanc
     'the consent line must render as a date and version, never as raw undefined');
 });
 
+// --- the auction surface on the dashboard -------------------------------------------------------------------
+//
+// These runs pin the two rules the panel exists to honour: every figure is written from the server payload and
+// never recomputed, and nothing the Owner has not opened is offered. The payloads below are the shapes
+// worker/src/auction-api.js actually returns, including the seller-side keys the customer route projects out.
+
+function auctionLot(overrides) {
+  return Object.assign({
+    productId: 'lot-1', title: 'نگین شب', auctionState: 'open', closesAt: NOW + 3_600_000,
+    minimumBidToman: 12_000_000, bidIncrementToman: 1_000_000, tariffId: 'tariff-a', bidCount: 3,
+    topBidToman: 15_000_000, isLeader: false, joined: true, participationStatus: 'active', depositStatus: 'held'
+  }, overrides || {});
+}
+
+function auctionPosition(overrides) {
+  return Object.assign({
+    productId: 'lot-1', title: 'نگین شب', auctionState: 'open', catalogStatus: 'published',
+    closesAt: NOW + 3_600_000, minimumBidToman: 12_000_000, bidIncrementToman: 1_000_000, outcomeState: null,
+    decidedAt: null, participationStatus: 'active', depositStatus: 'held', entryFeePaidToman: 500_000,
+    depositHeldToman: 5_000_000, isLeader: true, tariffId: 'tariff-a'
+  }, overrides || {});
+}
+
+function entryDisclosure() {
+  return {
+    stage: 'pre-entry', tariffId: 'tariff-a', currency: 'IRT',
+    entryFeeRial: 5_000_000, entryFeeToman: 500_000, entryFeeRefundable: false, entryFeeDeductedFromPrice: false,
+    depositRial: 50_000_000, depositToman: 5_000_000, depositRefundable: true,
+    buyerFee: { mode: 'percent', rateBps: 1000n, amountRial: null, amountToman: null },
+    shippingPayer: 'buyer', shippingEstimateRial: 3_000_000, shippingEstimateToman: 300_000, shippingConfirmed: false,
+    payableNowRial: 55_000_000, payableNowToman: 5_500_000
+  };
+}
+
+function lotView(overrides) {
+  return Object.assign({
+    productId: 'lot-1', tariffId: 'tariff-a', auctionState: 'open', open: true, closesAt: NOW + 3_600_000,
+    bidCount: 3, topBidToman: 15_000_000, awaitingOwnerDecision: false, proposal: null,
+    disclosure: entryDisclosure(),
+    you: {
+      joined: true, participationStatus: 'active', depositStatus: 'held', entryFeePaidToman: 500_000,
+      depositHeldToman: 5_000_000, leading: true, yourTopBidToman: 15_000_000, bidCount: 2
+    },
+    settlement: null
+  }, overrides || {});
+}
+
+function settlementView() {
+  return {
+    settlement: {
+      settlementId: 7, tariffId: 'tariff-a', engineVersion: 'fee-engine-1', stage: 'confirmed',
+      createdAt: NOW - 120_000, fingerprint: 'a1b2c3d4e5f60708', finalInvoiceIssued: true,
+      buyerPayableRial: 183_000_000, buyerPayableToman: 18_300_000, refundableRial: 0, refundableToman: 0,
+      // Seller lines never reach a customer answer; the sentinel below proves the panel would show them if they did.
+      sellerNetRial: 424_242_424, record: { sellerFeeToman: 424_242_424, buyerPayableToman: 18_300_000 },
+      inputs: { tariff: { sellerFee: { amountToman: 424_242_424 } } }
+    },
+    reconciliation: { balanced: true, status: 'invoice-settled', totalCapturedRial: 183_000_000, totalRefundedRial: 0, issues: [] }
+  };
+}
+
+function auctionFetch(extra) {
+  const routes = Object.assign({
+    '/api/customer/auction/lots:GET': ok({ lots: [auctionLot()] }),
+    '/api/customer/auction/positions:GET': ok({ positions: [auctionPosition()] }),
+    '/api/customer/auction/lots/lot-1:GET': ok(lotView()),
+    '/api/customer/auction/lots/lot-1/settlement:GET': ok(settlementView())
+  }, extra || {});
+  return dashFetch(routes);
+}
+
+test('the auction panel lists the opened lot with the customer standing and never a recomputed figure', async () => {
+  const page = await runDashboard({ fetchImpl: auctionFetch() });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  assert.equal(page.elements['auction-panel'].hidden, false, 'the panel appears once the auction routes answer');
+  const rows = page.elements['auction-lots'].children;
+  assert.equal(rows.length, 1, 'the opened lot is listed');
+  const flat = JSON.stringify(rows);
+  assert.equal(flat.includes('نگین شب'), true, 'the stored title is shown');
+  // Amounts are the server numbers with Persian digits and the toman suffix, so the page cannot have divided them.
+  assert.equal(flat.includes('۱۵٬۰۰۰٬۰۰۰'), true, 'the leading amount is written as the server sent it');
+  assert.equal(flat.includes('15000000'), false, 'the Latin digits must not leak into the Persian render');
+  assert.equal(flat.includes('424242424'), false, 'no seller figure is present');
+  assert.equal(t('dash.auction.state.open'), 'باز');
+  const chips = page.buttonsIn('auction-lots');
+  const labels = chips.map((button) => button.textContent);
+  assert.equal(labels.includes(t('dash.auction.detail')), true, 'every lot offers its detail view');
+  assert.equal(labels.includes(t('dash.auction.bid')), true, 'an active entry on an open lot may bid');
+  assert.equal(labels.includes(t('dash.auction.join')), false, 'a lot already entered offers no second entry');
+  assert.equal(page.elements['auction-positions'].children.length, 1, 'the entry appears under the customer positions');
+  const leading = JSON.stringify(page.elements['auction-positions'].children);
+  assert.equal(leading.includes(t('dash.auction.leading')), true, 'the caller is told they hold the lead');
+  assert.equal(leading.includes('active'), false, 'the server enum never reaches the page as raw text');
+});
+
+test('a lot the customer has not entered offers entry and posts the join once', async () => {
+  const fresh = auctionLot({ productId: 'lot-9', joined: false, participationStatus: null, depositStatus: null, isLeader: false });
+  const page = await runDashboard({
+    fetchImpl: auctionFetch({
+      '/api/customer/auction/lots:GET': ok({ lots: [fresh] }),
+      '/api/customer/auction/positions:GET': ok({ positions: [] }),
+      '/api/customer/auction/lots/lot-9/join:POST': ok({ joined: { participationId: 'p-9', replay: false, disclosure: entryDisclosure() } })
+    })
+  });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  const join = page.buttonsIn('auction-lots').find((button) => button.textContent === t('dash.auction.join'));
+  assert.ok(join, 'an unentered open lot offers entry');
+  join.handlers.click();
+  assert.equal(join.disabled, true, 'the entry control is busy while the join is in flight');
+  await flush();
+  const joins = page.calls.filter((call) => call.url === '/api/customer/auction/lots/lot-9/join');
+  assert.equal(joins.length, 1, 'one click sends one join');
+  assert.equal(joins[0].method, 'POST');
+  assert.equal(joins[0].body, '{}', 'entry carries no client-supplied money');
+  assert.match(page.elements['auction-note'].textContent, /۵۰۰٬۰۰۰/, 'the entry fee the customer just agreed to is restated');
+  assert.match(page.elements['auction-note'].textContent, /۵٬۰۰۰٬۰۰۰/, 'and the refundable deposit beside it');
+  assert.equal(page.elements['dash-error'].hidden, true, 'a successful entry reports no failure');
+});
+
+test('a rejected join releases the entry control and a hidden panel never strands the page', async () => {
+  const fresh = auctionLot({ productId: 'lot-9', joined: false, participationStatus: null, depositStatus: null });
+  const page = await runDashboard({
+    fetchImpl: auctionFetch({
+      '/api/customer/auction/lots:GET': ok({ lots: [fresh] }),
+      '/api/customer/auction/positions:GET': ok({ positions: [] }),
+      '/api/customer/auction/lots/lot-9/join:POST': fail(409)
+    })
+  });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  const join = page.buttonsIn('auction-lots').find((button) => button.textContent === t('dash.auction.join'));
+  join.handlers.click();
+  await flush();
+  assert.equal(join.disabled, false, 'a refused entry must give the control back');
+  assert.equal(join.getAttribute('aria-busy'), null);
+  assert.equal(join.textContent, t('dash.auction.join'), 'and restore its own label');
+  assert.equal(page.elements['dash-error'].hidden, false, 'a join refusal is a page-level failure');
+
+  const off = await runDashboard({
+    fetchImpl: dashFetch({
+      '/api/customer/auction/lots:GET': fail(404),
+      '/api/customer/auction/positions:GET': fail(404)
+    })
+  });
+  assert.equal(off.elements['auction-panel'].hidden, true, 'a switched-off auction surface shows no shell');
+  assert.equal(off.elements['dash-error'].hidden, true, 'and is not reported as a fault');
+  assert.equal(off.elements['sessions-list'].children.length, 2, 'the rest of the dashboard still renders');
+});
+
+test('the bid box validates locally, sends an idempotency key, and replays the committed amount', async () => {
+  const page = await runDashboard({ fetchImpl: auctionFetch() });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  const bidButton = page.buttonsIn('auction-lots').find((button) => button.textContent === t('dash.auction.bid'));
+  bidButton.handlers.click();
+  assert.equal(page.elements['bid-box'].hidden, false, 'the box opens on the lot that offered it');
+  assert.equal(page.elements['bid-lot'].textContent, 'نگین شب');
+  assert.match(page.elements['bid-hint'].textContent, /۱۲٬۰۰۰٬۰۰۰/, 'the floor comes from the server');
+  assert.match(page.elements['bid-hint'].textContent, /۱٬۰۰۰٬۰۰۰/, 'and so does the step');
+
+  // A non-numeric amount never leaves the browser.
+  page.elements['bid-amount'].value = '۱۵۰۰۰۰۰abc';
+  page.elements['bid-form'].handlers.submit({ preventDefault() {} });
+  assert.equal(page.elements['bid-amount'].getAttribute('aria-invalid'), 'true', 'the field is marked invalid');
+  assert.equal(page.elements['bid-error'].hidden, false);
+  assert.equal(page.calls.some((call) => call.url.endsWith('/bids')), false, 'an invalid amount sends no request');
+
+  // Persian digits are accepted and converted, and the retry key is the server's required 8–120 character string.
+  page.elements['bid-amount'].value = '۱۶٬۰۰۰٬۰۰۰';
+  page.elements['bid-form'].handlers.submit({ preventDefault() {} });
+  await flush();
+  const bids = page.calls.filter((call) => call.url === '/api/customer/auction/lots/lot-1/bids');
+  assert.equal(bids.length, 1, 'a valid amount sends exactly one bid');
+  const sent = JSON.parse(bids[0].body);
+  assert.equal(sent.amountToman, 16_000_000, 'the amount crosses as whole toman');
+  assert.equal(typeof sent.idempotencyKey, 'string');
+  assert.equal(sent.idempotencyKey.length >= 8 && sent.idempotencyKey.length <= 120, true, 'the key satisfies the server bound');
+  assert.equal(page.elements['bid-error'].hidden, true, 'the invalid marker clears when the request goes out');
+
+  // A refused amount is stated in the box, not in the page banner.
+  const refused = await runDashboard({
+    fetchImpl: auctionFetch({ '/api/customer/auction/lots/lot-1/bids:POST': fail(400) })
+  });
+  const rb = refused.buttonsIn('auction-lots').find((button) => button.textContent === t('dash.auction.bid'));
+  rb.handlers.click();
+  refused.elements['bid-amount'].value = '16000000';
+  refused.elements['bid-form'].handlers.submit({ preventDefault() {} });
+  await flush();
+  assert.equal(refused.elements['bid-error'].hidden, false, 'a rejected bid explains itself beside the field');
+  assert.equal(refused.elements['bid-error'].textContent, t('dash.auction.error.400'));
+  assert.equal(refused.elements['dash-error'].hidden, true, 'the page banner stays out of a field-level refusal');
+  assert.equal(refused.elements['bid-amount'].getAttribute('aria-invalid'), 'true');
+  assert.equal(rb.disabled, false, 'and the submit control comes back for a corrected amount');
+
+  // An outage is not a field problem: it belongs in the banner, and the box stays usable.
+  const down = await runDashboard({
+    fetchImpl: auctionFetch({ '/api/customer/auction/lots/lot-1/bids:POST': fail(500) })
+  });
+  const db = down.buttonsIn('auction-lots').find((button) => button.textContent === t('dash.auction.bid'));
+  db.handlers.click();
+  down.elements['bid-amount'].value = '16000000';
+  down.elements['bid-form'].handlers.submit({ preventDefault() {} });
+  await flush();
+  assert.equal(down.elements['bid-error'].hidden, true, 'a 500 is not described as a bad amount');
+  assert.equal(down.elements['dash-error'].hidden, false, 'it is reported as the request failing');
+  assert.equal(down.elements['dash-error'].textContent.includes('server side text'), false, 'and never as the server body');
+  assert.equal(db.disabled, false);
+});
+
+test('a replayed bid reports the amount that landed and the detail view shows the settlement without seller figures', async () => {
+  let capturedKey = null;
+  const inner = auctionFetch();
+  const page = await runDashboard({
+    fetchImpl: async (url, options) => {
+      if (url === '/api/customer/auction/lots/lot-1/bids' && options && options.method === 'POST') {
+        capturedKey = JSON.parse(options.body).idempotencyKey;
+        return ok({ bid: { bidId: 55, amountToman: 15_000_000, leader: true, replayed: true } });
+      }
+      return inner(url, options);
+    }
+  });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  page.buttonsIn('auction-lots').find((button) => button.textContent === t('dash.auction.bid')).handlers.click();
+  page.elements['bid-amount'].value = '16000000';
+  page.elements['bid-form'].handlers.submit({ preventDefault() {} });
+  await flush();
+  assert.match(page.elements['auction-note'].textContent, /۱۵٬۰۰۰٬۰۰۰/, 'the notice carries the committed bid');
+  assert.equal(page.elements['auction-note'].textContent.includes('16,000,000'), false, 'never the retried amount');
+  assert.equal(page.elements['bid-box'].hidden, true, 'a placed bid closes the box');
+  const second = page.calls.filter((call) => call.url === '/api/customer/auction/lots/lot-1/bids');
+  assert.equal(second.length, 1);
+  assert.equal(JSON.parse(second[0].body).idempotencyKey, capturedKey);
+
+  const detail = page.buttonsIn('auction-lots').find((button) => button.textContent === t('dash.auction.detail'));
+  detail.handlers.click();
+  await flush();
+  const box = page.elements['auction-detail'];
+  assert.equal(box.hidden, false, 'the detail view opens');
+  const flat = JSON.stringify(box.children);
+  assert.equal(flat.includes('424242424'), false, 'a seller figure never appears in the customer detail view');
+  assert.equal(flat.includes(t('dash.auction.entryFeeNote')), true, 'the entry fee is labelled non-refundable');
+  assert.equal(flat.includes(t('dash.auction.shippingEstimate')), true, 'an unconfirmed shipping cost is marked as an estimate');
+  assert.equal(flat.includes('۱۸٬۳۰۰٬۰۰۰'), true, 'the payable invoice is the server total');
+  assert.equal(flat.includes(t('dash.auction.reconcile.ok')), true, 'and the reconciliation line is stated');
+  assert.equal(flat.includes('confirmed'), false, 'the stage is translated, not echoed');
+  assert.equal(flat.includes('a1b2c3d4e5f60708'), true, 'the record reference is shown so the entry is identifiable');
+});
+
+test('the auction panel re-renders in English and reloads on demand', async () => {
+  let listLoads = 0;
+  const page = await runDashboard({
+    fetchImpl: async (url, options) => {
+      const method = (options && options.method) || 'GET';
+      if (url === '/api/customer/auction/lots' && method === 'GET') {
+        listLoads += 1;
+        return ok({ lots: [auctionLot({ title: listLoads === 1 ? 'نگین شب' : 'شب دوم' })] });
+      }
+      return auctionFetch()(url, options);
+    },
+    search: '?lang=en'
+  });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  assert.equal(t('dash.auction.state.open'), 'Open');
+  const flat = JSON.stringify(page.elements['auction-lots'].children);
+  assert.equal(flat.includes('Open'), true, 'the state chip is English when English is selected');
+  assert.equal(flat.includes('dash.auction.'), false, 'no untranslated key reaches the page');
+  assert.equal(/[؀-ۿ]/.test(page.elements['auction-lots'].children[0].children[1].children[0].textContent), false,
+    'the English chip carries no Persian text');
+
+  page.elements['auction-reload'].handlers.click();
+  await flush();
+  assert.equal(listLoads, 2, 'the reload control refetches the lists');
+  assert.equal(page.elements['auction-reload'].disabled, false, 'and releases itself');
+  assert.equal(page.elements['auction-reload'].getAttribute('aria-busy'), null);
+  const reloaded = JSON.stringify(page.elements['auction-lots'].children);
+  assert.equal(reloaded.includes('شب دوم'), true, 'the rows carry the new server value');
+  assert.equal(reloaded.includes('نگین شب'), false, 'and no stale node survives the reload');
+
+  page.window.ZarbangAccountI18n.setLanguage('fa');
+  assert.equal(JSON.stringify(page.elements['auction-lots'].children).includes('باز'), true, 'switching back re-renders the rows');
+});
+
 // --- bilingual account surface: ?lang= selects Persian or English without any client-side storage ----------------
 
 function loadI18n(search) {
@@ -527,8 +812,12 @@ test('every static account translation key exists in both languages and the shar
       assert.ok(dictionaryKeys.has(match[1]), name + ' references missing translation key ' + match[1]);
     }
   }
+  // Keys are referenced two ways: written inline in a call, or held in a lookup map whose value the code passes to
+  // t(). Both forms are scanned, so a state string typed into a map is checked just as hard as one typed into a call.
+  const keyLike = /^[a-z][a-z0-9]*(?:\.[a-z0-9_]+)+$/;
   for (const [name, source] of [['account.js', accountSource], ['auth.js', authSource], ['dashboard.js', dashboardSource], ['i18n.js', i18nSource]]) {
-    for (const match of source.matchAll(/I18n\.t\(\s*'([^']+)'/g)) {
+    for (const match of source.matchAll(/'([^']+)'/g)) {
+      if (!keyLike.test(match[1])) continue;
       assert.ok(dictionaryKeys.has(match[1]), name + ' references missing translation key ' + match[1]);
     }
   }

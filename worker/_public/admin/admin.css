@@ -305,3 +305,43 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 .version-view-text strong{display:block;margin-block-start:6px;color:#ded2ff;font-size:12px;font-weight:600}
 .version-view-text p{margin:0}
 @media(max-width:700px){#panel-terms .page-heading{flex-direction:column;align-items:flex-start}#panel-terms .heading-actions{width:100%;justify-content:flex-start}}
+
+/* Auction cycle panel: every figure on screen is a fee-engine value the server computed, never a browser total. */
+#panel-auction .auction-status{margin:0 0 14px;padding:11px 13px;border:1px solid #303744;border-radius:11px;background:#12171e;color:#98a2ae;font-size:11px;line-height:1.9}
+#panel-auction .auction-status.error{border-color:#5e363b;background:#251a1e;color:#eaa9a9}
+#panel-auction .auction-status.success{border-color:#2c4a39;background:#16211b;color:#a5d8b7}
+#panel-auction .auction-notice{margin-block-end:16px;align-items:flex-start}
+#panel-auction .auction-notice p{font-size:10.5px;line-height:2}
+#panel-auction .auction-layout{grid-template-columns:repeat(2,minmax(0,1fr))}
+#panel-auction .auction-lot-card{grid-column:1/-1}
+#panel-auction .compact-grid label{margin-block-end:0}
+#panel-auction .form-actions{flex-wrap:wrap;margin-block-start:12px}
+#panel-auction .auction-hint{margin:12px 0 0;padding:9px 11px;border-right:2px solid #7564b0;background:#1c1a25;color:#a8a1ba;font-size:9.5px;line-height:1.9}
+#panel-auction .auction-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px}
+#panel-auction .auction-fact{display:grid;gap:3px;padding:11px 12px;border:1px solid #2b333d;border-radius:11px;background:#11151b}
+#panel-auction .auction-fact.is-pending{border-color:#4a4028;background:#181510}
+#panel-auction .auction-fact-label{color:#7f8895;font-size:9.5px}
+#panel-auction .auction-fact-value{color:#dfe3e9;font-size:12px;font-weight:500}
+#panel-auction .auction-table{min-width:640px}
+#panel-auction .auction-table th,#panel-auction .auction-table td{text-align:start;white-space:normal}
+#panel-auction .auction-table td.auction-num{direction:ltr;text-align:start;font-variant-numeric:tabular-nums}
+#panel-auction .auction-state-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border:1px solid #353d48;border-radius:99px;color:#aeb6c2;font-size:9px}
+#panel-auction .auction-state-pill.open{border-color:#284535;background:#1b2b22;color:#9cdbb8}
+#panel-auction .auction-state-pill.decision{border-color:#4a4028;background:rgba(74,64,40,.24);color:#e4ca8f}
+#panel-auction .auction-state-pill.settled{border-color:#39414c;background:rgba(57,65,76,.25);color:#b3bdca}
+#panel-auction .auction-discount{margin-block-start:14px;padding:12px 13px;border:1px dashed #353d4a;border-radius:11px;background:rgba(17,21,27,.45)}
+#panel-auction .auction-discount legend{padding-inline:6px;color:#b9c0ca;font-size:10.5px;font-weight:600}
+#panel-auction .auction-result{margin-block-start:14px;display:grid;gap:11px}
+#panel-auction .auction-record{padding:13px;border:1px solid #2f3742;border-radius:12px;background:#141920}
+#panel-auction .auction-record-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-block-end:9px}
+#panel-auction .auction-record-title{color:#ccd2da;font-size:11.5px;font-weight:500}
+#panel-auction .auction-record-meta{margin-inline-start:auto;color:#6d7684;font-size:9px;direction:ltr;font-family:monospace}
+#panel-auction .auction-lines{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 12px;margin:0}
+#panel-auction .auction-line{display:flex;justify-content:space-between;gap:10px;padding:7px 9px;border:1px solid #262d37;border-radius:9px;background:#10141a;font-size:10.5px}
+#panel-auction .auction-line dt{color:#8b94a1}
+#panel-auction .auction-line dd{margin:0;direction:ltr;color:#cfd5dd;font-variant-numeric:tabular-nums}
+#panel-auction .auction-line.is-decision dd{color:#e4ca8f}
+#panel-auction .auction-issues{margin:9px 0 0;padding-inline-start:20px;color:#e59c9c;font-size:10px;line-height:1.9}
+#panel-auction .auction-muted{color:#727b88;font-size:10px;line-height:1.9}
+@media(max-width:1000px){#panel-auction .auction-layout{grid-template-columns:minmax(0,1fr)}#panel-auction .auction-lot-card{grid-column:auto}#panel-auction .auction-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){#panel-auction .auction-facts,#panel-auction .auction-lines{grid-template-columns:minmax(0,1fr)}#panel-auction .settings-card{padding:15px}}

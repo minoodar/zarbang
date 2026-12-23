@@ -22,21 +22,27 @@ const EMAIL_OUTBOX_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const EMAIL_OUTBOX_MAX_ATTEMPTS = 8;
 const EMAIL_OUTBOX_BATCH = 25;
 const TOKEN_PATTERNS = { verify_email: /^verify_email$/, password_reset: /^password_reset$/ };
-const TEMPLATE_PATTERNS = /^verify_email$|^password_reset$|^password_changed$/;
+// The three account-lifecycle templates come from 0008/0009; the five auction notices are admitted by the rebuild
+// in 0014_auction_notifications.sql. This stays a literal copy of the table's CHECK constraint so a message the
+// database would reject is refused here first, as a TypeError rather than a constraint failure.
+const TEMPLATE_PATTERNS = /^verify_email$|^password_reset$|^password_changed$|^auction_joined$|^auction_outbid$|^auction_proposed$|^auction_confirmed$|^auction_refund_due$/;
 const LINK_PATHS = Object.freeze({ verify_email: '/account/verify', password_reset: '/account/reset' });
 
-// The status and template domains are fixed by the outbox table's CHECK constraints (migrations 0008 and 0009).
-// They are named here so the operator summary always reports every bucket, including the empty ones: a count that
-// is absent and a count of zero have to stay distinguishable on screen.
+// The status and template domains are fixed by the outbox table's CHECK constraints (migrations 0008, 0009 and
+// 0014). They are named here so the operator summary always reports every bucket, including the empty ones: a
+// count that is absent and a count of zero have to stay distinguishable on screen.
 export const EMAIL_OUTBOX_STATUSES = Object.freeze(['pending', 'processing', 'accepted', 'failed', 'expired']);
-export const EMAIL_OUTBOX_TEMPLATES = Object.freeze(['verify_email', 'password_reset', 'password_changed']);
+export const EMAIL_OUTBOX_TEMPLATES = Object.freeze([
+  'verify_email', 'password_reset', 'password_changed',
+  'auction_joined', 'auction_outbid', 'auction_proposed', 'auction_confirmed', 'auction_refund_due'
+]);
 
 // The latest scheduled() drain result, kept as one settings row so the operator can see whether the schedule is
 // running at all. The value holds counters and a fixed reason code only — never an address, customer id, token or
 // payload — so it is safe to read back through the admin surface.
 export const EMAIL_DRAIN_SETTING_KEY = 'email_drain_last';
 export const EMAIL_DRAIN_REASONS = Object.freeze(['email-disabled', 'drain-failed']);
-const OUTBOX_MISSING_TABLE = 'Customer email outbox is unavailable; migrations 0008_customer_email_auth.sql and 0009_customer_email_hardening.sql have not been applied';
+const OUTBOX_MISSING_TABLE = 'Customer email outbox is unavailable; migrations 0008_customer_email_auth.sql, 0009_customer_email_hardening.sql and 0014_auction_notifications.sql have not been applied';
 
 // Exponential backoff, doubling from the 60-second base up to the four-hour cap, which attempt nine already
 // reaches. A flat 60-second wait burns the whole eight-attempt budget in about seven minutes, so a provider outage
@@ -198,6 +204,87 @@ export function renderPasswordChangedMessage(env, { email }) {
     subject: 'Your Zarbang password changed | گذرواژهٔ زربانگ تغییر کرد',
     body: 'Your Zarbang password was reset. If this was not you, secure your account.\n\nگذرواژهٔ حساب زربانگ شما بازنشانی شد. اگر این کار از سوی شما نبوده است، حساب خود را ایمن کنید.',
     link: base + '/account/'
+  };
+}
+
+// Auction notices. Every figure in these messages is a number the server already computed (the fee engine's
+// disclosure or a stored settlement) — nothing here derives or estimates an amount, and no message contains a
+// token, a session, or another customer's data. The link is always the signed-in account surface, so a forwarded
+// email grants nothing. Body copy is English then Persian, matching the shipped account mail.
+const AUCTION_TEMPLATES = new Set(['auction_joined', 'auction_outbid', 'auction_proposed', 'auction_confirmed', 'auction_refund_due']);
+
+function amount(value, label) {
+  if (!Number.isSafeInteger(value) || value < 0) throw new TypeError(`Auction notice amount ${label} is invalid`);
+  return String(value);
+}
+
+export function renderAuctionMessage(env, { template, email, lot, data = {} }) {
+  if (!AUCTION_TEMPLATES.has(template)) throw new TypeError('Auction notice template is invalid');
+  const lotName = typeof lot === 'string' && lot !== '' ? lot : null;
+  const base = customerEmailOrigin(env) + '/account/';
+  const where = '\n\nحساب خود را باز کنید تا وضعیت را ببینید:\n' + base;
+  const named = lotName ? ' دربارهٔ ' + lotName : '';
+  if (template === 'auction_joined') {
+    const entry = amount(data.entryFeeToman, 'entryFeeToman');
+    const deposit = amount(data.depositToman, 'depositToman');
+    return {
+      to: email,
+      subject: `You are entered in the Zarbang auction${lotName ? ' — ' + lotName : ''} | ثبت‌نام شما در مزایدهٔ زربانگ`,
+      body: 'Your participation is recorded. The amounts due for this auction are:\n'
+        + 'Entry fee (non-refundable, not deducted from the winning price): ' + entry + ' toman\n'
+        + 'Refundable deposit: ' + deposit + ' toman\n'
+        + 'Nothing has been charged by this message. The Owner confirms the winner after the auction closes.\n\n'
+        + 'شرکت شما در مزایده ثبت شد.' + (named ? named : '') + ' مبالغ این مزایده:\n'
+        + 'حق شرکت (غیرقابل بازگشت و کسر نشده از قیمت نهایی): ' + entry + ' تومان\n'
+        + 'پیش‌سپارهٔ قابل بازگشت: ' + deposit + ' تومان\n'
+        + 'این پیام هیچ پرداختی انجام نداده است. برنده پس از پایان مزایده و با تأیید مالک مشخص می‌شود.' + where,
+        link: base
+    };
+  }
+  if (template === 'auction_outbid') {
+    const top = amount(data.topBidToman, 'topBidToman');
+    return {
+      to: email,
+      subject: `You have been outbid at Zarbang${lotName ? ' — ' + lotName : ''} | پیشنهاد شما در مزایدهٔ زربانگ رد شد`,
+      body: 'Another bid now leads this auction: ' + top + ' toman.\nBidding is still open; the highest bid only proposes a winner.\n\n'
+        + 'پیشنهاد بالاتری ثبت شده است: ' + top + ' تومان.' + (named ? named : '')
+        + ' مزایده هنوز باز است و بالاترین پیشنهاد به‌تنهایی به معنی برندهٔ قطعی نیست.' + where,
+        link: base
+    };
+  }
+  if (template === 'auction_proposed') {
+    const bid = amount(data.amountToman, 'amountToman');
+    return {
+      to: email,
+      subject: `Your bid is proposed to win at Zarbang${lotName ? ' — ' + lotName : ''} | پیشنهاد شما برای برنده شدن ارسال شد`,
+      body: 'This auction has closed and your bid of ' + bid + ' toman is the proposal sent to the Owner.\n'
+        + 'Nothing is final yet: the Owner reviews the proposal and records the decision.\n\n'
+        + 'مزایده بسته شد و پیشنهاد شما به مبلغ ' + bid + ' تومان برای بررسی به مالک ارسال شد.' + (named ? named : '')
+        + ' هنوز هیچ‌چیز قطعی نیست؛ تصمیم نهایی با مالک است.' + where,
+        link: base
+    };
+  }
+  if (template === 'auction_confirmed') {
+    const payable = amount(data.buyerPayableToman, 'buyerPayableToman');
+    const deposit = amount(data.depositCreditedToman, 'depositCreditedToman');
+    return {
+      to: email,
+      subject: `The Owner confirmed your winning bid at Zarbang${lotName ? ' — ' + lotName : ''} | مالک پیشنهاد شما را تأیید کرد`,
+      body: 'Your bid was confirmed. The amount due for this lot is ' + payable + ' toman, after crediting your refundable deposit of '
+        + deposit + ' toman.\nPayment instructions are given by the Owner; no card is charged automatically.\n\n'
+        + 'پیشنهاد شما توسط مالک تأیید شد. مبلغ قابل پرداخت برای این اثر ' + payable + ' تومان است، پس از کسر پیش‌سپارهٔ قابل بازگشت به مبلغ '
+        + deposit + ' تومان.' + (named ? named : '') + ' راهنمای پرداخت از سوی مالک ارسال می‌شود و به‌صورت خودکار از کارتی کسر نمی‌شود.' + where,
+        link: base
+    };
+  }
+  const refund = amount(data.refundableToman, 'refundableToman');
+  return {
+    to: email,
+    subject: `Your Zarbang deposit is due back${lotName ? ' — ' + lotName : ''} | پیش‌سپارهٔ شما قابل بازگشت است`,
+    body: 'The settlement for this auction leaves ' + refund + ' toman refundable to you. The Owner records the payout manually; no card data is held.\n\n'
+      + 'بر اساس صورت‌حساب این مزایده، مبلغ ' + refund + ' تومان قابل بازگشت به شما است.' + (named ? named : '')
+      + ' ثبت بازپرداخت به‌صورت دستی و توسط مالک انجام می‌شود و هیچ اطلاعات کارت بانکی نزد ما نگهداری نمی‌شود.' + where,
+      link: base
   };
 }
 

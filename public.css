@@ -304,6 +304,63 @@ a:hover {
 .fine-print {
   font-size:12px
 }
+/* Pre-entry cost disclosure. Deliberately the loudest block in the detail card, because it is the one the visitor
+   has to be able to find: a bordered panel, the brand gold on its leading edge, and figures that never wrap. */
+.fee-disclosure {
+  --fee-gold:#d8b878;
+  margin-block:22px;
+  padding:16px 18px;
+  border:1px solid var(--line);
+  border-inline-start:2px solid var(--fee-gold);
+  background:var(--panel)
+}
+.fee-disclosure h3 {
+  margin:0;
+  font-size:12px;
+  letter-spacing:.14em;
+  text-transform:uppercase;
+  color:var(--fee-gold)
+}
+.fee-disclosure dl {
+  margin:10px 0 0
+}
+.fee-disclosure>dl>div {
+  display:flex;
+  justify-content:space-between;
+  align-items:baseline;
+  gap:16px;
+  padding-block:9px;
+  border-block-end:1px solid var(--line)
+}
+.fee-disclosure>dl>div:last-child {
+  border-block-end:0
+}
+.fee-disclosure dt {
+  color:var(--muted);
+  font-size:13px;
+  white-space:nowrap
+}
+.fee-disclosure dd {
+  margin:0;
+  text-align:end;
+  font-size:13px
+}
+.fee-disclosure dd>bdi {
+  color:var(--paper);
+  font-variant-numeric:tabular-nums
+}
+.fee-disclosure dd>span {
+  display:block;
+  margin-block-start:2px;
+  color:var(--muted);
+  font-size:11px;
+  line-height:1.5
+}
+.fee-disclosure .fine-print {
+  margin:12px 0 0;
+  font-size:11px;
+  line-height:1.6
+}
 .button {
   display:inline-flex;
   align-items:center;

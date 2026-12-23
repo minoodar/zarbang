@@ -8,7 +8,8 @@ import {
   requireOrigin, requireSessionCsrf, startLogin, validateSetupToken, cookie
 } from './auth.js';
 import { getGatewayAdapter, listGatewayAdapters } from './gateways/registry.js';
-import { handleCustomer, CUSTOMER_TERMS_VERSION, publishedTermsVersion } from './customer-auth.js';
+import { handleCustomer, CUSTOMER_TERMS_VERSION, publishedTermsVersion, customerGuards } from './customer-auth.js';
+import { handleAdminAuction, handleCustomerAuction, publicLotDisclosure } from './auction-api.js';
 import { customerSurfaceLive } from './customer-flags.js';
 import { drainCustomerEmailOutbox, EMAIL_OUTBOX_POLICY, readEmailDrainSummary, summarizeCustomerEmailOutbox } from './customer-email.js';
 import { simulatorAdapter } from './gateways/simulator.js';
@@ -235,6 +236,15 @@ async function handlePublic(request, env, url) {
     const row = await env.DB.prepare('SELECT page_key, title, markdown FROM site_pages WHERE page_key = ?').bind(key).first();
     if (!row) throw new HttpError(404, 'Page not found');
     return json({ key: row.page_key, title: row.title, markdown: row.markdown });
+  }
+  // Auction fee rules belong to the open catalog like the products themselves: while the shop is closed the lot is
+  // not queried at all, and a visitor gets the same answer as for a lot that does not exist. What comes back is the
+  // disclosure a bidder must see before joining — entry fee, deposit and fee exposure — plus the state of the
+  // bidding. It carries no bidder identity and no other customer's numbers.
+  const publicAuctionMatch = path.match(/^\/api\/public\/auction\/lots\/([A-Za-z0-9_-]{1,80})$/);
+  if (request.method === 'GET' && publicAuctionMatch) {
+    if (catalogClosed(await readSiteMode(env))) throw new HttpError(404, 'Not found');
+    return json(await publicLotDisclosure(env, publicAuctionMatch[1]));
   }
   if (request.method === 'GET' && path === '/api/public/csrf') return issueCsrf(request, env, { setCookie: false });
   if (request.method === 'POST' && path === '/api/public/visitor-stats') return recordVisitorPresence(request, env);
@@ -512,6 +522,9 @@ function isDuplicateSlugError(error) {
 
 async function handleAdmin(request, env, url, session) {
   const method = request.method, path = url.pathname;
+  // The auction control plane lives in its own module. It inherits this function's session, Origin and CSRF checks,
+  // and every change it makes is audited with an opaque id.
+  if (path.startsWith('/api/admin/auction/')) return await handleAdminAuction(request, env, url);
   if (method === 'GET' && path === '/api/admin/summary') {
     const [products, entries, paidEntries, paidSum] = await Promise.all([
       env.DB.prepare('SELECT count(*) AS count FROM products WHERE hidden = 0').first(),
@@ -1155,6 +1168,7 @@ async function handleApi(request, env) {
   }
   const isPublic = path.startsWith('/api/public/');
   if (isPublic) return withCors(await handlePublic(request, env, url), request, env);
+  if (path.startsWith('/api/customer/auction/')) return await handleCustomerAuction(request, env, url, customerGuards);
   if (path.startsWith('/api/customer/')) return await handleCustomer(request, env, url);
   if (!path.startsWith('/api/')) return json({ error: 'Not found' }, 404);
   const session = await getAdminSession(request, env);
@@ -1195,6 +1209,9 @@ async function serveAssets(request, env) {
     const asset = await env.ASSETS.fetch(assetRequest);
     const response = new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers: new Headers(asset.headers) });
     response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    // Same rule as the account block: the gated document is never cacheable, because a stored copy of a page that
+    // redirects on session state must not outlive that state. Its CSS and JS keep the asset revalidation.
+    if (path === '/login/') response.headers.set('Cache-Control', 'no-store');
     return response;
   }
   if (path === '/admin/' || path.startsWith('/admin/')) {
@@ -1207,6 +1224,9 @@ async function serveAssets(request, env) {
     const asset = await env.ASSETS.fetch(assetRequest);
     const response = new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers: new Headers(asset.headers) });
     response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    // The panel is reachable only with a live session, so a cached copy of its document is a copy of a signed-in
+    // surface. It must not be stored, and it must not survive the logout that ended the session.
+    if (path === '/admin/') response.headers.set('Cache-Control', 'no-store');
     return response;
   }
   // Public legal documents, Worker-hosted for the same reason /account/ is: they belong to the durable service, not

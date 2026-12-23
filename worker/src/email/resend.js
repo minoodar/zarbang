@@ -31,8 +31,10 @@ const RETRYABLE_CLIENT_STATUSES = new Set([408, 425, 429]);
 const TRANSPORT_STATUSES = new Set([401, 403]);
 
 // A stalled connection must not hold a claimed outbox row into a later lease (the lease is 5 minutes), so each
-// attempt aborts well below it. Aborting after Resend accepted the message is still safe: the outbox retries the
-// same row with the same idempotency key, which Resend deduplicates for 24 hours.
+// attempt aborts well below it. Aborting after Resend accepted the message can still duplicate a send: the
+// outbox retries the same row with the same idempotency key, and whether Resend honors that key is an
+// assumption this repository has no owner-supplied documentation copy for (docs/specs holds the Zibal spec
+// only). The header is sent because it can only help; delivery stays at-least-once until that is confirmed.
 export const RESEND_REQUEST_TIMEOUT_MS = 30 * 1000;
 
 export const RESEND_EMAIL_MODE = 'resend';
@@ -74,7 +76,7 @@ export const resendEmailAdapter = Object.freeze({
         headers: {
           Authorization: 'Bearer ' + apiKey,
           'Content-Type': 'application/json',
-          // Resend keeps idempotency keys for 24 hours, which covers the outbox's 24-hour maximum age.
+          // Sent on the assumption Resend deduplicates by this key; see RESEND_REQUEST_TIMEOUT_MS above.
           'Idempotency-Key': idempotencyKey
         },
         signal: AbortSignal.timeout(RESEND_REQUEST_TIMEOUT_MS),

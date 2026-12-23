@@ -52,6 +52,40 @@
         </dl>
       </section>
 
+      <!-- Auction surface. The whole panel stays hidden until /api/customer/auction/* answers, so an environment
+           without the customer flags shows no empty shell. Every figure below is written by dashboard.js from the
+           server payload: the document owns labels, never amounts. -->
+      <section class="panel" id="auction-panel" aria-labelledby="auction-title" hidden>
+        <h2 id="auction-title" data-i18n="dash.auction.title">مزایده‌ها</h2>
+        <p class="sub" data-i18n="dash.auction.sub">مزایده‌هایی که می‌توانید در آن‌ها وارد شوید، همراه با ورودهای شما، هزینه‌های ثبت‌شده و فاکتور نهایی.</p>
+        <p class="notice-info" id="auction-note" role="status" hidden></p>
+        <h3 class="group" data-i18n="dash.auction.openTitle">باز برای ورود</h3>
+        <ul class="lots" id="auction-lots"></ul>
+        <p class="empty" id="auction-lots-empty" hidden data-i18n="dash.auction.openEmpty">هم‌اکنون مزایدهٔ بازی برای ورود وجود ندارد.</p>
+        <h3 class="group" data-i18n="dash.auction.myTitle">ورودهای شما</h3>
+        <ul class="lots" id="auction-positions"></ul>
+        <p class="empty" id="auction-positions-empty" hidden data-i18n="dash.auction.myEmpty">شما هنوز در هیچ مزایده‌ای وارد نشده‌اید.</p>
+        <div class="lot-detail" id="auction-detail" aria-live="polite" hidden></div>
+        <div class="bid-box" id="bid-box" hidden>
+          <p class="bid-lot" id="bid-lot" dir="auto"></p>
+          <form id="bid-form">
+            <label><span data-i18n="dash.auction.bidLabel">مبلغ پیشنهاد (تومان)</span>
+              <input id="bid-amount" type="text" inputmode="numeric" dir="ltr" autocomplete="off">
+            </label>
+            <p class="hint" id="bid-hint"></p>
+            <p class="notice-error" id="bid-error" role="alert" hidden></p>
+            <div class="row-actions">
+              <button class="button primary narrow" id="bid-submit" type="submit" data-i18n="dash.auction.bidSubmit">ثبت پیشنهاد</button>
+              <button class="button quiet narrow" id="bid-cancel" type="button" data-i18n="dash.auction.bidCancel">انصراف</button>
+            </div>
+          </form>
+        </div>
+        <div class="row-actions">
+          <button class="button narrow" id="auction-reload" type="button" data-i18n="dash.auction.reload">به‌روزرسانی وضعیت</button>
+          <a class="button quiet narrow" href="https://zarbang.ir/#products" rel="noopener" data-i18n="dash.auction.emptyLink">فهرست آثار</a>
+        </div>
+      </section>
+
       <section class="panel" aria-labelledby="sessions-title">
         <h2 id="sessions-title" data-i18n="dash.sessions.title">نشست‌های فعال</h2>
         <p class="sub" data-i18n="dash.sessions.sub">هر دستگاهی که با آن وارد شده‌اید اینجا فهرست می‌شود. با «خروج» می‌توانید یک نشست را ببندید.</p>

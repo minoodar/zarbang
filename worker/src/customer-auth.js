@@ -42,7 +42,7 @@ const CUSTOMER_PASSWORD_HASH_MAX_LENGTH = 128;
 const CUSTOMER_PASSWORD_PEPPER_CONTEXT = 'zarbang:customer-password-pepper:v1';
 const CUSTOMER_CSRF_NAMESPACE = 'customer-csrf:';
 const CUSTOMER_SESSION_NAMESPACE = 'customer-session:';
-const CUSTOMER_RATE_KINDS = new Set(['login-ip', 'login-account', 'register-ip', 'signup-quota', 'verify-request-ip', 'forgot-ip', 'reset-ip']);
+const CUSTOMER_RATE_KINDS = new Set(['login-ip', 'login-account', 'register-ip', 'signup-quota', 'verify-request-ip', 'forgot-ip', 'reset-ip', 'auction-bid', 'auction-join']);
 const CUSTOMER_LOGIN_IP_WINDOW_MS = 15 * 60 * 1000;
 const CUSTOMER_LOGIN_IP_FAILURE_LIMIT = 5;
 const CUSTOMER_LOGIN_IP_LOCK_MS = 15 * 60 * 1000;
@@ -279,6 +279,19 @@ async function requireCustomerStateChange(request, env) {
   requireCustomerOrigin(request);
   await requireCustomerCsrf(request, env);
 }
+
+// The auction surface needs these same primitives and must not reimplement any of them, so they leave this module as
+// one frozen object that index.js hands to worker/src/auction-api.js. Injecting them keeps the dependency
+// one-directional: an auction route cannot be reachable through a weaker gate than the account it belongs to.
+export const customerGuards = Object.freeze({
+  requireEnabled: requireCustomerEnabled,
+  session: requireCustomerSession,
+  stateChange: requireCustomerStateChange,
+  ip: customerIp,
+  rateKey: customerRateKey,
+  assertUnlocked: assertCustomerRateNotLocked,
+  recordAttempt: recordCustomerRateAttempt
+});
 
 // Every customer throttle and the sign-up quota are keyed on the client address. Through the Cloudflare edge
 // CF-Connecting-IP is always present, so only local development may synthesize a stand-in bucket: outside local,

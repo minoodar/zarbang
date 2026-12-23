@@ -1778,12 +1778,29 @@ test('account documents are no-store while assets and every other surface keep t
     assert.notEqual(asset.headers.get('Cache-Control'), 'no-store', file + ' must not inherit the document override');
   }
 
+  // Both admin documents are gated by session state — /login/ sends a signed-in owner straight to /admin/, and
+  // /admin/ is meaningless after a logout — so neither may be stored. Their CSS and JS keep revalidating.
   const loginPage = await walk('/login/', serveEnv);
-  assert.equal(loginPage.headers.get('Cache-Control'), ASSET_CACHE, 'the admin sign-in page keeps its caching');
+  assert.equal(loginPage.headers.get('Cache-Control'), 'no-store', 'the admin sign-in document must not be cacheable');
+  assert.equal(loginPage.headers.get('X-Robots-Tag'), 'noindex, nofollow', 'and it stays out of search');
   assert.equal((await walk('/login/login.css', serveEnv)).headers.get('Cache-Control'), ASSET_CACHE, 'admin assets keep their caching');
   const admin = await worker.fetch(new Request(root + '/admin/'), serveEnv);
   assert.equal(admin.status, 302, 'an anonymous admin visit still goes to the sign-in page');
   assert.equal(admin.headers.get('Cache-Control'), null, 'the admin redirect is untouched by the document override');
+  {
+    const now = Date.now();
+    const adminToken = 'mock-cache-admin-session';
+    const adminCsrf = 'mock-cache-admin-csrf';
+    db.prepare('INSERT INTO sessions(id, token_hash, csrf_hash, created_at, last_seen_at, absolute_expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL)')
+      .run('cache-admin', await sha256(adminToken), await sha256(adminCsrf), now, now, now + 60_000);
+    const cookie = `__Host-zarbang_session=${adminToken}; __Host-zarbang_csrf=${adminCsrf}`;
+    const signed = await worker.fetch(new Request(root + '/admin/', { headers: { Cookie: cookie } }), serveEnv);
+    assert.equal(signed.status, 200, 'with a live session the panel document is served');
+    assert.equal(signed.headers.get('Cache-Control'), 'no-store', 'a signed-in admin document is never cacheable');
+    assert.equal(signed.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    const css = await worker.fetch(new Request(root + '/admin/admin.css', { headers: { Cookie: cookie } }), serveEnv);
+    assert.equal(css.headers.get('Cache-Control'), ASSET_CACHE, 'the panel assets keep their caching');
+  }
 
   const missing = await worker.fetch(new Request(root + '/account/secret'), serveEnv);
   assert.equal(missing.status, 404);

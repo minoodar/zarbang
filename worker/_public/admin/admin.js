@@ -2,6 +2,1042 @@
 
 /* Authenticated same-origin client restored from the base admin panel. */
 (function () {
+
+  /* Auction cycle control plane (worker/src/auction-api.js, Owner half). Nothing on this screen is arithmetic the
+     browser performs: every rial and toman figure is what the server fee engine returned, rendered as text. The
+     highest bid only ever *proposes* a winner, so a closed lot is labelled «در انتظار تصمیم مالک» until the Owner
+     records a decision, a null amount is shown as «تصمیم مالک لازم است» rather than as zero, and a capture is
+     labelled as a manually recorded accounting entry because no gateway is ever contacted. Amounts are typed in
+     integer toman; both rial and toman come back from the API. No secret, token or idempotency key value is written
+     back into the document after a successful write — the key field is cleared instead of echoed. */
+  var adminAuctionTariffsCache = null;
+  var adminAuctionTariffsRequest = null;
+  var adminAuctionLotRequest = null;
+  var adminAuctionLotKey = '';
+  var adminAuctionLoadedOnce = false;
+  var adminAuctionPublishPending = false;
+  var adminAuctionLotPending = false;
+  var adminAuctionActionPending = false;
+  var AUCTION_STATE_LABELS = {
+    draft: 'پیش‌نویس', scheduled: 'زمان‌بندی‌شده', open: 'باز', closed: 'بسته‌شده',
+    awaiting_owner_decision: 'در انتظار تصمیم مالک', confirmed: 'تأییدشده', rejected: 'ردشده',
+    cancelled: 'لغوشده', defaulted: 'تخطی‌شده'
+  };
+  var AUCTION_PROPOSAL_LABELS = {
+    awaiting_owner_decision: 'در انتظار تصمیم مالک', confirmed: 'مالک تأیید کرد', rejected: 'مالک رد کرد',
+    cancelled: 'مزایده لغو شد', defaulted: 'برنده پیشنهادی تخطی کرد'
+  };
+  var AUCTION_PARTICIPATION_LABELS = { pending: 'در انتظار', active: 'فعال', withdrawn: 'کنارکشیده', disqualified: 'ردصلاحیت‌شده' };
+  var AUCTION_DEPOSIT_LABELS = { none: 'پرداخت‌نشده', held: 'نگهداری‌شده', credited: 'اعتبار به فاکتور', refunded: 'بازپرداخت‌شده', capture_pending: 'در انتظار دریافت' };
+  var AUCTION_BID_LABELS = { active: 'پیشرو', outbid: 'قبز شده', withdrawn: 'پس‌گرفته', void: 'بی‌اثر' };
+  var AUCTION_LEDGER_KINDS = { entry: 'هزینهٔ ورود', deposit: 'بیعانه', buyer: 'ماندهٔ خریدار' };
+  var AUCTION_LEDGER_DIRECTIONS = { capture: 'دریافت', refund: 'بازپرداخت' };
+  var AUCTION_STAGE_LABELS = {
+    'pre-entry': 'پیش از ورود', open: 'در جریان مزایده', proposed: 'برندهٔ پیشنهادی، در انتظار تصمیم',
+    confirmed: 'تأییدشده', 'not-winner': 'برنده نیست', rejected: 'پیشنهاد رد شده', cancelled: 'مزایده لغو شده',
+    defaulted: 'تخطی برنده'
+  };
+  var AUCTION_DECISION_NOTES = {
+    'deposit-capture-on-default-fee-penalty': 'تصمیم مالک لازم است: ضبط بیعانه در صورت تخطی هنوز تعیین نشده است',
+    'buyer-fee-percent-basis-hammer-only': 'تصمیم مالک لازم است: مبنای درصد کارمزد خریدار (فقط قیمت نهایی) را ثبت کنید',
+    'late-payment-penalty-rate': 'تصمیم مالک لازم است: نرخ جریمهٔ تأخیر در پرداخت تعیین نشده است',
+    'shipping-amount-is-estimated-not-confirmed': 'تصمیم مالک لازم است: مبلغ ارسال برآوردی است و قطعی نشده است'
+  };
+  var AUCTION_RECONCILE_STATUS_LABELS = {
+    'no-invoice': 'فاکتور نهایی صادر نشده', 'invoice-open': 'فاکتور باز است', 'invoice-settled': 'فاکتور تسویه شد',
+    'refund-outstanding': 'بازپرداخت باقی مانده است'
+  };
+  var AUCTION_ISSUE_LABELS = {
+    ENTRY_FEE_IS_NOT_REFUNDABLE: 'هزینهٔ ورود غیرقابل بازگشت است و بازپرداخت آن ثبت شده است',
+    ENTRY_OVERCAPTURE: 'دریافت هزینهٔ ورود از مبلغ قطعی قواعد بیشتر است',
+    OVER_REFUND: 'مجموع بازپرداخت از مبلغ قابل بازگشت بیشتر است',
+    OVERPAYMENT: 'دریافت از بدهی خریدار بیشتر است',
+    MALFORMED_TRANSACTION: 'یک رکورد دفتر نامعتبر است',
+    DUPLICATE_TRANSACTION_ID: 'شناسهٔ یک رکورد دفتر تکراری است',
+    UNKNOWN_KIND: 'نوع یک رکورد دفتر شناخته‌شده نیست',
+    UNKNOWN_DIRECTION: 'جهت یک رکورد دفتر شناخته‌شده نیست',
+    RECORD_MISMATCH: 'رکورد ذخیره‌شده با ورودی‌های خودش بازتولید نمی‌شود'
+  };
+  var AUCTION_SETTLEMENT_LINES = [
+    ['entryFeeRial', 'هزینهٔ ورود (ریال)'],
+    ['depositRial', 'بیعانه (ریال)'],
+    ['hammerRial', 'قیمت نهایی (ریال)'],
+    ['hammerNetRial', 'قیمت نهایی پس از تخفیف (ریال)'],
+    ['buyerFeeRial', 'کارمزد خریدار (ریال)'],
+    ['sellerFeeRial', 'کارمزد فروشنده (ریال)'],
+    ['shippingRial', 'هزینهٔ ارسال (ریال)'],
+    ['shippingBuyerRial', 'سهم خریدار از ارسال (ریال)'],
+    ['shippingSellerRial', 'سهم فروشنده از ارسال (ریال)'],
+    ['discountRial', 'تخفیف اعمال‌شده (ریال)'],
+    ['paidAlreadyRial', 'پیش‌تر دریافت‌شده (ریال)']
+  ];
+  var AUCTION_MONEY_KEYS = ['entryFeeToman', 'depositToman', 'buyerPayableToman', 'refundableToman', 'sellerNetToman'];
+
+  function auctionEl(id) { return document.getElementById(id); }
+
+  function auctionNumber(value) {
+    var number = Number(value);
+    if (!isFinite(number)) return '—';
+    try { return new Intl.NumberFormat('fa-IR').format(Math.trunc(number)); } catch (_) { return String(number); }
+  }
+
+  function auctionToman(value) {
+    return value == null ? null : auctionNumber(value) + ' تومان';
+  }
+
+  // A null amount is an undecided rule, never a zero: rendering it as money would invent a figure the engine refused.
+  function auctionMoney(value) {
+    return value == null ? 'تصمیم مالک لازم است' : auctionNumber(value);
+  }
+
+  function auctionUtc(value) {
+    if (typeof value !== 'number' || !isFinite(value)) return '—';
+    var date = new Date(value);
+    return isNaN(date.getTime()) ? '—' : date.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  }
+
+  function auctionSafeId(value) {
+    return /^[A-Za-z0-9_-]{1,80}$/.test(String(value || '')) ? String(value) : '';
+  }
+
+  function auctionIntField(id, label) {
+    var field = auctionEl(id);
+    if (!field || field.value === '') return null;
+    var number = Number(field.value);
+    if (!isFinite(number) || Math.floor(number) !== number || number < 0) {
+      throw new Error(label + ' باید عدد صحیح نامنفی باشد.');
+    }
+    return number;
+  }
+
+  function auctionTextValue(id) {
+    var field = auctionEl(id);
+    return field && typeof field.value === 'string' ? field.value.trim() : '';
+  }
+
+  function setAuctionStatus(message, state) {
+    var node = auctionEl('auction-status');
+    if (!node) return;
+    node.textContent = message || '';
+    node.classList.toggle('error', state === true);
+    node.classList.toggle('success', state === false && Boolean(message));
+  }
+
+  function clearAuctionNode(node) {
+    if (!node) return;
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  // One busy pattern for the whole panel: the action button is disabled and marked aria-busy while its request is
+  // in flight, and released on every outcome so a failed write never sticks.
+  function setAuctionBusy(button, controls, busy) {
+    if (button) {
+      button.disabled = busy;
+      if (busy) button.setAttribute('aria-busy', 'true'); else button.removeAttribute('aria-busy');
+    }
+    (controls || []).forEach(function (control) { if (control) control.disabled = busy; });
+  }
+
+  function auctionControls(ids) {
+    return ids.map(auctionEl).filter(Boolean);
+  }
+
+  function auctionAppend(parent, tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+
+  function auctionPill(host, labels, value, classNames) {
+    var span = auctionAppend(host, 'span', 'auction-state-pill ' + (classNames && classNames[value] ? classNames[value] : ''),
+      labels[value] || String(value || 'نامشخص'));
+    return span;
+  }
+
+  function auctionActionButton(className, label, action, productId, customerId) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.textContent = label;
+    button.setAttribute('aria-label', label);
+    if (action) button.dataset.auctionAction = action;
+    if (productId) button.dataset.auctionProduct = String(productId);
+    if (customerId) button.dataset.auctionCustomer = String(customerId);
+    return button;
+  }
+
+  function auctionSelectedLot() {
+    var select = auctionEl('auction-lot-select');
+    return select && select.value ? auctionSafeId(select.value) : '';
+  }
+
+  function auctionSelectedCustomer() {
+    var select = auctionEl('auction-customer');
+    return select && select.value ? auctionSafeId(select.value) : '';
+  }
+
+  function auctionFactRow(facts, label, value, isPending) {
+    var box = auctionAppend(facts, 'div', 'auction-fact' + (isPending ? ' is-pending' : ''));
+    auctionAppend(box, 'span', 'auction-fact-label', label);
+    auctionAppend(box, 'span', 'auction-fact-value', value == null || value === '' ? '—' : String(value));
+    return box;
+  }
+
+  function renderAuctionFacts(snapshot) {
+    var host = auctionEl('auction-facts');
+    if (!host) return;
+    clearAuctionNode(host);
+    if (!snapshot || typeof snapshot !== 'object') {
+      auctionAppend(host, 'p', 'auction-muted', 'وضعیت این اثر خوانده نشد. یک اثر را از فهرست انتخاب کنید.');
+      return;
+    }
+    var state = String(snapshot.auctionState || '');
+    auctionFactRow(host, 'وضعیت مزایده', AUCTION_STATE_LABELS[state] || state || 'نامشخص');
+    auctionFactRow(host, 'قواعد متصل', snapshot.tariffId ? String(snapshot.tariffId) : 'هیچ — پیش از باز کردن، یک نسخه وصل کنید');
+    auctionFactRow(host, 'زمان پایان', auctionUtc(snapshot.closesAt));
+    auctionFactRow(host, 'شمار پیشنهادها', auctionNumber(snapshot.bidCount));
+    auctionFactRow(host, 'پیشنهاد پیشرو', snapshot.leader ? auctionToman(snapshot.leader.amountToman) : 'پیشنهادی ثبت نشده');
+    auctionFactRow(host, 'پیشرو', snapshot.leader ? String(snapshot.leader.customerId) : '—');
+    auctionFactRow(host, 'پیشنهاد برنده', snapshot.proposal
+      ? (AUCTION_PROPOSAL_LABELS[snapshot.proposal.state] || String(snapshot.proposal.state)) + ' — '
+        + auctionToman(snapshot.proposal.amountToman) + ' — ' + String(snapshot.proposal.customerId)
+      : 'هنوز مزایده‌ای بسته نشده');
+    auctionFactRow(host, 'شرط قیمت حفظ', snapshot.proposal && snapshot.proposal.reserveMet != null
+      ? (snapshot.proposal.reserveMet ? 'رسیده است' : 'نرسیده است') : 'تنظیم نشده یا پیشنهادی نیست', true);
+    auctionFactRow(host, 'تصمیم مالک', snapshot.awaitingOwnerDecision
+      ? 'در انتظار تصمیم مالک — برنده اعلام نشده است'
+      : (snapshot.proposal && snapshot.proposal.decidedAt ? 'ثبت شد در ' + auctionUtc(snapshot.proposal.decidedAt) : 'مطلوب نیست'),
+      Boolean(snapshot.awaitingOwnerDecision));
+  }
+
+  function renderAuctionParticipants(rows) {
+    var body = auctionEl('auction-participant-rows');
+    var wrap = auctionEl('auction-participants-wrap');
+    if (!body || !wrap) return;
+    clearAuctionNode(body);
+    var list = Array.isArray(rows) ? rows : [];
+    wrap.hidden = list.length === 0;
+    list.forEach(function (row) {
+      if (!row || typeof row !== 'object') return;
+      var tr = document.createElement('tr');
+      auctionAppend(tr, 'td', null, String(row.customerId == null ? '—' : row.customerId));
+      // Participant emails are data: they reach the document only as text, never as markup.
+      auctionAppend(tr, 'td', 'auction-num', String(row.email || '—'));
+      auctionAppend(tr, 'td', 'auction-num', String(row.tariffId || '—'));
+      var statusCell = document.createElement('td');
+      auctionPill(statusCell, AUCTION_PARTICIPATION_LABELS, String(row.status || ''), {});
+      tr.appendChild(statusCell);
+      var depositCell = document.createElement('td');
+      auctionPill(depositCell, AUCTION_DEPOSIT_LABELS, String(row.depositStatus || ''), {});
+      tr.appendChild(depositCell);
+      [row.entryFeeToman, row.depositToman].forEach(function (amount) {
+        var cell = document.createElement('td');
+        cell.className = 'auction-num';
+        cell.textContent = auctionNumber(amount);
+        tr.appendChild(cell);
+      });
+      var actionCell = document.createElement('td');
+      var actions = auctionAppend(actionCell, 'div', 'row-actions');
+      actions.appendChild(auctionActionButton('small-action', 'انتخاب برای تسویه', 'pick', null, row.customerId));
+      tr.appendChild(actionCell);
+      body.appendChild(tr);
+    });
+  }
+
+  function renderAuctionBids(rows) {
+    var body = auctionEl('auction-bid-rows');
+    var wrap = auctionEl('auction-bids-wrap');
+    if (!body || !wrap) return;
+    clearAuctionNode(body);
+    var list = Array.isArray(rows) ? rows : [];
+    wrap.hidden = list.length === 0;
+    list.forEach(function (row) {
+      if (!row || typeof row !== 'object') return;
+      var tr = document.createElement('tr');
+      auctionAppend(tr, 'td', 'auction-num', auctionUtc(row.placedAt));
+      auctionAppend(tr, 'td', null, String(row.customerId == null ? '—' : row.customerId));
+      var amount = document.createElement('td');
+      amount.className = 'auction-num';
+      amount.textContent = auctionToman(row.amountToman);
+      tr.appendChild(amount);
+      var statusCell = document.createElement('td');
+      auctionPill(statusCell, AUCTION_BID_LABELS, String(row.status || ''), { active: 'open' });
+      if (row.closesAtOverridden) auctionAppend(statusCell, 'small', 'auction-muted', ' زمان پایان کش داده شد');
+      tr.appendChild(statusCell);
+      body.appendChild(tr);
+    });
+  }
+
+  function renderAuctionLedger(rows) {
+    var body = auctionEl('auction-ledger-rows');
+    var wrap = auctionEl('auction-ledger-wrap');
+    if (!body || !wrap) return;
+    clearAuctionNode(body);
+    var list = Array.isArray(rows) ? rows : [];
+    wrap.hidden = list.length === 0;
+    list.forEach(function (row) {
+      if (!row || typeof row !== 'object') return;
+      var tr = document.createElement('tr');
+      auctionAppend(tr, 'td', 'auction-num', auctionUtc(row.recordedAt));
+      auctionAppend(tr, 'td', null, String(row.customerId == null ? '—' : row.customerId));
+      auctionAppend(tr, 'td', null, AUCTION_LEDGER_KINDS[row.kind] || String(row.kind || 'نامشخص'));
+      auctionAppend(tr, 'td', null, AUCTION_LEDGER_DIRECTIONS[row.direction] || String(row.direction || 'نامشخص'));
+      var amount = document.createElement('td');
+      amount.className = 'auction-num';
+      amount.textContent = auctionNumber(row.amountRial);
+      tr.appendChild(amount);
+      // Only the provider reference is shown; the ledger id and any idempotency material stay on the server.
+      auctionAppend(tr, 'td', 'auction-num', row.providerReference ? String(row.providerReference) : '—');
+      body.appendChild(tr);
+    });
+  }
+
+  function fillAuctionSelect(select, values, selected, placeholder) {
+    if (!select) return;
+    while (select.options.length > 0) select.remove(select.options.length - 1);
+    if (placeholder) {
+      var first = document.createElement('option');
+      first.value = '';
+      first.textContent = placeholder;
+      select.appendChild(first);
+    }
+    (values || []).forEach(function (item) {
+      var option = document.createElement('option');
+      option.value = String(item.value);
+      option.textContent = String(item.label);
+      select.appendChild(option);
+    });
+    if (selected != null) select.value = String(selected);
+  }
+
+  function auctionLotOptions(products) {
+    return (Array.isArray(products) ? products : []).map(function (product) {
+      return { value: String(product.id), label: String(product.title || product.slug || product.id) };
+    }).filter(function (item) { return auctionSafeId(item.value); });
+  }
+
+  function refreshAuctionLotSelectors() {
+    var tariffSelect = auctionEl('auction-lot-tariff');
+    var customerSelect = auctionEl('auction-customer');
+    var tariffs = Array.isArray(adminAuctionTariffsCache) ? adminAuctionTariffsCache : [];
+    fillAuctionSelect(tariffSelect, tariffs.filter(function (tariff) { return !tariff.retiredAt; })
+      .map(function (tariff) { return { value: String(tariff.tariffId), label: String(tariff.tariffId) }; }),
+      tariffSelect && tariffSelect.value, '—');
+    var lotData = adminAuctionLotCache;
+    var customers = lotData && Array.isArray(lotData.participants) ? lotData.participants : [];
+    fillAuctionSelect(customerSelect, customers.map(function (row) {
+      return { value: String(row.customerId), label: String(row.displayName || row.email || row.customerId) + ' — ' + String(row.customerId) };
+    }), customerSelect && customerSelect.value, '—');
+  }
+
+  var adminAuctionLotCache = null;
+
+  function loadAdminAuctionTariffs(force) {
+    if (adminAuctionTariffsCache && !force) {
+      renderAdminAuctionTariffs(adminAuctionTariffsCache);
+      refreshAuctionLotSelectors();
+      return Promise.resolve(adminAuctionTariffsCache);
+    }
+    if (adminAuctionTariffsRequest) return adminAuctionTariffsRequest;
+    adminAuctionTariffsRequest = adminSessionReady.then(function () {
+      return api('/api/admin/auction/tariffs');
+    }).then(function (data) {
+      if (!data || !Array.isArray(data.tariffs)) throw new Error('ساختار پاسخ قواعد مزایده معتبر نیست.');
+      adminAuctionTariffsCache = data.tariffs;
+      renderAdminAuctionTariffs(data.tariffs);
+      refreshAuctionLotSelectors();
+      adminAuctionTariffsRequest = null;
+      return adminAuctionTariffsCache;
+    }, function (error) {
+      adminAuctionTariffsCache = null;
+      adminAuctionTariffsRequest = null;
+      setAuctionStatus(error.message || 'دریافت قواعد هزینه انجام نشد.', true);
+      throw error;
+    });
+    adminAuctionTariffsRequest.catch(function () {});
+    return adminAuctionTariffsRequest;
+  }
+
+  function renderAdminAuctionTariffs(tariffs) {
+    var body = auctionEl('auction-tariff-rows');
+    var wrap = auctionEl('auction-tariffs-wrap');
+    var empty = auctionEl('auction-tariffs-empty');
+    if (!body || !wrap || !empty) return;
+    clearAuctionNode(body);
+    var list = Array.isArray(tariffs) ? tariffs : [];
+    wrap.hidden = list.length === 0;
+    empty.hidden = list.length !== 0;
+    list.forEach(function (tariff) {
+      if (!tariff || typeof tariff !== 'object') return;
+      var tr = document.createElement('tr');
+      auctionAppend(tr, 'td', 'auction-num', String(tariff.tariffId || '—'));
+      var print = document.createElement('td');
+      print.className = 'auction-num';
+      print.textContent = String(tariff.fingerprint || '').slice(0, 12);
+      tr.appendChild(print);
+      auctionAppend(tr, 'td', 'auction-num', auctionUtc(tariff.createdAt));
+      var statusCell = document.createElement('td');
+      auctionPill(statusCell, { active: 'منتشرشده', retired: 'بازنشسته' }, tariff.retiredAt ? 'retired' : 'active',
+        { active: 'open', retired: 'settled' });
+      tr.appendChild(statusCell);
+      var actionCell = document.createElement('td');
+      var actions = auctionAppend(actionCell, 'div', 'row-actions');
+      if (!tariff.retiredAt) {
+        actions.appendChild(auctionActionButton('small-action danger', 'بازنشانی', 'retire', null, null));
+        actions.dataset.auctionTariff = String(tariff.tariffId || '');
+      } else {
+        auctionAppend(actions, 'span', 'auction-muted', 'بازنشسته در ' + auctionUtc(tariff.retiredAt));
+      }
+      tr.appendChild(actionCell);
+      body.appendChild(tr);
+    });
+  }
+
+  function loadAdminAuctionLot(force) {
+    var productId = auctionSelectedLot();
+    var facts = auctionEl('auction-facts');
+    if (!facts) return Promise.resolve();
+    if (!productId) {
+      adminAuctionLotCache = null;
+      renderAuctionFacts(null);
+      renderAuctionParticipants([]);
+      renderAuctionBids([]);
+      renderAuctionLedger([]);
+      refreshAuctionLotSelectors();
+      setAuctionStatus('برای دیدن شرکت‌کنندگان و پیشنهادها، یک اثر را انتخاب کنید.', false);
+      return Promise.resolve();
+    }
+    if (adminAuctionLotCache && adminAuctionLotKey === productId && !force) {
+      renderAuctionFacts(adminAuctionLotCache.snapshot);
+      renderAuctionParticipants(adminAuctionLotCache.participants);
+      renderAuctionBids(adminAuctionLotCache.bids);
+      renderAuctionLedger(adminAuctionLotCache.ledger);
+      refreshAuctionLotSelectors();
+      return Promise.resolve(adminAuctionLotCache);
+    }
+    if (adminAuctionLotRequest && adminAuctionLotKey === productId) return adminAuctionLotRequest;
+    adminAuctionLotKey = productId;
+    adminAuctionLotCache = null;
+    auctionAppend(facts, 'p', 'auction-muted', 'در حال دریافت وضعیت اثر…');
+    var endpoint = '/api/admin/auction/lots/' + encodeURIComponent(productId);
+    adminAuctionLotRequest = adminSessionReady.then(function () {
+      return api(endpoint);
+    }).then(function (data) {
+      if (!data || !data.snapshot) throw new Error('ساختار پاسخ وضعیت مزایده معتبر نیست.');
+      adminAuctionLotCache = data;
+      renderAuctionFacts(data.snapshot);
+      renderAuctionParticipants(data.participants);
+      renderAuctionBids(data.bids);
+      renderAuctionLedger(data.ledger);
+      refreshAuctionLotSelectors();
+      var snapshot = data.snapshot;
+      setAuctionStatus(snapshot.awaitingOwnerDecision
+        ? 'این مزایده بسته شده و در انتظار تصمیم مالک است؛ تا ثبت تصمیم، برنده‌ای اعلام نمی‌شود.'
+        : 'وضعیت اثر از سرور خوانده شد.', snapshot.awaitingOwnerDecision ? true : false);
+      adminAuctionLotRequest = null;
+      return data;
+    }, function (error) {
+      adminAuctionLotCache = null;
+      adminAuctionLotRequest = null;
+      renderAuctionFacts(null);
+      renderAuctionParticipants([]);
+      renderAuctionBids([]);
+      renderAuctionLedger([]);
+      refreshAuctionLotSelectors();
+      // A missing migration answers 500 with the database's own words; that message is the point of the notice.
+      setAuctionStatus((error.message || 'خواندن وضعیت مزایده انجام نشد.')
+        + ' اگر جدول‌های مزایده ساخته نشده‌اند، مهاجرت 0013_auction_cycle.sql روی این پایگاه داده اعمال نشده است.', true);
+      throw error;
+    });
+    adminAuctionLotRequest.catch(function () {});
+    return adminAuctionLotRequest;
+  }
+
+  function auctionTariffRules() {
+    var tariffId = auctionTextValue('auction-tariff-id');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(tariffId)) throw new Error('شناسهٔ قواعد باید لاتین، کوتاه و بدون فاصله باشد.');
+    var rules = {
+      tariffId: tariffId,
+      entryFeeToman: auctionIntField('auction-entry-fee', 'هزینهٔ ورود') || 0,
+      depositToman: auctionIntField('auction-deposit', 'بیعانه') || 0,
+      buyerFee: auctionFee('auction-buyer-mode', 'auction-buyer-value', 'کارمزد خریدار'),
+      sellerFee: auctionFee('auction-seller-mode', 'auction-seller-value', 'کارمزد فروشنده'),
+      shipping: auctionShipping(),
+      rounding: (function () { var f = auctionEl('auction-rounding'); return f && f.value ? f.value : 'half-up'; })()
+    };
+    var notes = auctionTextValue('auction-tariff-notes');
+    if (notes) rules.notes = notes;
+    return rules;
+  }
+
+  // A flat fee carries an integer toman amount; a percent fee carries decimal rate text, never a float the browser made.
+  function auctionFee(modeId, valueId, label) {
+    var modeField = auctionEl(modeId);
+    var mode = modeField && modeField.value ? modeField.value : 'none';
+    if (mode === 'none') return { mode: 'none' };
+    var raw = auctionTextValue(valueId);
+    if (mode === 'flat') {
+      var number = Number(raw);
+      if (!raw || !isFinite(number) || Math.floor(number) !== number || number < 0) {
+        throw new Error(label + ' به صورت مبلغ ثابت باید عدد صحیح نامنفی تومان باشد.');
+      }
+      return { mode: 'flat', toman: number };
+    }
+    if (!/^\d{1,4}(\.\d{1,4})?$/.test(raw)) throw new Error(label + ' به صورت درصد باید متن اعشاری ساده مثل 7 یا 7.5 باشد.');
+    return { mode: 'percent', ratePercent: raw };
+  }
+
+  function auctionShipping() {
+    var payerField = auctionEl('auction-shipping-payer');
+    var payer = payerField && payerField.value ? payerField.value : 'none';
+    var shipping = { payer: payer };
+    var estimate = auctionIntField('auction-shipping-estimate', 'برآورد ارسال');
+    var confirmed = auctionIntField('auction-shipping-confirmed', 'مبلغ قطعی ارسال');
+    if (estimate != null) shipping.estimateToman = estimate;
+    if (confirmed != null) { shipping.toman = confirmed; shipping.confirmed = true; }
+    if (payer !== 'none' && estimate == null && confirmed == null) {
+      throw new Error('وقتی هزینهٔ ارسال به خریدار یا فروشنده است، برآورد یا مبلغ قطعی آن را وارد کنید.');
+    }
+    return shipping;
+  }
+
+  function publishAdminAuctionTariff(event) {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    var form = auctionEl('auction-tariff-form');
+    var button = auctionEl('auction-publish-tariff');
+    if (!form || !button || adminAuctionPublishPending) return;
+    var rules;
+    try {
+      rules = auctionTariffRules();
+    } catch (error) {
+      setAuctionStatus(error.message, true);
+      return;
+    }
+    if (typeof window.confirm === 'function' && !window.confirm(
+      'نسخهٔ «' + rules.tariffId + '» منتشر شود؟ نسخهٔ منتشرشده تغییرناپذیر است و برای تغییر آن باید نسخهٔ تازه‌ای منتشر کنید.'
+    )) return;
+    var controls = auctionControls(['auction-tariff-id', 'auction-entry-fee', 'auction-deposit', 'auction-buyer-mode',
+      'auction-buyer-value', 'auction-seller-mode', 'auction-seller-value', 'auction-shipping-payer',
+      'auction-shipping-estimate', 'auction-shipping-confirmed', 'auction-rounding', 'auction-tariff-notes']);
+    adminAuctionPublishPending = true;
+    setAuctionBusy(button, controls, true);
+    setAuctionStatus('در حال انتشار قواعد هزینه…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/auction/tariffs', { method: 'POST', body: { rules: rules } });
+    }).then(function (data) {
+      if (!data || !data.tariff || !data.tariff.tariffId) throw new Error('پاسخ انتشار قواعد معتبر نیست.');
+      var disclosure = data.tariff.disclosure || {};
+      setAuctionStatus('قواعد «' + data.tariff.tariffId + '» منتشر شد. افشای ورود: هزینهٔ ورود '
+        + auctionNumber(disclosure.entryFeeRial) + ' ریال (غیرقابل بازگشت، هرگز از قیمت نهایی کسر نمی‌شود)، بیعانه '
+        + auctionNumber(disclosure.depositRial) + ' ریال (قابل بازگشت)، مجموع پرداختی هنگام ورود '
+        + auctionNumber(disclosure.payableNowRial) + ' ریال. اعداد را موتور هزینهٔ سرور ساخته است.', false);
+      return loadAdminAuctionTariffs(true);
+    }, function (error) {
+      // The backend message is already human-readable, including «Fee rules rejected: CODE detail».
+      setAuctionStatus(error.message || 'انتشار قواعد هزینه انجام نشد.', true);
+      return loadAdminAuctionTariffs(true).catch(function () {});
+    }).then(function () {
+      adminAuctionPublishPending = false;
+      setAuctionBusy(auctionEl('auction-publish-tariff'), auctionControls(['auction-tariff-id', 'auction-entry-fee',
+        'auction-deposit', 'auction-buyer-mode', 'auction-buyer-value', 'auction-seller-mode', 'auction-seller-value',
+        'auction-shipping-payer', 'auction-shipping-estimate', 'auction-shipping-confirmed', 'auction-rounding',
+        'auction-tariff-notes']), false);
+    });
+  }
+
+  function retireAdminAuctionTariff(tariffId) {
+    if (adminAuctionActionPending || !auctionSafeId(tariffId)) return;
+    var button = auctionEl('auction-refresh');
+    if (typeof window.confirm === 'function' && !window.confirm(
+      'قواعد «' + tariffId + '» بازنشسته شود؟ رکورد حذف نمی‌شود؛ فقط نسخه‌های تازه نمی‌توانند به آن متصل شوند.'
+    )) return;
+    adminAuctionActionPending = true;
+    setAuctionBusy(button, [], true);
+    setAuctionStatus('در حال بازنشانی قواعد…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/auction/tariffs/' + encodeURIComponent(tariffId) + '/retire', { method: 'POST', body: {} });
+    }).then(function (data) {
+      if (!data || !data.result) throw new Error('پاسخ بازنشانی قواعد معتبر نیست.');
+      setAuctionStatus('قواعد «' + tariffId + '» در ' + auctionUtc(data.result.retiredAt) + ' بازنشسته شد.', false);
+      return loadAdminAuctionTariffs(true);
+    }, function (error) {
+      setAuctionStatus(error.message || 'بازنشانی قواعد انجام نشد.', true);
+    }).then(function () {
+      adminAuctionActionPending = false;
+      setAuctionBusy(auctionEl('auction-refresh'), [], false);
+    });
+  }
+
+  function configureAdminAuctionLot(openAfter) {
+    var productId = auctionSelectedLot();
+    if (!productId) { setAuctionStatus('ابتدا یک محصول را به‌عنوان اثر انتخاب کنید.', true); return; }
+    if (adminAuctionLotPending) return;
+    var tariffId = (auctionEl('auction-lot-tariff') || {}).value || '';
+    if (!auctionSafeId(tariffId)) { setAuctionStatus('برای تنظیم مزایده، یک نسخهٔ قواعد انتخاب کنید.', true); return; }
+    var body;
+    try {
+      body = {
+        tariffId: tariffId,
+        minimumBidToman: auctionIntField('auction-minimum-bid', 'حداقل قیمت پیشنهادی'),
+        bidIncrementToman: auctionIntField('auction-increment', 'افزونهٔ هر پیشنهاد'),
+        reservePriceToman: auctionIntField('auction-reserve', 'قیمت حفظ'),
+        antiSnipeSeconds: auctionIntField('auction-anti-snipe', 'ثانیه‌های ضد آخرین لحظه')
+      };
+    } catch (error) {
+      setAuctionStatus(error.message, true);
+      return;
+    }
+    var controls = auctionControls(['auction-lot-select', 'auction-lot-tariff', 'auction-minimum-bid', 'auction-increment',
+      'auction-reserve', 'auction-anti-snipe', 'auction-save-lot', 'auction-open-lot', 'auction-close-lot']);
+    var saveButton = auctionEl('auction-save-lot');
+    adminAuctionLotPending = true;
+    setAuctionBusy(saveButton, controls, true);
+    setAuctionStatus('در حال ذخیرهٔ تنظیمات مزایده…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/auction/lots/' + encodeURIComponent(productId), { method: 'PUT', body: body });
+    }).then(function (data) {
+      if (!data || !data.lot) throw new Error('پاسخ تنظیم مزایده معتبر نیست.');
+      setAuctionStatus('قواعد «' + data.lot.tariffId + '» به این اثر متصل شد. هیچ مبلغی اینجا محاسبه نشده است.', false);
+      if (!openAfter) return loadAdminAuctionLot(productId);
+      return adminSessionReady.then(function () {
+        return api('/api/admin/auction/lots/' + encodeURIComponent(productId) + '/open', { method: 'POST', body: {} });
+      }).then(function (opened) {
+        if (!opened || !opened.lot) throw new Error('پاسخ باز کردن مزایده معتبر نیست.');
+        setAuctionStatus('مزایده باز شد؛ زمان پایان ' + auctionUtc(opened.lot.closesAt) + '.', false);
+        return loadAdminAuctionLot(productId);
+      });
+    }, function (error) {
+      setAuctionStatus(error.message || 'ذخیرهٔ تنظیمات مزایده انجام نشد.', true);
+    }).then(function () {
+      adminAuctionLotPending = false;
+      setAuctionBusy(auctionEl('auction-save-lot'), controls, false);
+    });
+  }
+
+  function closeAdminAuctionLot() {
+    var productId = auctionSelectedLot();
+    if (!productId) { setAuctionStatus('ابتدا یک محصول را به‌عنوان اثر انتخاب کنید.', true); return; }
+    if (adminAuctionLotPending) return;
+    if (typeof window.confirm === 'function' && !window.confirm(
+      'مزایده بسته و بالاترین پیشنهاد به‌عنوان برندهٔ پیشنهادی ثبت شود؟ این اقدام برنده را تأیید نمی‌کند؛ تصمیم با مالک است.'
+    )) return;
+    runAdminAuctionLotAction('در حال بستن مزایده…', 'بستن مزایده انجام نشد.', function (data) {
+      var result = data && data.result ? data.result : {};
+      if (result.state === 'awaiting_owner_decision' && result.proposed) {
+        return 'مزایده بسته شد. پیشنهاد برنده: ' + String(result.proposed.customerId) + ' با '
+          + auctionToman(result.proposed.amountToman) + ' — وضعیت «در انتظار تصمیم مالک»؛ هنوز برنده‌ای اعلام نشده است.';
+      }
+      if (result.state === 'closed') return 'مزایده بسته شد و هیچ پیشنهادی ثبت نشده بود؛ برنده‌ای پیشنهاد نشد.';
+      return 'مزایده بسته شد؛ وضعیت: ' + (AUCTION_STATE_LABELS[result.state] || String(result.state || 'نامشخص')) + '.';
+    }, productId);
+  }
+
+  function recordAdminAuctionDecision() {
+    var productId = auctionSelectedLot();
+    if (!productId) { setAuctionStatus('ابتدا یک محصول را به‌عنوان اثر انتخاب کنید.', true); return; }
+    if (adminAuctionLotPending) return;
+    var decisionField = auctionEl('auction-decision');
+    var decision = decisionField && decisionField.value ? decisionField.value : '';
+    if (['confirm', 'reject', 'cancel', 'default'].indexOf(decision) === -1) {
+      setAuctionStatus('یک تصمیم معتبر انتخاب کنید.', true);
+      return;
+    }
+    var noteField = auctionEl('auction-decision-note');
+    var note = noteField && typeof noteField.value === 'string' ? noteField.value.trim() : '';
+    var labels = { confirm: 'تأیید برندهٔ پیشنهادی', reject: 'رد پیشنهاد', cancel: 'لغو مزایده', default: 'تخطی برنده' };
+    if (typeof window.confirm === 'function' && !window.confirm(
+      'تصمیم «' + labels[decision] + '» ثبت شود؟ این تصمیم وضعیت تسویه را تعیین می‌کند و پس از ثبت، قابل بازنویسی نیست.'
+    )) return;
+    adminAuctionLotPending = true;
+    var controls = auctionControls(['auction-decision', 'auction-decision-note', 'auction-record-decision']);
+    setAuctionBusy(auctionEl('auction-record-decision'), controls, true);
+    setAuctionStatus('در حال ثبت تصمیم مالک…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/auction/lots/' + encodeURIComponent(productId) + '/decision', {
+        method: 'POST', body: note ? { decision: decision, note: note } : { decision: decision }
+      });
+    }).then(function (data) {
+      if (!data || !data.result) throw new Error('پاسخ ثبت تصمیم معتبر نیست.');
+      setAuctionStatus('تصمیم «' + labels[decision] + '» در ' + auctionUtc(data.result.decidedAt) + ' ثبت شد.', false);
+      return loadAdminAuctionLot(productId);
+    }, function (error) {
+      setAuctionStatus(error.message || 'ثبت تصمیم انجام نشد.', true);
+    }).then(function () {
+      adminAuctionLotPending = false;
+      setAuctionBusy(auctionEl('auction-record-decision'), controls, false);
+    });
+  }
+
+  // Open/close share one guarded path so a lot can never be left mid-request by a double click.
+  function runAdminAuctionLotAction(busyMessage, fallback, describe, productId) {
+    var button = auctionEl('auction-close-lot');
+    adminAuctionLotPending = true;
+    var controls = auctionControls(['auction-lot-select', 'auction-lot-tariff', 'auction-save-lot', 'auction-open-lot', 'auction-close-lot']);
+    setAuctionBusy(button, controls, true);
+    setAuctionStatus(busyMessage, false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/auction/lots/' + encodeURIComponent(productId) + '/close', { method: 'POST', body: {} });
+    }).then(function (data) {
+      setAuctionStatus(describe(data), false);
+      return loadAdminAuctionLot(productId);
+    }, function (error) {
+      setAuctionStatus(error.message || fallback, true);
+    }).then(function () {
+      adminAuctionLotPending = false;
+      setAuctionBusy(auctionEl('auction-close-lot'), controls, false);
+    });
+  }
+
+  function openAdminAuctionLot() {
+    var productId = auctionSelectedLot();
+    if (!productId) { setAuctionStatus('ابتدا یک محصول را به‌عنوان اثر انتخاب کنید.', true); return; }
+    if (adminAuctionLotPending) return;
+    if (typeof window.confirm === 'function' && !window.confirm(
+      'مزایده این اثر باز شود؟ اگر زمان پایان در آینده نباشد، سرور آن را باز نمی‌کند.'
+    )) return;
+    adminAuctionLotPending = true;
+    var controls = auctionControls(['auction-lot-select', 'auction-lot-tariff', 'auction-save-lot', 'auction-open-lot', 'auction-close-lot']);
+    setAuctionBusy(auctionEl('auction-open-lot'), controls, true);
+    setAuctionStatus('در حال باز کردن مزایده…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/auction/lots/' + encodeURIComponent(productId) + '/open', { method: 'POST', body: {} });
+    }).then(function (data) {
+      if (!data || !data.lot) throw new Error('پاسخ باز کردن مزایده معتبر نیست.');
+      setAuctionStatus('مزایده باز شد؛ زمان پایان ' + auctionUtc(data.lot.closesAt) + '.', false);
+      return loadAdminAuctionLot(productId);
+    }, function (error) {
+      setAuctionStatus(error.message || 'باز کردن مزایده انجام نشد.', true);
+    }).then(function () {
+      adminAuctionLotPending = false;
+      setAuctionBusy(auctionEl('auction-open-lot'), controls, false);
+    });
+  }
+
+  function auctionMoneyFields() {
+    return ['auction-customer', 'auction-capture-kind', 'auction-amount', 'auction-provider-ref',
+      'auction-idempotency-key', 'auction-discount-target', 'auction-discount-mode', 'auction-discount-value',
+      'auction-discount-reason', 'auction-discount-approved', 'auction-record-capture', 'auction-record-refund',
+      'auction-reconcile', 'auction-compute-settlement', 'auction-load-settlements'];
+  }
+
+  function auctionMoneyBody(extra) {
+    var customerId = auctionSelectedCustomer();
+    if (!customerId) { setAuctionStatus('ابتدا یک مشتری را از فهرست شرکت‌کنندگان انتخاب کنید.', true); return null; }
+    var body = { customerId: customerId };
+    if (extra) Object.keys(extra).forEach(function (key) { body[key] = extra[key]; });
+    return body;
+  }
+
+  function auctionIdempotencyKey() {
+    var field = auctionEl('auction-idempotency-key');
+    var value = field && typeof field.value === 'string' ? field.value.trim() : '';
+    if (value.length < 8 || value.length > 120) {
+      setAuctionStatus('کلید یکتاسازی باید بین ۸ تا ۱۲۰ نویسه باشد و دوباره استفاده نشده باشد.', true);
+      return null;
+    }
+    return value;
+  }
+
+  function runAdminAuctionMoneyAction(path, body, busyMessage, fallback, describe) {
+    if (adminAuctionActionPending) return;
+    var productId = auctionSelectedLot();
+    if (!productId) { setAuctionStatus('ابتدا یک اثر انتخاب کنید.', true); return; }
+    adminAuctionActionPending = true;
+    var controls = auctionControls(auctionMoneyFields());
+    setAuctionBusy(auctionEl('auction-record-capture'), controls, true);
+    setAuctionStatus(busyMessage, false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/auction/lots/' + encodeURIComponent(productId) + path, { method: 'POST', body: body });
+    }).then(function (data) {
+      setAuctionStatus(describe(data), false);
+      return loadAdminAuctionLot(productId);
+    }, function (error) {
+      setAuctionStatus(error.message || fallback, true);
+    }).then(function () {
+      adminAuctionActionPending = false;
+      setAuctionBusy(auctionEl('auction-record-capture'), auctionControls(auctionMoneyFields()), false);
+    });
+  }
+
+  function recordAdminAuctionCapture() {
+    var kindField = auctionEl('auction-capture-kind');
+    var kind = kindField && kindField.value ? kindField.value : '';
+    if (!AUCTION_LEDGER_KINDS[kind]) { setAuctionStatus('نوع دریافت را انتخاب کنید.', true); return; }
+    var amount;
+    try {
+      amount = auctionIntField('auction-amount', 'مبلغ');
+    } catch (error) { setAuctionStatus(error.message, true); return; }
+    if (amount == null) { setAuctionStatus('مبلغ دریافت را به تومان وارد کنید.', true); return; }
+    var key = auctionIdempotencyKey();
+    if (key === null) return;
+    var body = auctionMoneyBody({ kind: kind, amountToman: amount, idempotencyKey: key });
+    if (!body) return;
+    var reference = auctionTextValue('auction-provider-ref');
+    if (reference) body.providerReference = reference;
+    runAdminAuctionMoneyAction('/captures', body, 'در حال ثبت دستی دریافت…', 'ثبت دریافت انجام نشد.', function (data) {
+      var capture = data && data.capture ? data.capture : {};
+      // The key is never echoed back into the document; the field is cleared instead.
+      var field = auctionEl('auction-idempotency-key');
+      if (field) field.value = '';
+      return 'دریافت «' + (AUCTION_LEDGER_KINDS[capture.kind] || String(capture.kind || '')) + '» به مبلغ '
+        + auctionToman(capture.amountToman) + ' به‌صورت دستی در دفتر ثبت شد. این رکورد حسابداری است؛ هیچ فراخوانی به درگاه انجام نشده است.';
+    });
+  }
+
+  function recordAdminAuctionRefund() {
+    var amount;
+    try {
+      amount = auctionIntField('auction-amount', 'مبلغ');
+    } catch (error) { setAuctionStatus(error.message, true); return; }
+    if (amount == null) { setAuctionStatus('مبلغ بازپرداخت را به تومان وارد کنید.', true); return; }
+    var key = auctionIdempotencyKey();
+    if (key === null) return;
+    var body = auctionMoneyBody({ amountToman: amount, idempotencyKey: key });
+    if (!body) return;
+    var reference = auctionTextValue('auction-provider-ref');
+    if (reference) body.providerReference = reference;
+    runAdminAuctionMoneyAction('/refunds', body, 'در حال ثبت دستی بازپرداخت…', 'ثبت بازپرداخت انجام نشد.', function (data) {
+      var refund = data && data.refund ? data.refund : {};
+      var field = auctionEl('auction-idempotency-key');
+      if (field) field.value = '';
+      return 'بازپرداخت ' + auctionToman(refund.refundedToman) + ' ثبت شد؛ بیعانه '
+        + (refund.fullyRefunded ? 'به‌طور کامل بازپرداخت شد' : 'هنوز کامل بازپرداخت نشده') + '. هزینهٔ ورود هرگز بازپرداخت نمی‌شود.';
+    });
+  }
+
+  function reconcileAdminAuctionSettlement() {
+    var body = auctionMoneyBody(null);
+    if (!body) return;
+    runAdminAuctionMoneyAction('/reconcile', body, 'در حال هم‌سنجی…', 'هم‌سنجی انجام نشد.', function (data) {
+      var box = auctionEl('auction-reconcile-box');
+      renderAuctionReconciliation(box, data && data.reconciliation);
+      var reconciliation = data && data.reconciliation;
+      return reconciliation
+        ? 'هم‌سنجی: ' + (reconciliation.balanced ? 'متوازن است' : 'ناسازگاری یافت شد') + ' — وضعیت: '
+          + (AUCTION_RECONCILE_STATUS_LABELS[reconciliation.status] || String(reconciliation.status || 'نامشخص')) + '.'
+        : 'پاسخ هم‌سنجی معتبر نیست.';
+    });
+  }
+
+  function renderAuctionReconciliation(host, reconciliation) {
+    if (!host) return;
+    clearAuctionNode(host);
+    if (!reconciliation || typeof reconciliation !== 'object') { host.hidden = true; return; }
+    host.hidden = false;
+    var card = auctionAppend(host, 'div', 'auction-record');
+    var head = auctionAppend(card, 'div', 'auction-record-head');
+    auctionAppend(head, 'span', 'auction-record-title', 'نتیجهٔ هم‌سنجی');
+    auctionPill(head, { balanced: 'متوازن', unbalanced: 'ناسازگاری' }, reconciliation.balanced ? 'balanced' : 'unbalanced',
+      { balanced: 'open', unbalanced: 'decision' });
+    var lines = auctionAppend(card, 'dl', 'auction-lines');
+    auctionResultLine(lines, 'وضعیت', AUCTION_RECONCILE_STATUS_LABELS[reconciliation.status] || String(reconciliation.status || 'نامشخص'));
+    auctionResultLine(lines, 'مجموع دریافت (ریال)', auctionNumber(reconciliation.totalCapturedRial));
+    auctionResultLine(lines, 'مجموع بازپرداخت (ریال)', auctionNumber(reconciliation.totalRefundedRial));
+    var issues = Array.isArray(reconciliation.issues) ? reconciliation.issues : [];
+    if (issues.length) {
+      var list = auctionAppend(card, 'ul', 'auction-issues');
+      issues.forEach(function (issue) {
+        auctionAppend(list, 'li', null, (AUCTION_ISSUE_LABELS[issue && issue.code] || 'ناسازگاری')
+          + (issue && issue.code ? ' (' + String(issue.code) + ')' : ''));
+      });
+    }
+  }
+
+  function auctionDiscount() {
+    var approved = auctionEl('auction-discount-approved');
+    if (!approved || !approved.checked) return null;
+    var targetField = auctionEl('auction-discount-target');
+    var modeField = auctionEl('auction-discount-mode');
+    var reason = auctionTextValue('auction-discount-reason');
+    if (reason.length < 3) throw new Error('دلیل تخفیف حداقل ۳ نویسه باشد؛ تخفیف بدون دلیل پذیرفته نمی‌شود.');
+    var raw = auctionTextValue('auction-discount-value');
+    var mode = modeField && modeField.value ? modeField.value : 'flat';
+    var discount = {
+      target: targetField && targetField.value ? targetField.value : '',
+      mode: mode, reason: reason, ownerApproved: true
+    };
+    if (mode === 'flat') {
+      var number = Number(raw);
+      if (!raw || !isFinite(number) || Math.floor(number) !== number || number < 0) {
+        throw new Error('مبلغ تخفیف باید عدد صحیح نامنفی تومان باشد.');
+      }
+      discount.toman = number;
+    } else {
+      if (!/^\d{1,4}(\.\d{1,4})?$/.test(raw)) throw new Error('درصد تخفیف باید متن اعشاری ساده مثل 10 یا 7.5 باشد.');
+      discount.ratePercent = raw;
+    }
+    return discount;
+  }
+
+  function computeAdminAuctionSettlement() {
+    var discount;
+    try {
+      discount = auctionDiscount();
+    } catch (error) { setAuctionStatus(error.message, true); return; }
+    var body = auctionMoneyBody(discount ? { discount: discount } : null);
+    if (!body) return;
+    runAdminAuctionMoneyAction('/settlements', body, 'در حال محاسبهٔ تسویه توسط موتور هزینه…', 'محاسبهٔ تسویه انجام نشد.',
+      function (data) {
+        var settlement = data && data.settlement;
+        if (!settlement) return 'پاسخ تسویه معتبر نیست.';
+        renderAuctionSettlements(auctionEl('auction-settlement-list'), [settlement]);
+        return 'تسویهٔ مرحلهٔ «' + (AUCTION_STAGE_LABELS[settlement.stage] || String(settlement.stage || 'نامشخص'))
+          + '» محاسبه و ذخیره شد. ارقام را موتور هزینه ساخته است؛ پنل هیچ جمعیتی حساب نکرده است.';
+      });
+  }
+
+  function loadAdminAuctionSettlements() {
+    var productId = auctionSelectedLot();
+    var body = auctionMoneyBody(null);
+    if (!productId || !body) return;
+    var host = auctionEl('auction-settlement-list');
+    if (!host) return;
+    if (adminAuctionActionPending) return;
+    adminAuctionActionPending = true;
+    var controls = auctionControls(auctionMoneyFields());
+    setAuctionBusy(auctionEl('auction-load-settlements'), controls, true);
+    setAuctionStatus('در حال خواندن تاریخچهٔ تسویه…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/auction/lots/' + encodeURIComponent(productId) + '/settlements/' + encodeURIComponent(body.customerId));
+    }).then(function (data) {
+      var settlements = data && Array.isArray(data.settlements) ? data.settlements : [];
+      renderAuctionSettlements(host, settlements);
+      setAuctionStatus(settlements.length
+        ? auctionNumber(settlements.length) + ' رکورد تسویه برای این مشتری خوانده شد؛ تازه‌ترین در بالا.'
+        : 'هنوز تسویه‌ای برای این مشتری محاسبه نشده است.', false);
+    }, function (error) {
+      setAuctionStatus(error.message || 'خواندن تاریخچهٔ تسویه انجام نشد.', true);
+    }).then(function () {
+      adminAuctionActionPending = false;
+      setAuctionBusy(auctionEl('auction-load-settlements'), auctionControls(auctionMoneyFields()), false);
+    });
+  }
+
+  function auctionResultLine(host, label, value, needsDecision) {
+    var line = auctionAppend(host, 'div', 'auction-line' + (needsDecision ? ' is-decision' : ''));
+    auctionAppend(line, 'dt', null, label);
+    auctionAppend(line, 'dd', null, value);
+    return line;
+  }
+
+  function renderAuctionSettlements(host, settlements) {
+    if (!host) return;
+    clearAuctionNode(host);
+    (Array.isArray(settlements) ? settlements : []).forEach(function (settlement) {
+      if (!settlement || typeof settlement !== 'object') return;
+      var record = settlement.record && typeof settlement.record === 'object' ? settlement.record : {};
+      var card = auctionAppend(host, 'div', 'auction-record');
+      var head = auctionAppend(card, 'div', 'auction-record-head');
+      auctionAppend(head, 'span', 'auction-record-title', 'تسویهٔ مرحلهٔ '
+        + (AUCTION_STAGE_LABELS[settlement.stage] || String(settlement.stage || 'نامشخص')));
+      auctionPill(head, { invoice: 'فاکتور نهایی صادر شده', noInvoice: 'بدون فاکتور نهایی' },
+        settlement.finalInvoiceIssued ? 'invoice' : 'noInvoice', { invoice: 'open', noInvoice: 'settled' });
+      auctionAppend(head, 'span', 'auction-record-meta', 'موتور ' + String(settlement.engineVersion || '—')
+        + ' · ' + String(settlement.tariffId || '—') + ' · ' + auctionUtc(settlement.createdAt));
+      var lines = auctionAppend(card, 'dl', 'auction-lines');
+      auctionResultLine(lines, 'قابل پرداخت خریدار (تومان)', settlement.buyerPayableToman == null
+        ? 'تصمیم مالک لازم است' : auctionToman(settlement.buyerPayableToman), settlement.buyerPayableToman == null);
+      auctionResultLine(lines, 'قابل بازگشت (ریال)', auctionMoney(settlement.refundableRial), settlement.refundableRial == null);
+      auctionResultLine(lines, 'خالص فروشنده (ریال)', auctionMoney(settlement.sellerNetRial), settlement.sellerNetRial == null);
+      AUCTION_SETTLEMENT_LINES.forEach(function (entry) {
+        var value = record.lines ? record.lines[entry[0]] : null;
+        if (value === undefined) return;
+        auctionResultLine(lines, entry[1], value == null ? 'هنوز معلوم نیست' : auctionNumber(value));
+      });
+      if (record.discountApplied) {
+        auctionResultLine(lines, 'تخفیف اعمال‌شده', String(record.discountReason || '—'));
+      }
+      var pending = Array.isArray(record.pendingOwnerDecisions) ? record.pendingOwnerDecisions : [];
+      if (pending.length) {
+        var list = auctionAppend(card, 'ul', 'auction-issues');
+        pending.forEach(function (code) {
+          auctionAppend(list, 'li', null, AUCTION_DECISION_NOTES[code] || ('تصمیم مالک لازم است: ' + String(code)));
+        });
+      }
+      if (!settlement.finalInvoiceIssued) {
+        auctionAppend(card, 'p', 'auction-muted', 'فاکتور نهایی فقط برای برنده‌ای صادر می‌شود که مالک او را تأیید کرده باشد. '
+          + 'هزینهٔ ورود جدا و غیرقابل بازگشت است و هرگز از قیمت نهایی کسر نمی‌شود.');
+      }
+    });
+  }
+
+  function initializeAdminAuctionPanel() {
+    var panel = auctionEl('panel-auction');
+    if (!panel || panel.dataset.auctionBound === 'true') return;
+    panel.dataset.auctionBound = 'true';
+
+    var form = auctionEl('auction-tariff-form');
+    if (form) form.addEventListener('submit', publishAdminAuctionTariff);
+    var tariffRows = auctionEl('auction-tariff-rows');
+    if (tariffRows) {
+      tariffRows.addEventListener('click', function (event) {
+        var button = event.target.closest ? event.target.closest('button[data-auction-action="retire"]') : null;
+        if (!button) return;
+        var row = button.closest('tr');
+        var actions = button.parentNode;
+        var tariffId = actions && actions.dataset ? actions.dataset.auctionTariff : '';
+        if (!tariffId && row && row.children && row.children[0]) tariffId = String(row.children[0].textContent || '').trim();
+        retireAdminAuctionTariff(tariffId);
+      });
+    }
+    var saveLot = auctionEl('auction-save-lot');
+    if (saveLot) saveLot.addEventListener('click', function () { configureAdminAuctionLot(false); });
+    var openLot = auctionEl('auction-open-lot');
+    if (openLot) openLot.addEventListener('click', openAdminAuctionLot);
+    var closeLot = auctionEl('auction-close-lot');
+    if (closeLot) closeLot.addEventListener('click', closeAdminAuctionLot);
+    var recordDecision = auctionEl('auction-record-decision');
+    if (recordDecision) recordDecision.addEventListener('click', recordAdminAuctionDecision);
+    var recordCapture = auctionEl('auction-record-capture');
+    if (recordCapture) recordCapture.addEventListener('click', recordAdminAuctionCapture);
+    var recordRefund = auctionEl('auction-record-refund');
+    if (recordRefund) recordRefund.addEventListener('click', recordAdminAuctionRefund);
+    var reconcile = auctionEl('auction-reconcile');
+    if (reconcile) reconcile.addEventListener('click', reconcileAdminAuctionSettlement);
+    var compute = auctionEl('auction-compute-settlement');
+    if (compute) compute.addEventListener('click', computeAdminAuctionSettlement);
+    var history = auctionEl('auction-load-settlements');
+    if (history) history.addEventListener('click', loadAdminAuctionSettlements);
+    var refresh = auctionEl('auction-refresh');
+    if (refresh) refresh.addEventListener('click', function () { loadAdminAuctionPanel(true); });
+    var lotSelect = auctionEl('auction-lot-select');
+    if (lotSelect) lotSelect.addEventListener('change', function () { loadAdminAuctionLot(true); });
+    var participantRows = auctionEl('auction-participant-rows');
+    if (participantRows) {
+      participantRows.addEventListener('click', function (event) {
+        var button = event.target.closest ? event.target.closest('button[data-auction-action="pick"]') : null;
+        if (!button) return;
+        var select = auctionEl('auction-customer');
+        if (!select) return;
+        select.value = String(button.dataset.auctionCustomer || '');
+        setAuctionStatus('مشتری ' + String(button.dataset.auctionCustomer || '') + ' برای تسویه انتخاب شد.', false);
+      });
+    }
+  }
+
+  function loadAdminAuction() {
+    initializeAdminAuctionPanel();
+    var select = auctionEl('auction-lot-select');
+    if (select && !select.options.length) fillAuctionSelect(select, [], null, '—');
+    if (adminAuctionLoadedOnce) {
+      loadAdminAuctionTariffs();
+      loadAdminAuctionLot();
+      return Promise.resolve();
+    }
+    adminAuctionLoadedOnce = true;
+    return loadAdminProducts().then(function () {
+      fillAuctionSelect(auctionEl('auction-lot-select'), auctionLotOptions(adminProductsCache), null, '—');
+      return loadAdminAuctionTariffs();
+    }, function () {
+      fillAuctionSelect(auctionEl('auction-lot-select'), [], null, '—');
+      return loadAdminAuctionTariffs().catch(function () {});
+    }).catch(function () {
+      setAuctionStatus(auctionSelectedLot() ? 'قواعد هزینه خوانده نشد.' : 'فهرست محصولات خوانده نشد؛ ابتدا از تب محصولات یک اثر بسازید.', true);
+    });
+  }
+
   var csrfToken = '';
   // The four public contact facts, each its own editable field, each its own site_settings key. The panel is the only
   // place a visitor-facing address or number is written, so the public page never carries a copy of its own.
@@ -118,6 +1154,7 @@
       if (selectedName === 'enamad') loadAdminEnamad();
       if (selectedName === 'settings') loadAdminSettings();
       if (selectedName === 'security') loadAdminSessions();
+      if (selectedName === 'auction') loadAdminAuction();
     }
 
     tabs.forEach(function (tab) {
@@ -215,6 +1252,7 @@
     var logoutAllButton = document.getElementById('logout-all');
     if (logoutAllButton) logoutAllButton.addEventListener('click', submitAdminLogoutAll);
     initializeAdminProductForm();
+    initializeAdminAuctionPanel();
 
     var initiallySelected = tabs.find(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }) || tabs[0];
     activateTab(initiallySelected, false);
@@ -1507,6 +2545,11 @@
     expired: 'منقضی‌شده'
   };
   var OUTBOX_TEMPLATE_ORDER = ['verify_email', 'password_reset', 'password_changed'];
+  // The five auction notices share one column: the owner needs to know whether auction mail is backed up, and eight
+  // template columns would not fit the card. Dropping this list would be a real fault rather than a cosmetic one —
+  // the total column counts every template the server reports, so an unlisted domain would leave rows whose visible
+  // columns refuse to add up to their own total.
+  var OUTBOX_AUCTION_ORDER = ['auction_joined', 'auction_outbid', 'auction_proposed', 'auction_confirmed', 'auction_refund_due'];
   var OUTBOX_DRAIN_REASONS = {
     'email-disabled': 'ارسال رایانامه در این محیط خاموش است؛ صندوق بررسی نشد',
     'drain-failed': 'اجرا با خطا متوقف شد'
@@ -1575,7 +2618,7 @@
       if (wrap) wrap.hidden = true;
       if (empty) empty.hidden = false;
       if (emptyTitle) emptyTitle.textContent = 'صندوق رایانامه در این پایگاه داده وجود ندارد';
-      if (emptyNote) emptyNote.textContent = 'با اعمال مهاجرت‌های ۰۰۰۸ و ۰۰۰۹ روی پایگاه داده، همین‌جا شمارش‌ها دیده می‌شوند.';
+      if (emptyNote) emptyNote.textContent = 'با اعمال مهاجرت‌های ۰۰۰۸، ۰۰۰۹ و ۰۰۱۴ روی پایگاه داده، همین‌جا شمارش‌ها دیده می‌شوند.';
       setOutboxStatus(typeof outbox.reason === 'string' && outbox.reason
         ? outbox.reason
         : 'شمارش صندوق در دسترس نیست.', true);
@@ -1596,7 +2639,10 @@
       var count = outboxCount(cell.count);
       if (count === null) return;
       var status = String(cell.status), template = String(cell.template);
-      if (totals[status] === undefined || OUTBOX_TEMPLATE_ORDER.indexOf(template) < 0) return;
+      if (totals[status] === undefined) return;
+      var accountIndex = OUTBOX_TEMPLATE_ORDER.indexOf(template);
+      var auctionIndex = OUTBOX_AUCTION_ORDER.indexOf(template);
+      if (accountIndex < 0 && auctionIndex < 0) return;
       var key = status + '|' + template;
       cross[key] = (cross[key] || 0) + count;
     });
@@ -1626,6 +2672,13 @@
         cell.textContent = String(cross[status + '|' + template] || 0);
         row.appendChild(cell);
       });
+      var auctionTotal = 0;
+      OUTBOX_AUCTION_ORDER.forEach(function (template) { auctionTotal += cross[status + '|' + template] || 0; });
+      var auctionCell = document.createElement('td');
+      auctionCell.className = 'outbox-count';
+      auctionCell.dir = 'ltr';
+      auctionCell.textContent = String(auctionTotal);
+      row.appendChild(auctionCell);
       var sum = document.createElement('td');
       sum.className = 'outbox-count outbox-total';
       sum.dir = 'ltr';
@@ -2980,8 +4033,8 @@
     });
   }
 
-(() => {
-  const zarbangAdminPaymentModule = (() => {
+  (() => {
+    const zarbangAdminPaymentModule = (() => {
     const ordersState = {
       page: 1,
       limit: 20,
@@ -3418,3 +4471,4 @@
   window.zarbangAdminPaymentModule = zarbangAdminPaymentModule;
 })();
 })();
+

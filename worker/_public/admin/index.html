@@ -31,6 +31,7 @@
           <button class="nav-item is-active" type="button" role="tab" id="nav-dashboard" aria-controls="panel-dashboard" aria-selected="true" data-tab="dashboard"><span aria-hidden="true">⌂</span> نمای کلی</button>
           <button class="nav-item" type="button" role="tab" id="nav-products" aria-controls="panel-products" aria-selected="false" data-tab="products"><span aria-hidden="true">◈</span> محصولات</button>
           <button class="nav-item" type="button" role="tab" id="nav-entries" aria-controls="panel-entries" aria-selected="false" data-tab="entries"><span aria-hidden="true">◎</span> شرکت‌کنندگان</button>
+          <button class="nav-item" type="button" role="tab" id="nav-auction" aria-controls="panel-auction" aria-selected="false" data-tab="auction"><span aria-hidden="true">◐</span> مزایده</button>
           <button class="nav-item" type="button" role="tab" id="nav-pages" aria-controls="panel-pages" aria-selected="false" data-tab="pages"><span aria-hidden="true">▤</span> محتوای سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-content" aria-controls="panel-content" aria-selected="false" data-tab="content"><span aria-hidden="true">✎</span> مدیریت محتوای سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-terms" aria-controls="panel-terms" aria-selected="false" data-tab="terms"><span aria-hidden="true">§</span> قوانین و شرایط</button>
@@ -122,6 +123,86 @@
           <div class="surface table-surface test-orders"><div class="table-toolbar"><div><h2>سفارش‌های آزمایشی</h2><p class="muted">فقط شبیه‌ساز محلی؛ بدون اطلاعات شخصی یا تراکنش واقعی</p></div></div><div class="table-wrap"><table><thead><tr><th scope="col">شناسه</th><th scope="col">محصول</th><th scope="col">مبلغ (تومان)</th><th scope="col">درگاه</th><th scope="col">وضعیت</th><th scope="col">زمان</th></tr></thead><tbody id="test-payment-rows"></tbody></table></div><div class="empty-state compact" id="test-payments-empty"><strong>سفارش آزمایشی ثبت نشده است</strong></div></div>
         </section>
 
+        <section class="page-panel" id="panel-auction" role="tabpanel" aria-labelledby="nav-auction" hidden>
+          <div class="page-heading"><div><p class="eyebrow">چرخهٔ مزایده</p><h1>مزایده</h1><p class="muted">قواعد هزینه، اتصال آن به اثر، باز کردن مزایده، پیشنهاد برنده، تصمیم مالک و تسویه.</p></div><button class="button button-subtle" type="button" id="auction-refresh">تازه‌سازی</button></div>
+          <p class="auction-status" id="auction-status" role="status" aria-live="polite">در حال خواندن قواعد…</p>
+          <div class="info-callout auction-notice"><span aria-hidden="true">i</span><p>هیچ عددی در این پنل محاسبه نمی‌شود: همهٔ مبالغ را موتور هزینهٔ سرور (worker/src/auction-fees.js) می‌سازد و همین‌جا نمایش داده می‌شود. «ثبت دستی دریافت» فقط یک رکورد حسابداری است — هیچ فراخوانی به درگاه انجام نمی‌شود و کارتی شارژ نمی‌شود. جدول‌های مزایده فقط در پایگاه داده‌ای وجود دارند که مهاجرت 0013_auction_cycle.sql روی آن اعمال شده باشد؛ هنوز هیچ مهاجرتی روی پایگاه دادهٔ مستقر اعمال نشده است، پس اگر پاسخ خطا داد، همان خطا در همین‌جا خوانده می‌شود.</p></div>
+          <div class="settings-grid auction-layout">
+            <section class="surface settings-card" aria-labelledby="auction-tariff-title">
+              <div class="section-heading"><div><h2 id="auction-tariff-title">قواعد هزینه</h2><p class="muted">یک نسخهٔ تازه منتشر کنید؛ نسخهٔ منتشرشده تغییرناپذیر است و بازنشستگی آن جای تاریخچه را نمی‌گیرد.</p></div><span class="settings-icon" aria-hidden="true">§</span></div>
+              <form id="auction-tariff-form" class="form-grid compact-grid" novalidate>
+                <label>شناسهٔ قواعد<input id="auction-tariff-id" type="text" maxlength="64" dir="ltr" autocomplete="off" required></label>
+                <label>هزینهٔ ورود (تومان، غیرقابل بازگشت)<input id="auction-entry-fee" type="number" min="0" step="1" inputmode="numeric"></label>
+                <label>بیعانه (تومان، قابل بازگشت)<input id="auction-deposit" type="number" min="0" step="1" inputmode="numeric"></label>
+                <label>کارمزد خریدار<select id="auction-buyer-mode"><option value="none">ندارد</option><option value="flat">مبلغ ثابت</option><option value="percent">درصد</option></select></label>
+                <label>مقدار کارمزد خریدار<input id="auction-buyer-value" type="text" maxlength="12" dir="ltr" inputmode="decimal" placeholder="تومان یا درصد، مثل 7.5"></label>
+                <label>کارمزد فروشنده<select id="auction-seller-mode"><option value="none">ندارد</option><option value="flat">مبلغ ثابت</option><option value="percent">درصد</option></select></label>
+                <label>مقدار کارمزد فروشنده<input id="auction-seller-value" type="text" maxlength="12" dir="ltr" inputmode="decimal"></label>
+                <label>هزینهٔ ارسال را چه کسی می‌دهد؟<select id="auction-shipping-payer"><option value="none">هیچ‌کس</option><option value="buyer">خریدار</option><option value="seller">فروشنده</option></select></label>
+                <label>برآورد ارسال (تومان)<input id="auction-shipping-estimate" type="number" min="0" step="1" inputmode="numeric"></label>
+                <label>مبلغ قطعی ارسال (تومان)<input id="auction-shipping-confirmed" type="number" min="0" step="1" inputmode="numeric"></label>
+                <label>گرد کردن مبلغ<select id="auction-rounding"><option value="half-up">نیم‌بالا</option><option value="ceil">به بالا</option><option value="floor">به پایین</option></select></label>
+                <label class="field-wide">یادداشت داخلی (اختیاری)<input id="auction-tariff-notes" type="text" maxlength="500"></label>
+                <div class="form-actions field-wide"><button class="button button-primary" type="submit" id="auction-publish-tariff">انتشار قواعد</button></div>
+              </form>
+              <div class="table-wrap" id="auction-tariffs-wrap" hidden><table class="auction-table"><caption class="visually-hidden">نسخه‌های منتشرشدهٔ قواعد هزینه</caption><thead><tr><th scope="col">شناسه</th><th scope="col">اثر انگشت</th><th scope="col">انتشار (UTC)</th><th scope="col">وضعیت</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="auction-tariff-rows"></tbody></table></div>
+              <div class="empty-state compact" id="auction-tariffs-empty"><strong>هنوز قواعدی منتشر نشده</strong><p>برای باز کردن مزایده، اثر باید به یک نسخهٔ قواعد متصل باشد.</p></div>
+            </section>
+            <section class="surface settings-card" aria-labelledby="auction-lot-title">
+              <div class="section-heading"><div><h2 id="auction-lot-title">اتصال قواعد به اثر</h2><p class="muted">پیش از باز کردن مزایده، زمان پایان اثر را از تب محصولات در آینده تنظیم کنید.</p></div><span class="settings-icon" aria-hidden="true">◐</span></div>
+              <div class="form-grid compact-grid">
+                <label>محصول / اثر<select id="auction-lot-select"><option value="">در حال بارگذاری…</option></select></label>
+                <label>نسخهٔ قواعد متصل‌شده<select id="auction-lot-tariff"><option value="">—</option></select></label>
+                <label>حداقل قیمت پیشنهادی (تومان)<input id="auction-minimum-bid" type="number" min="0" step="1" inputmode="numeric"></label>
+                <label>افزونهٔ هر پیشنهاد (تومان)<input id="auction-increment" type="number" min="0" step="1" inputmode="numeric"></label>
+                <label>قیمت حفظ (تومان، اختیاری)<input id="auction-reserve" type="number" min="0" step="1" inputmode="numeric"></label>
+                <label>ثانیه‌های ضد آخرین لحظه<input id="auction-anti-snipe" type="number" min="0" max="900" step="1" inputmode="numeric"></label>
+              </div>
+              <div class="form-actions"><button class="button button-subtle" type="button" id="auction-save-lot">ذخیرهٔ تنظیمات مزایده</button><button class="button button-primary" type="button" id="auction-open-lot">باز کردن مزایده</button><button class="button button-subtle" type="button" id="auction-close-lot">بستن و ثبت پیشنهاد برنده</button></div>
+              <p class="auction-hint">بستن مزایده فقط بالاترین پیشنهاد را به‌عنوان برندهٔ <b>پیشنهادی</b> ثبت می‌کند. تا وقتی مالک تصمیم نگیرد، وضعیت «در انتظار تصمیم مالک» می‌ماند و هیچ برنده‌ای اعلام نمی‌شود.</p>
+            </section>
+            <section class="surface settings-card auction-lot-card" aria-labelledby="auction-lot-state-title">
+              <div class="section-heading"><div><h2 id="auction-lot-state-title">وضعیت اثر انتخابی</h2><p class="muted">همهٔ اعداد از سرور خوانده می‌شوند؛ پنل هیچ مجموعی را حساب نمی‌کند.</p></div><span class="settings-icon" aria-hidden="true">◎</span></div>
+              <div class="auction-facts" id="auction-facts"></div>
+              <div class="table-wrap" id="auction-participants-wrap" hidden><table class="auction-table"><caption class="visually-hidden">شرکت‌کنندگان این مزایده</caption><thead><tr><th scope="col">مشتری</th><th scope="col">تماس</th><th scope="col">قواعد</th><th scope="col">وضعیت</th><th scope="col">بیعانه</th><th scope="col">هزینهٔ ورود (تومان)</th><th scope="col">بیعانه (تومان)</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="auction-participant-rows"></tbody></table></div>
+              <div class="table-wrap" id="auction-bids-wrap" hidden><table class="auction-table"><caption class="visually-hidden">تاریخچهٔ پیشنهادهای این مزایده</caption><thead><tr><th scope="col">زمان (UTC)</th><th scope="col">مشتری</th><th scope="col">مبلغ (تومان)</th><th scope="col">وضعیت</th></tr></thead><tbody id="auction-bid-rows"></tbody></table></div>
+              <div class="table-wrap" id="auction-ledger-wrap" hidden><table class="auction-table"><caption class="visually-hidden">دفتر دریافت و بازپرداخت این مزایده</caption><thead><tr><th scope="col">زمان (UTC)</th><th scope="col">مشتری</th><th scope="col">نوع</th><th scope="col">جهت</th><th scope="col">مبلغ (ریال)</th><th scope="col">مرجع</th></tr></thead><tbody id="auction-ledger-rows"></tbody></table></div>
+            </section>
+            <section class="surface settings-card" aria-labelledby="auction-decision-title">
+              <div class="section-heading"><div><h2 id="auction-decision-title">تصمیم مالک</h2><p class="muted">تصمیم فقط پس از بستن مزایده و فقط یک بار ثبت می‌شود؛ یادداشت در سوابق می‌ماند.</p></div><span class="settings-icon" aria-hidden="true">◇</span></div>
+              <div class="form-grid compact-grid">
+                <label class="field-wide">تصمیم<select id="auction-decision"><option value="confirm">تأیید برندهٔ پیشنهادی</option><option value="reject">رد پیشنهاد</option><option value="cancel">لغو مزایده</option><option value="default">تخطی برنده</option></select></label>
+                <label class="field-wide">یادداشت تصمیم (اختیاری)<input id="auction-decision-note" type="text" maxlength="500"></label>
+              </div>
+              <div class="form-actions"><button class="button button-primary" type="button" id="auction-record-decision">ثبت تصمیم</button></div>
+            </section>
+            <section class="surface settings-card" aria-labelledby="auction-money-title">
+              <div class="section-heading"><div><h2 id="auction-money-title">تسویه، دریافت و بازپرداخت دستی</h2><p class="muted">کلید یکتاسازی فقط نوشته می‌شود و هرگز دوباره نمایش داده نمی‌شود.</p></div><span class="settings-icon" aria-hidden="true">▧</span></div>
+              <div class="form-grid compact-grid">
+                <label>مشتری<select id="auction-customer"><option value="">—</option></select></label>
+                <label>نوع دریافت<select id="auction-capture-kind"><option value="entry">هزینهٔ ورود</option><option value="deposit">بیعانه</option><option value="buyer">ماندهٔ خریدار</option></select></label>
+                <label>مبلغ (تومان)<input id="auction-amount" type="number" min="0" step="1" inputmode="numeric"></label>
+                <label>مرجع درگاه (اختیاری)<input id="auction-provider-ref" type="text" maxlength="120" dir="ltr" autocomplete="off"></label>
+                <label>کلید یکتاسازی (۸ تا ۱۲۰ نویسه)<input id="auction-idempotency-key" type="text" minlength="8" maxlength="120" dir="ltr" autocomplete="off"></label>
+              </div>
+              <div class="form-actions"><button class="button button-subtle" type="button" id="auction-record-capture">ثبت دستی دریافت</button><button class="button button-subtle" type="button" id="auction-record-refund">ثبت دستی بازپرداخت</button><button class="button button-subtle" type="button" id="auction-reconcile">هم‌سنجی</button></div>
+              <fieldset class="auction-discount">
+                <legend>تخفیف تأییدشدهٔ مالک (اختیاری، فقط برای محاسبهٔ تسویه)</legend>
+                <div class="form-grid compact-grid">
+                  <label>محل اعمال<select id="auction-discount-target"><option value="buyerFee">کارمزد خریدار</option><option value="sellerFee">کارمزد فروشنده</option><option value="shipping">هزینهٔ ارسال</option><option value="hammer">قیمت نهایی</option></select></label>
+                  <label>نوع<select id="auction-discount-mode"><option value="flat">مبلغ ثابت</option><option value="percent">درصد</option></select></label>
+                  <label>مقدار تخفیف<input id="auction-discount-value" type="text" maxlength="12" dir="ltr" inputmode="decimal"></label>
+                  <label>دلیل (حداقل ۳ نویسه)<input id="auction-discount-reason" type="text" maxlength="300"></label>
+                  <label class="check-field"><input id="auction-discount-approved" type="checkbox"> این تخفیف را خودم تأیید کرده‌ام</label>
+                </div>
+              </fieldset>
+              <div class="form-actions"><button class="button button-primary" type="button" id="auction-compute-settlement">محاسبهٔ تسویه</button><button class="button button-subtle" type="button" id="auction-load-settlements">تاریخچهٔ تسویهٔ این مشتری</button></div>
+              <div class="auction-result" id="auction-reconcile-box" hidden></div>
+              <div class="auction-result" id="auction-settlement-list"></div>
+            </section>
+          </div>
+        </section>
+
         <section class="page-panel" id="panel-pages" role="tabpanel" aria-labelledby="nav-pages" hidden>
           <div class="page-heading"><div><p class="eyebrow">محتوای عمومی</p><h1>صفحه‌های سایت</h1><p class="muted">قواعد، حریم خصوصی، بازپرداخت و راه‌های تماس</p></div><button class="button button-primary" type="button" id="save-page">ذخیرهٔ صفحه</button></div>
           <div class="surface editor-surface"><div class="page-picker"><label>صفحهٔ مورد ویرایش<select id="page-key"><option value="rules">قواعد</option><option value="privacy">حریم خصوصی</option><option value="refunds">بازپرداخت</option><option value="contact">تماس</option></select></label><span class="draft-pill">پیش‌نویس</span></div><label for="page-content">متن صفحه</label><textarea id="page-content" rows="16" spellcheck="true" aria-describedby="markdown-hint"></textarea><div class="editor-foot"><p id="markdown-hint">قالب مجاز: متن ساده، تیتر با # و ##، فهرست با - و پیوند با [متن](https://...). کد HTML پذیرفته نمی‌شود.</p><span id="page-status" role="status" aria-live="polite"></span></div></div>
@@ -204,7 +285,7 @@
             <section class="surface settings-card outbox-card" aria-labelledby="outbox-title">
               <div class="section-heading"><div><h2 id="outbox-title">صندوق رایانامهٔ مشتریان</h2><p class="muted">فقط شمارش پیام‌ها. هیچ نشانی، شناسهٔ مشتری، توکن، متن پیام یا متن رمزگذاری‌شده در این بخش نمایش داده نمی‌شود.</p></div><span class="settings-icon" aria-hidden="true">✉</span></div>
               <p class="mode-status" id="outbox-status" role="status" aria-live="polite">در حال خواندن…</p>
-              <div class="table-wrap" id="outbox-table-wrap" hidden><table class="outbox-table"><caption class="visually-hidden">شمارش پیام‌های صندوق بر پایهٔ وضعیت و قالب</caption><thead><tr><th scope="col">وضعیت</th><th scope="col">تأیید رایانامه</th><th scope="col">بازیابی گذرواژه</th><th scope="col">گذرواژه تغییر کرد</th><th scope="col">مجموع</th></tr></thead><tbody id="outbox-rows"></tbody></table></div>
+              <div class="table-wrap" id="outbox-table-wrap" hidden><table class="outbox-table"><caption class="visually-hidden">شمارش پیام‌های صندوق بر پایهٔ وضعیت و قالب</caption><thead><tr><th scope="col">وضعیت</th><th scope="col">تأیید رایانامه</th><th scope="col">بازیابی گذرواژه</th><th scope="col">گذرواژه تغییر کرد</th><th scope="col">مزایده</th><th scope="col">مجموع</th></tr></thead><tbody id="outbox-rows"></tbody></table></div>
               <div class="empty-state compact" id="outbox-empty" hidden><strong id="outbox-empty-title">هیچ پیامی در صندوق نیست</strong><p id="outbox-empty-note">صندوق خالی است؛ شمارش‌ها پس از اولین ثبت‌نام تازه می‌شوند.</p></div>
               <p class="mode-since" id="outbox-drain">—</p>
               <div class="form-actions"><button class="button button-subtle" type="button" id="refresh-email-outbox">تازه‌سازی شمارش</button></div>
