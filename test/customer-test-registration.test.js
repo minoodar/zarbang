@@ -10,6 +10,7 @@ import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { CUSTOMER_CSRF_COOKIE, customerRegistrationEnabled } from '../worker/src/customer-auth.js';
 import { customerTestRegistrationEnabled } from '../worker/src/customer-flags.js';
 import { drainCustomerEmailOutbox } from '../worker/src/customer-email.js';
+import { openOps } from '../scripts/lib/ops-switches.mjs';
 
 const root = 'https://zarbang.test';
 const listed = 'minoodar.test@example.test';
@@ -37,6 +38,7 @@ function createEnv({ registration = false, testSwitch = 'true', testEmails = lis
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (const sql of storeMigrationSql) db.exec(sql);
+  openOps(db, 'customer_accounts');
   if (terms) publishTerms(db);
   const env = {
     DB: createSqliteD1(db),
@@ -54,6 +56,7 @@ function createEnv({ registration = false, testSwitch = 'true', testEmails = lis
     CUSTOMER_EMAIL_ENABLED: 'true'
   };
   if (registration) env.CUSTOMER_REGISTRATION_ENABLED = 'true';
+  if (registration) openOps(db, 'customer_registration');
   if (testSwitch !== null) env.CUSTOMER_TEST_REGISTRATION_ENABLED = testSwitch;
   if (testEmails !== null) env.CUSTOMER_TEST_REGISTRATION_EMAILS = testEmails;
   return { env, db };

@@ -10,6 +10,7 @@ import {
   CUSTOMER_CSRF_COOKIE, CUSTOMER_SESSION_COOKIE
 } from '../worker/src/customer-auth.js';
 import { CUSTOMER_DISPLAY_NAME_MAX, validateCustomerDisplayName, validateTermsAcceptance } from '../worker/src/validation.js';
+import { openOps } from '../scripts/lib/ops-switches.mjs';
 
 // Regression coverage for the owner-approved customer data collection policy, Stage A (registration).
 // Required: email, password, email verification, Terms of Service acceptance. Optional: display name.
@@ -42,6 +43,7 @@ function createEnv() {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (const sql of storeSql) db.exec(sql);
+  openOps(db, 'customer_accounts', 'customer_registration');
   publishTerms(db);
   const env = {
     DB: createSqliteD1(db),

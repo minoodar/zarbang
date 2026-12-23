@@ -23,6 +23,7 @@ import { getEmailAdapter, listEmailAdapters, registerEmailAdapter } from '../wor
 import { isEmailAdapter } from '../worker/src/email/contract.js';
 import { stubEmailAdapter } from '../worker/src/email/stub.js';
 import { customerEmailEnabled, customerRegistrationEnabled, customerSurfaceLive } from '../worker/src/customer-flags.js';
+import { openOps } from '../scripts/lib/ops-switches.mjs';
 
 const root = 'https://zarbang.test';
 const hashKey = 'customer-test-hash-key-0123456789abcdef';
@@ -87,6 +88,7 @@ function createEnv({ environment = 'local', enabled = true, registration = true,
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (const sql of storeMigrationSql) db.exec(sql);
+  openOps(db, 'customer_accounts', 'customer_registration');
   const published = terms ? seedPublishedTerms(db) : null;
   const delays = [];
   const env = {
@@ -2430,6 +2432,7 @@ test('Finding 2: a file-backed local D1 (the drain-script path) completes regist
   db.exec('PRAGMA foreign_keys = ON');
   for (const sql of storeMigrationSql) db.exec(sql);
   seedPublishedTerms(db);
+  openOps(db, 'customer_accounts', 'customer_registration');
   try {
     const email = 'drain-e2e@example.test';
     const env = {

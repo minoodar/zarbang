@@ -36,6 +36,7 @@
           <button class="nav-item" type="button" role="tab" id="nav-content" aria-controls="panel-content" aria-selected="false" data-tab="content"><span aria-hidden="true">✎</span> مدیریت محتوای سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-terms" aria-controls="panel-terms" aria-selected="false" data-tab="terms"><span aria-hidden="true">§</span> قوانین و شرایط</button>
           <button class="nav-item" type="button" role="tab" id="nav-status" aria-controls="panel-status" aria-selected="false" data-tab="status"><span aria-hidden="true">◑</span> وضعیت سایت</button>
+          <button class="nav-item" type="button" role="tab" id="nav-ops" aria-controls="panel-ops" aria-selected="false" data-tab="ops"><span aria-hidden="true">⚗</span> کنترل‌های عملیاتی</button>
           <button class="nav-item" type="button" role="tab" id="nav-enamad" aria-controls="panel-enamad" aria-selected="false" data-tab="enamad"><span aria-hidden="true">◉</span> مدیریت اینماد</button>
           <button class="nav-item" type="button" role="tab" id="nav-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings"><span aria-hidden="true">⚙</span> تنظیمات و درگاه</button>
           <button class="nav-item" type="button" role="tab" id="nav-security" aria-controls="panel-security" aria-selected="false" data-tab="security"><span aria-hidden="true">◇</span> امنیت حساب</button>
@@ -268,8 +269,8 @@
               <div class="section-heading"><div><h2 id="mode-current-title">وضعیت ذخیره‌شده</h2><p class="muted">همین مقدار اکنون روی سرور فعال است.</p></div><span class="settings-icon" aria-hidden="true">◎</span></div>
               <p class="mode-current"><span class="mode-pill" id="site-mode-current">در حال خواندن…</span></p>
               <p class="mode-since" id="site-mode-saved">—</p>
-              <p class="mode-warning" id="site-mode-warning" role="alert" hidden>مقدار ذخیره‌شده در این نسخه شناخته‌شده نیست. سایت تا زمانی که یک وضعیت معتبر ذخیره نکنید، همان نسخهٔ کامل را نمایش می‌دهد.</p>
-              <p class="security-hint">وضعیت پیش‌فرض «سایت کامل» است؛ یعنی پایگاه‌داده‌ای که هرگز این تنظیم را ننوشته دقیقاً مثل پیش از این قابلیت رفتار می‌کند.</p>
+              <p class="mode-warning" id="site-mode-warning" role="alert" hidden>مقدار ذخیره‌شده در این نسخه شناخته‌شده نیست. سایت تا زمانی که یک وضعیت معتبر ذخیره نکنید، صفحهٔ «به‌زودی» را نمایش می‌دهد.</p>
+              <p class="security-hint">وضعیت پیش‌فرض «به‌زودی» است؛ یعنی پایگاه‌داده‌ای که هرگز این تنظیم را ننوشته، یا مقداری ناشناخته در آن ذخیره شده، فروشگاه را باز نمی‌کند.</p>
             </section>
             <section class="surface settings-card" aria-labelledby="mode-change-title">
               <div class="section-heading"><div><h2 id="mode-change-title">تغییر وضعیت</h2><p class="muted">پیش از اعمال، تأیید خواسته می‌شود.</p></div><span class="settings-icon" aria-hidden="true">⇄</span></div>
@@ -290,6 +291,27 @@
               <p class="mode-since" id="outbox-drain">—</p>
               <div class="form-actions"><button class="button button-subtle" type="button" id="refresh-email-outbox">تازه‌سازی شمارش</button></div>
               <p class="security-hint">این بخش فقط می‌خواند؛ هیچ دکمهٔ ارسال دوباره، تلاش مجدد، لغو یا حذف پیام وجود ندارد. پیام‌ها فقط در اجرای زمان‌بندی‌شدهٔ صندوق (Cron) تلاش می‌شوند و فعال‌سازی آن یک اقدام جداگانهٔ مالک است.</p>
+            </section>
+          </div>
+        </section>
+
+        <section class="page-panel" id="panel-ops" role="tabpanel" aria-labelledby="nav-ops" hidden>
+          <div class="page-heading"><div><p class="eyebrow">کلیدهای عملیاتی</p><h1>کنترل‌های عملیاتی</h1><p class="muted">هر قابلیت یک کلید مستقل دارد که در پایگاه‌دادهٔ سایت ذخیره می‌شود؛ با انتشار دوباره، راه‌اندازی مجدد یا بازگشت به نسخهٔ پیشین به وضعیت ناخواسته برنمی‌گردد.</p></div><button class="button button-subtle" type="button" id="refresh-ops">تازه‌سازی</button></div>
+          <div class="settings-grid">
+            <section class="surface settings-card" aria-labelledby="ops-list-title">
+              <div class="section-heading"><div><h2 id="ops-list-title">وضعیت هفت قابلیت</h2><p class="muted">همین مقادیر از سرور خوانده می‌شوند، نه از حافظهٔ مرورگر.</p></div><span class="settings-icon" aria-hidden="true">⚗</span></div>
+              <p class="mode-status" id="ops-status" role="status" aria-live="polite">در حال خواندن…</p>
+              <div class="table-wrap" id="ops-table-wrap" hidden><table class="ops-table"><caption class="visually-hidden">وضعیت هر کلید عملیاتی، کلید ذخیره‌شده و پیش‌نیاز محیطی آن</caption><thead><tr><th scope="col">قابلیت</th><th scope="col">کلید</th><th scope="col">اکنون</th><th scope="col">تغییر به</th><th scope="col">پیش‌نیاز محیط</th></tr></thead><tbody id="ops-rows"></tbody></table></div>
+              <div class="empty-state compact" id="ops-empty" hidden><strong id="ops-empty-title">وضعیت خوانده نشد</strong><p id="ops-empty-note">پاسخ سرور معتبر نبود. دوباره تازه‌سازی کنید.</p></div>
+              <div class="form-actions"><button class="button button-primary" type="button" id="apply-ops" disabled>اعمال تغییرات</button></div>
+              <p class="security-hint">خاموش‌کردن یک قابلیت همان لحظه در API اعمال می‌شود؛ مخفی‌کردن دکمه در صفحه به‌تنهایی کافی نیست. تغییر هر کلید با نام همان کلید در دفتر رویدادها ثبت می‌شود و هیچ دادهٔ شخصی یا رمزی در آن نوشته نمی‌شود.</p>
+            </section>
+            <section class="surface settings-card" aria-labelledby="ops-note-title">
+              <div class="section-heading"><div><h2 id="ops-note-title">دو لایهٔ کنترل</h2><p class="muted">کلیدِ این پنل لازم است، کافی نیست.</p></div><span class="settings-icon" aria-hidden="true">⌗</span></div>
+              <p class="ops-summary" id="ops-readiness">—</p>
+              <ul class="ops-notes" id="ops-notes"></ul>
+              <p class="mode-since" id="ops-saved-note">—</p>
+              <p class="security-hint">کلیدها در جدول تنظیمات سایت می‌مانند. متغیرهای محیطی <span lang="en">CUSTOMER_*_ENABLED</span> و <span lang="en">LOCAL_PAYMENT_SIMULATOR</span> سقف مجاز را تعیین می‌کنند و تا مقدار دقیق «true» نداشته باشند، کلیدِ روشن هم قابلیتی را باز نمی‌کند. تغییر آن متغیرها نیاز به انتشار دوباره دارد؛ این کلیدها نه.</p>
             </section>
           </div>
         </section>

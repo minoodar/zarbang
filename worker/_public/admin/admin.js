@@ -1151,6 +1151,7 @@
       if (selectedName === 'content') loadAdminContent();
       if (selectedName === 'terms') loadAdminTerms();
       if (selectedName === 'status') { loadAdminSiteMode(); loadAdminEmailOutbox(); }
+      if (selectedName === 'ops') loadAdminOps();
       if (selectedName === 'enamad') loadAdminEnamad();
       if (selectedName === 'settings') loadAdminSettings();
       if (selectedName === 'security') loadAdminSessions();
@@ -1221,6 +1222,10 @@
     });
     var refreshSiteModeButton = document.getElementById('refresh-site-mode');
     if (refreshSiteModeButton) refreshSiteModeButton.addEventListener('click', function () { loadAdminSiteMode(true); });
+    var refreshOpsButton = document.getElementById('refresh-ops');
+    if (refreshOpsButton) refreshOpsButton.addEventListener('click', function () { loadAdminOps(true); });
+    var applyOpsButton = document.getElementById('apply-ops');
+    if (applyOpsButton) applyOpsButton.addEventListener('click', saveAdminOps);
     var refreshOutboxButton = document.getElementById('refresh-email-outbox');
     if (refreshOutboxButton) refreshOutboxButton.addEventListener('click', function () { loadAdminEmailOutbox(true); });
     var refreshTermsButton = document.getElementById('refresh-terms');
@@ -2527,6 +2532,272 @@
       button.removeAttribute('aria-busy');
       if (refreshButton) refreshButton.disabled = false;
       adminSiteModeSavePending = false;
+    });
+  }
+
+  /* Phase P1 — operational switches. One row per capability, every value read back from the server: the panel never
+     remembers a switch locally, because a switch that only lived in the browser would be exactly the kind of button
+     hiding the owner warned about. The labels are a fixed client-side allowlist, so a capability name this build does
+     not know is reported as an unknown row rather than printed as invented Persian text, and it cannot be edited from
+     here. Nothing on this tab sends, pays, registers or deletes anything; it only writes the stored switch. */
+  var adminOpsCache = null;
+  var adminOpsRequest = null;
+  var adminOpsPending = false;
+  var OPS_LABELS = {
+    public_site: 'نمایش سایت عمومی',
+    customer_accounts: 'حساب‌های مشتری (ورود و پنل مشتری)',
+    customer_registration: 'ثبت‌نام مشتری جدید',
+    auction_participation: 'شرکت در مزایده (ورود و پیشنهاد)',
+    online_payment: 'پرداخت آنلاین',
+    purchase_settlement: 'خرید و تسویهٔ حساب',
+    order_fulfillment: 'ارسال و تحویل سفارش'
+  };
+  var OPS_ORDER = ['public_site', 'customer_accounts', 'customer_registration', 'auction_participation', 'online_payment', 'purchase_settlement', 'order_fulfillment'];
+
+  function opsRows(data) {
+    if (!data || !Array.isArray(data.capabilities)) return null;
+    var byName = {};
+    data.capabilities.forEach(function (item) {
+      if (!item || typeof item.name !== 'string' || !OPS_LABELS[item.name]) return;
+      byName[item.name] = {
+        name: item.name,
+        setting: typeof item.setting === 'string' ? item.setting : item.name,
+        on: item.on === true,
+        stored: item.stored === true,
+        unrecognized: item.unrecognized === true,
+        implemented: item.implemented !== false,
+        envReady: item.envReady === true,
+        envGaps: Array.isArray(item.envGaps) ? item.envGaps.filter(function (gap) { return typeof gap === 'string' && /^[A-Z0-9_]{1,64}$/.test(gap); }) : [],
+        updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : null
+      };
+    });
+    var rows = OPS_ORDER.filter(function (name) { return byName[name]; }).map(function (name) { return byName[name]; });
+    return rows.length === OPS_ORDER.length ? rows : null;
+  }
+
+  function opsCell(parent, className, text) {
+    var node = document.createElement('span');
+    node.className = className;
+    node.textContent = text;
+    parent.appendChild(node);
+    return node;
+  }
+
+  function renderAdminOps(rows) {
+    var wrap = document.getElementById('ops-table-wrap');
+    var empty = document.getElementById('ops-empty');
+    var body = document.getElementById('ops-rows');
+    var apply = document.getElementById('apply-ops');
+    if (!wrap || !body) return;
+    if (!rows) {
+      wrap.hidden = true;
+      if (empty) empty.hidden = false;
+      if (apply) apply.disabled = true;
+      return;
+    }
+    if (empty) empty.hidden = true;
+    wrap.hidden = false;
+    while (body.firstChild) body.removeChild(body.firstChild);
+    // Only a switch the Owner actually left on can be blocked by its environment, so a closed capability with missing
+    // prerequisites is not counted here.
+    var blocked = 0;
+    var closed = 0;
+    rows.forEach(function (row) {
+      var tr = document.createElement('tr');
+      tr.setAttribute('data-ops-row', row.name);
+      var nameCell = document.createElement('td');
+      var strong = document.createElement('strong');
+      strong.textContent = OPS_LABELS[row.name];
+      nameCell.appendChild(strong);
+      if (!row.implemented) {
+        var p = document.createElement('p');
+        p.textContent = 'این قابلیت هنوز در سایت سطحی ندارد؛ کلید برای همان روز آماده است.';
+        nameCell.appendChild(p);
+      }
+      tr.appendChild(nameCell);
+      var keyCell = document.createElement('td');
+      var code = document.createElement('code');
+      code.setAttribute('dir', 'ltr');
+      code.textContent = row.setting;
+      keyCell.appendChild(code);
+      tr.appendChild(keyCell);
+      var stateCell = document.createElement('td');
+      opsCell(stateCell, 'ops-pill ' + (row.on ? 'is-on' : 'is-off'), row.on ? 'روشن' : 'خاموش');
+      if (!row.stored) opsCell(stateCell, 'ops-flag', 'کلید ذخیره نشده');
+      if (row.unrecognized) opsCell(stateCell, 'ops-flag', 'مقدار نامعتبر');
+      tr.appendChild(stateCell);
+      var editCell = document.createElement('td');
+      var label = document.createElement('label');
+      label.className = 'switch-label';
+      var caption = document.createElement('span');
+      caption.textContent = 'روشن باشد';
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.id = 'ops-switch-' + row.name;
+      input.setAttribute('aria-label', 'کلید عملیاتی: ' + OPS_LABELS[row.name]);
+      input.checked = row.on;
+      input.addEventListener('change', syncAdminOpsForm);
+      var knob = document.createElement('i');
+      knob.setAttribute('aria-hidden', 'true');
+      label.appendChild(caption);
+      label.appendChild(input);
+      label.appendChild(knob);
+      editCell.appendChild(label);
+      tr.appendChild(editCell);
+      var envCell = document.createElement('td');
+      if (row.envReady) {
+        opsCell(envCell, 'ops-env is-ready', 'پیش‌نیاز محیط فراهم است');
+      } else {
+        if (row.on) blocked += 1;
+        opsCell(envCell, 'ops-env is-blocked', 'منتظر پیش‌نیاز محیط');
+        if (row.envGaps.length) opsCell(envCell, 'ops-gaps', row.envGaps.join(' · '));
+      }
+      if (!row.on) closed += 1;
+      tr.appendChild(envCell);
+      body.appendChild(tr);
+    });
+    var readiness = document.getElementById('ops-readiness');
+    if (readiness) {
+      readiness.textContent = closed === 0
+        ? 'همهٔ قابلیت‌ها روشن‌اند. ' + (blocked ? blocked + ' مورد از آن‌ها به دلیل نبودِ پیش‌نیاز محیطی در عمل کار نمی‌کنند.' : '')
+        : (rows.length - closed) + ' قابلیت روشن و ' + closed + ' قابلیت خاموش است.' + (blocked ? ' ' + blocked + ' موردِ روشن پیش‌نیاز محیطی ندارد.' : '');
+    }
+    var notes = document.getElementById('ops-notes');
+    if (notes) {
+      while (notes.firstChild) notes.removeChild(notes.firstChild);
+      rows.filter(function (row) { return !row.implemented; }).forEach(function (row) {
+        var li = document.createElement('li');
+        li.textContent = OPS_LABELS[row.name] + ': تا این لحظه هیچ مسیر مشتری یا عملیات ثبت‌شده‌ای برای این کلید وجود ندارد؛ روشن‌کردنش چیزی را فعال نمی‌کند.';
+        notes.appendChild(li);
+      });
+      rows.filter(function (row) { return row.on && !row.envReady; }).forEach(function (row) {
+        var li = document.createElement('li');
+        li.textContent = OPS_LABELS[row.name] + ': کلید روشن است ولی ' + (row.envGaps.join('، ') || 'پیش‌نیاز محیط') + ' فراهم نیست.';
+        notes.appendChild(li);
+      });
+      notes.hidden = notes.childNodes.length === 0;
+    }
+    syncAdminOpsForm();
+  }
+
+  function opsPendingChanges() {
+    var changes = {};
+    if (!adminOpsCache) return changes;
+    adminOpsCache.forEach(function (row) {
+      var input = document.getElementById('ops-switch-' + row.name);
+      if (!input || input.checked === row.on) return;
+      changes[row.name] = input.checked === true;
+    });
+    return changes;
+  }
+
+  function syncAdminOpsForm() {
+    var apply = document.getElementById('apply-ops');
+    if (!apply) return;
+    var pending = opsPendingChanges();
+    var count = Object.keys(pending).length;
+    apply.disabled = adminOpsPending || count === 0;
+    var status = document.getElementById('ops-status');
+    if (status && !adminOpsPending && !status.getAttribute('data-pinned')) {
+      status.textContent = count === 0 ? 'تغییری انتخاب نشده است.' : count + ' کلید برای تغییر انتخاب شده است.';
+      status.classList.toggle('is-error', false);
+    }
+  }
+
+  function setOpsStatus(text, isError) {
+    var status = document.getElementById('ops-status');
+    if (!status) return;
+    status.textContent = text;
+    status.classList.toggle('is-error', isError === true);
+    status.setAttribute('data-pinned', '1');
+  }
+
+  function loadAdminOps(force) {
+    if (adminOpsCache && !force) {
+      renderAdminOps(adminOpsCache);
+      return Promise.resolve(adminOpsCache);
+    }
+    if (adminOpsRequest) return adminOpsRequest;
+    setOpsStatus('در حال خواندن وضعیت کلیدها…', false);
+    adminOpsRequest = adminSessionReady.then(function () {
+      return api('/api/admin/ops');
+    }).then(function (data) {
+      var rows = opsRows(data);
+      if (!rows) throw new Error('ساختار پاسخ کنترل‌های عملیاتی معتبر نیست.');
+      adminOpsCache = rows;
+      renderAdminOps(rows);
+      var saved = rows.filter(function (row) { return row.updatedAt; }).map(function (row) { return row.updatedAt; });
+      var note = document.getElementById('ops-saved-note');
+      if (note) note.textContent = saved.length ? 'آخرین تغییر کلید: ' + new Date(Math.max.apply(null, saved)).toLocaleString('fa-IR') : 'هیچ کلیدی هنوز از این پنل تغییر نکرده است.';
+      var status = document.getElementById('ops-status');
+      if (status) { status.removeAttribute('data-pinned'); status.textContent = 'وضعیت از سرور خوانده شد.'; }
+      if (data && data.readFailed === true) setOpsStatus('خواندن جدول تنظیمات با خطا مواجه شد؛ همهٔ قابلیت‌ها خاموش در نظر گرفته می‌شوند.', true);
+      return rows;
+    }, function (error) {
+      adminOpsCache = null;
+      renderAdminOps(null);
+      setOpsStatus(error.message || 'وضعیت کلیدها خوانده نشد.', true);
+      throw error;
+    }).then(function (rows) {
+      adminOpsRequest = null;
+      return rows;
+    }, function (error) {
+      adminOpsRequest = null;
+      throw error;
+    });
+    return adminOpsRequest;
+  }
+
+  function saveAdminOps() {
+    if (adminOpsPending) return;
+    var apply = document.getElementById('apply-ops');
+    if (!apply) return;
+    var changes = opsPendingChanges();
+    var names = Object.keys(changes);
+    if (names.length === 0) { setOpsStatus('تغییری انتخاب نشده است.', false); return; }
+    var summary = names.map(function (name) { return OPS_LABELS[name] + ' → ' + (changes[name] ? 'روشن' : 'خاموش'); }).join('، ');
+    if (typeof window.confirm === 'function' && !window.confirm('این کلیدهای عملیاتی اعمال شود؟ ' + summary)) return;
+    adminOpsPending = true;
+    var inputs = [];
+    names.forEach(function (name) {
+      var input = document.getElementById('ops-switch-' + name);
+      if (input) { inputs.push([input, input.disabled]); input.disabled = true; }
+    });
+    apply.disabled = true;
+    apply.setAttribute('aria-busy', 'true');
+    setOpsStatus('در حال ذخیرهٔ کلیدها…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/ops', { method: 'PUT', body: { changes: changes, confirm: true } });
+    }).then(function (data) {
+      var rows = opsRows(data);
+      if (!rows) throw new Error('پاسخ ذخیرهٔ کلیدهای عملیاتی معتبر نیست.');
+      adminOpsCache = rows;
+      renderAdminOps(rows);
+      var applied = Array.isArray(data.applied) ? data.applied : [];
+      var changed = applied.filter(function (item) { return item && item.changed === true; });
+      var text = changed.length === 0
+        ? 'کلیدها ذخیره شدند؛ وضعیت هیچ قابلیتی تغییر نکرد.'
+        : changed.map(function (item) {
+            return OPS_LABELS[item.name] + ' از ' + (item.previousOn ? 'روشن' : 'خاموش') + ' به ' + (item.on ? 'روشن' : 'خاموش') + ' تغییر کرد.';
+          }).join(' ');
+      if (applied.some(function (item) { return item && item.name === 'public_site' && item.changed === true; })) {
+        adminSiteModeCache = null;
+        text += ' وضعیت سایت عمومی نیز تغییر کرد؛ تب «وضعیت سایت» آن را دوباره از سرور می‌خواند.';
+      }
+      setOpsStatus(text, false);
+      return null;
+    }).catch(function (error) {
+      return loadAdminOps(true).then(function () {
+        setOpsStatus((error.message || 'ذخیرهٔ کلیدها انجام نشد.') + ' وضعیت ذخیره‌شده دوباره از سرور خوانده شد.', true);
+      }).catch(function () {
+        setOpsStatus(error.message || 'ذخیرهٔ کلیدها انجام نشد.', true);
+      });
+    }).then(function () {
+      inputs.forEach(function (pair) { pair[0].disabled = pair[1]; });
+      apply.disabled = false;
+      apply.removeAttribute('aria-busy');
+      adminOpsPending = false;
+      syncAdminOpsForm();
     });
   }
 

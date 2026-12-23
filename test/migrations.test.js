@@ -72,7 +72,8 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0012_terms_versions.sql',
     '0013_auction_cycle.sql',
     '0014_auction_notifications.sql',
-    '0015_bid_status_one_way.sql'
+    '0015_bid_status_one_way.sql',
+    '0016_operational_switches.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {

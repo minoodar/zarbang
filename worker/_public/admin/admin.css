@@ -337,3 +337,23 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 #panel-auction .auction-muted{color:#727b88;font-size:10px;line-height:1.9}
 @media(max-width:1000px){#panel-auction .auction-layout{grid-template-columns:minmax(0,1fr)}#panel-auction .auction-lot-card{grid-column:auto}#panel-auction .auction-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){#panel-auction .auction-facts,#panel-auction .auction-lines{grid-template-columns:minmax(0,1fr)}#panel-auction .settings-card{padding:15px}}
+#panel-ops .settings-grid>*{min-width:0}
+#panel-ops .ops-table{min-width:620px}
+#panel-ops .ops-table th,#panel-ops .ops-table td{text-align:start;white-space:normal}
+#panel-ops .ops-table td strong{display:block;font-weight:500;font-size:11px;color:#dfe3e9}
+#panel-ops .ops-table td p{margin:3px 0 0;color:#8b94a1;font-size:9px;line-height:1.8}
+#panel-ops .ops-table code{display:inline-block;padding:2px 6px;border:1px solid #333a45;border-radius:6px;background:#11151b;color:#a8b6c8;font-size:9px}
+#panel-ops .ops-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border:1px solid #353d48;border-radius:99px;font-size:9px;color:#8c94a0}
+#panel-ops .ops-pill::before{content:"";inline-size:5px;block-size:5px;border-radius:50%;background:currentColor}
+#panel-ops .ops-pill.is-on{border-color:#284535;background:#1b2b22;color:#9cdbb8}
+#panel-ops .ops-pill.is-off{border-color:#4a4028;background:#241f14;color:#e6cd92}
+#panel-ops .ops-flag,#panel-ops .ops-gaps{display:block;margin-block-start:4px;color:#e0c98e;font-size:9px}
+#panel-ops .ops-gaps{direction:ltr;text-align:start;color:#8f9aab;font-family:monospace}
+#panel-ops .ops-env{display:inline-block;font-size:9px;color:#9cdbb8}
+#panel-ops .ops-env.is-blocked{color:#e6cd92}
+#panel-ops .ops-summary{margin:0 0 10px;color:#c2c8d1;font-size:11px;line-height:2}
+#panel-ops .ops-notes{margin:0 0 12px;padding-inline-start:18px;color:#a8a1ba;font-size:10px;line-height:2}
+#panel-ops #ops-status.is-error{color:#f1a5a5}
+@media(max-width:760px){#panel-ops .ops-table{min-width:460px}}
+#panel-ops .mode-status{margin:0 0 12px;color:#a8b3c2;font-size:10.5px;line-height:1.85}
+#panel-ops .mode-since{margin:0 0 12px;color:#77808d;font-size:9.5px}

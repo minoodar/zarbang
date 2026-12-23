@@ -6,6 +6,7 @@ import worker from '../worker/src/index.js';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { keyedHash, sha256 } from '../worker/src/security.js';
 import { CUSTOMER_CSRF_COOKIE, CUSTOMER_SESSION_COOKIE } from '../worker/src/customer-auth.js';
+import { openOps } from '../scripts/lib/ops-switches.mjs';
 
 // The auction control plane as its two surfaces actually reach it: the Owner's admin session and a verified
 // customer session. These tests pin the gates (flag, session, Origin, CSRF, throttle), prove that the money a route
@@ -67,6 +68,7 @@ async function boot({ flags = true, siteMode = 'full_site', tariff = tariffRules
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (const sql of storeMigrationSql) db.exec(sql);
+  openOps(db, 'customer_accounts', 'auction_participation', 'purchase_settlement');
   const now = Date.now();
   db.prepare('INSERT INTO admins(id, password_hash, totp_ciphertext, totp_key_version, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)')
     .run('not-a-real-hash', 'not-real-ciphertext', 'v1', now, now);

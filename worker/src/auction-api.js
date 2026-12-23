@@ -7,6 +7,7 @@ import {
 import { discloseEntryCosts, reviveTariff } from './auction-fees.js';
 import { noticeConfirmed, noticeJoined, noticeOutbid, noticeProposed, noticeRefundDue } from './auction-notify.js';
 import { HttpError, requireString } from './validation.js';
+import { opsState, requireOpsEnabled } from './ops-switches.js';
 
 // HTTP surface for the auction cycle. This module owns request shape and nothing else: every figure comes from
 // worker/src/auction-fees.js through worker/src/auction-store.js, and every state change is audited with an opaque
@@ -14,6 +15,18 @@ import { HttpError, requireString } from './validation.js';
 // half requires the existing admin session, Origin and CSRF checks, and the customer half requires the customer
 // gates plus a verified session. No route here calls a payment gateway: a capture is an accounting entry the Owner
 // records after a payment happened elsewhere, which is why the amount is never taken from the request as truth.
+
+// Purchase and settlement is the money half of the cycle: the verdict on a lot, the invoice, the reconciliation, and
+// the records of money that moved. Phase P1 puts those five writes behind their own stored switch, separate from
+// auction participation and separate from the scheduling routes above them, because closing bidding and closing the
+// accounting of money already owed are different decisions. GET routes are never gated: the Owner has to be able to
+// read what is owed while the capability is closed. A closed switch answers 409 here rather than the 404 the customer
+// surface uses, because this is the Owner's own authenticated panel and a silent 'not found' would hide a control the
+// Owner can see on screen a moment later.
+async function requireSettlementOpen(env) {
+  const state = await opsState(env, 'purchase_settlement');
+  if (!state.on) throw new HttpError(409, 'Purchase and settlement is switched off in the operations panel');
+}
 
 const moneyField = (value, label) => {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new HttpError(400, `${label} must be a whole non-negative number of toman`);
@@ -140,6 +153,7 @@ async function adminAuction(request, env, url) {
   const decisionMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/decision$/);
   if (method === 'POST' && decisionMatch) {
     const productId = idField(decisionMatch[1], 'Product id');
+    await requireSettlementOpen(env);
     const body = await readAuctionJson(request);
     const result = await decideAuction(env, { productId, decision: idField(body.decision, 'Decision'), note: shortText(body.note, 'Decision note', 500) });
     await audit(env, 'auction.decision.record', 'product', productId);
@@ -149,6 +163,7 @@ async function adminAuction(request, env, url) {
   const settleMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/settlements$/);
   if (method === 'POST' && settleMatch) {
     const productId = idField(settleMatch[1], 'Product id');
+    await requireSettlementOpen(env);
     const body = await readAuctionJson(request);
     const discount = body.discount == null ? null : await approvedDiscount(body.discount);
     const customerId = idField(body.customerId, 'Customer id');
@@ -174,6 +189,7 @@ async function adminAuction(request, env, url) {
   const reconcileMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/reconcile$/);
   if (method === 'POST' && reconcileMatch) {
     const productId = idField(reconcileMatch[1], 'Product id');
+    await requireSettlementOpen(env);
     const body = await readAuctionJson(request);
     const customerId = idField(body.customerId, 'Customer id');
     const result = await reconcileParticipant(env, { productId, customerId });
@@ -186,6 +202,7 @@ async function adminAuction(request, env, url) {
   const captureMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/captures$/);
   if (method === 'POST' && captureMatch) {
     const productId = idField(captureMatch[1], 'Product id');
+    await requireSettlementOpen(env);
     const body = await readAuctionJson(request);
     const result = await recordAuctionPayment(env, {
       productId,
@@ -201,6 +218,7 @@ async function adminAuction(request, env, url) {
   const refundMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/refunds$/);
   if (method === 'POST' && refundMatch) {
     const productId = idField(refundMatch[1], 'Product id');
+    await requireSettlementOpen(env);
     const body = await readAuctionJson(request);
     const result = await recordRefund(env, {
       productId,
@@ -297,7 +315,7 @@ async function lotDisclosure(env, productId) {
 // the two indistinguishable.
 async function customerAuction(request, env, url, guards, options = {}) {
   if (options.catalogClosed === true) throw new HttpError(404, 'Not found');
-  guards.requireEnabled(env);
+  await guards.requireEnabled(env);
   const method = request.method;
   const path = url.pathname.slice('/api/customer/auction'.length);
   const session = await guards.session(request, env);
@@ -316,6 +334,7 @@ async function customerAuction(request, env, url, guards, options = {}) {
   const joinMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/join$/);
   if (method === 'POST' && joinMatch) {
     await guards.stateChange(request, env);
+    await requireOpsEnabled(env, 'auction_participation');
     const productId = idField(joinMatch[1], 'Product id');
     const rateKey = await guards.rateKey(env, 'auction-join', `${session.customer_id}:${productId}`);
     await guards.assertUnlocked(env, rateKey);
@@ -328,6 +347,7 @@ async function customerAuction(request, env, url, guards, options = {}) {
   const bidMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/bids$/);
   if (method === 'POST' && bidMatch) {
     await guards.stateChange(request, env);
+    await requireOpsEnabled(env, 'auction_participation');
     const productId = idField(bidMatch[1], 'Product id');
     const body = await readAuctionJson(request, 4 * 1024);
     const rateKey = await guards.rateKey(env, 'auction-bid', `${session.customer_id}:${productId}`);

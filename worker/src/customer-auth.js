@@ -11,6 +11,7 @@ import {
   constantTimeEqual, fromBase64Url, keyedHash, randomBytes, randomToken, toBase64Url
 } from './security.js';
 import { currentTermsVersion } from './terms-store.js';
+import { opsState, requireOpsEnabled } from './ops-switches.js';
 import {
   HttpError, validateClaimedTermsVersion, validateConsentLanguage, validateCustomerDisplayName,
   validatePassword, validateTermsAcceptance
@@ -106,9 +107,14 @@ export {
   customerTestRegistrationEnabled, flagOn
 } from './customer-flags.js';
 
-function requireCustomerEnabled(env) {
+// Two layers, both required: the environment ceiling in customer-flags.js (which also demands the signing key and the
+// password pepper, so a switch cannot open a surface that could not safely serve it) and the Owner's stored switch from
+// Phase P1, which is the one that can be flipped without a redeploy. Either one closed answers the same 404, so a
+// visitor cannot tell an unconfigured environment from a capability the Owner has closed.
+async function requireCustomerEnabled(env) {
   if (!customerAuthEnabled(env)) throw new HttpError(404, 'Not found');
   requireCustomerSecrets(env);
+  await requireOpsEnabled(env, 'customer_accounts');
 }
 
 // Independent gate for the email lifecycle (verification and recovery). Disabled fails closed as a 404 so no
@@ -508,7 +514,7 @@ export async function requirePublishedTermsVersion(env) {
 // keeps the markup it already had. The API still enforces every gate regardless of what the page renders.
 async function customerConfig(env) {
   return json({
-    registrationEnabled: customerRegistrationEnabled(env),
+    registrationEnabled: customerRegistrationEnabled(env) && (await opsState(env, 'customer_registration')).on,
     termsVersion: await publishedTermsVersion(env),
     languages: ['fa', 'en']
   });
@@ -548,8 +554,14 @@ async function registerCustomer(request, env) {
   // closed — a 404 with no body read — unless the test allowlist parsed into a valid list, in which case the
   // submitted address is still unknown until the body is readable, so the not-admitted answer below is the same
   // 404 the closed route gives.
-  const open = customerRegistrationEnabled(env);
-  const testEmails = open ? null : testRegistrationEmails(env);
+  // Phase P1 adds the stored switch to the public path only. The single-recipient delivery test keeps its original
+  // meaning: it is opened by an environment allowlist for one address the Owner controls, and it stays reachable while
+  // the public switch is closed so a real mailbox can still be walked through registration before the capability is
+  // declared in operation. An open environment ceiling with the switch closed therefore closes registration, and does
+  // not quietly fall through to the test allowlist.
+  const envOpen = customerRegistrationEnabled(env);
+  const open = envOpen && (await opsState(env, 'customer_registration')).on;
+  const testEmails = open || envOpen ? null : testRegistrationEmails(env);
   if (!open && testEmails === null) throw new HttpError(404, 'Not found');
   await requireCustomerStateChange(request, env);
   const body = await readCustomerJson(request);
@@ -708,7 +720,7 @@ async function readCustomerSessionRow(env, tokenHash) {
 
 // Guarded here as well as in handleCustomer so any future caller inherits the same fail-closed behavior.
 export async function getCustomerSession(request, env) {
-  requireCustomerEnabled(env);
+  await requireCustomerEnabled(env);
   const token = readCookies(request)[CUSTOMER_SESSION_COOKIE];
   if (!token || token.length > 120) return null;
   const tokenHash = await keyedHash(env.HASH_KEY, CUSTOMER_SESSION_NAMESPACE + token);
@@ -975,7 +987,7 @@ async function resetCustomerPassword(request, env) {
 }
 
 export async function handleCustomer(request, env, url) {
-  requireCustomerEnabled(env);
+  await requireCustomerEnabled(env);
   const path = url.pathname;
   const method = request.method;
   if (method === 'GET' && path === '/api/customer/csrf') return issueCustomerCsrf(env);

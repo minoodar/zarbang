@@ -8,6 +8,7 @@ import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { keyedHash, sha256 } from '../worker/src/security.js';
 import { decryptEmailPayload, processCustomerEmailOutbox, summarizeCustomerEmailOutbox } from '../worker/src/customer-email.js';
 import { CUSTOMER_CSRF_COOKIE, CUSTOMER_SESSION_COOKIE } from '../worker/src/customer-auth.js';
+import { openOps } from '../scripts/lib/ops-switches.mjs';
 
 // The auction notices, proven where they are actually raised: through the routes, against the rebuilt outbox table.
 // These tests pin four things the product depends on — a notice carries only server-computed amounts, it is queued
@@ -60,6 +61,7 @@ async function boot({ emailReady = true, tariff = tariffRules } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (const sql of storeMigrationSql) db.exec(sql);
+  openOps(db, 'customer_accounts', 'auction_participation', 'purchase_settlement');
   const now = Date.now();
   db.prepare('INSERT INTO admins(id, password_hash, totp_ciphertext, totp_key_version, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)')
     .run('not-a-real-hash', 'not-real-ciphertext', 'v1', now, now);

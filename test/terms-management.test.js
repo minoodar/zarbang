@@ -15,6 +15,7 @@ import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { createSession } from '../worker/src/auth.js';
 import { CUSTOMER_CSRF_COOKIE, hashCustomerPassword } from '../worker/src/customer-auth.js';
 import { TERMS_CONSENT_LIMIT, TERMS_DRAFT_KEYS, hashTermsText, renderTermsDocument, termsBodyHtml } from '../worker/src/terms-store.js';
+import { openOps } from '../scripts/lib/ops-switches.mjs';
 
 const root = 'https://zarbang.test';
 const storeMigrationUrl = new URL('../worker/migrations/store/', import.meta.url);
@@ -51,6 +52,7 @@ function createEnv({ withTermsMigration = true, registration = true } = {}) {
     if (!withTermsMigration && name === termsMigration) continue;
     db.exec(storeMigrationSql.get(name));
   }
+  openOps(db, 'customer_accounts', 'customer_registration');
   const env = {
     DB: createSqliteD1(db),
     HASH_KEY: 'terms-management-test-key-0123456789',

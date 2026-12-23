@@ -1,0 +1,417 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import worker from '../worker/src/index.js';
+import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
+import { createSession } from '../worker/src/auth.js';
+import { keyedHash } from '../worker/src/security.js';
+import { CUSTOMER_CSRF_COOKIE, CUSTOMER_SESSION_COOKIE } from '../worker/src/customer-auth.js';
+import { OPS_PANEL_NAMES, OPS_SWITCHES, readOpsSwitches, opsState } from '../worker/src/ops-switches.js';
+import { closeOps, openOps, setOps, setOpsRaw } from '../scripts/lib/ops-switches.mjs';
+
+// Phase P1 — the seven operational capabilities. What is pinned here is the behaviour the Owner asked for and the
+// safety that comes with it: each capability has its own stored key, every one starts closed, a closed switch is
+// enforced inside the API rather than only in the panel, opening one never opens its neighbours, and a switch keeps its
+// value across a restart because it is a row in the settings table and not a Worker variable.
+//
+// Local evidence only. No migration has been applied to a deployed database, no production flag or secret has been
+// touched, and no registration, payment, auction or message has been executed anywhere real.
+
+const root = 'https://zarbang.test';
+const localOrigin = 'http://localhost:5173';
+const hashKey = 'ops-test-hash-key-0123456789abcdef0123456789';
+const pepper = 'ops-test-only-pepper-0123456789abcdef0123456789';
+const HOUR = 3_600_000;
+const storeUrl = new URL('../worker/migrations/store/', import.meta.url);
+const storeNames = (await readdir(storeUrl)).filter((name) => name.endsWith('.sql')).sort();
+const storeSql = new Map(await Promise.all(storeNames.map(async (name) => [name, await readFile(new URL(name, storeUrl), 'utf8')])));
+
+const ACCOUNT_PAGES = new Map([
+  ['/account/', 'account/index.html'],
+  ['/account/auth', 'account/auth.html'],
+  ['/account/dashboard', 'account/dashboard.html']
+]);
+function assetStub() {
+  return { ASSETS: { fetch: async (request) => {
+    const path = new URL(request.url).pathname;
+    const file = ACCOUNT_PAGES.get(path);
+    if (!file) return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+    const body = await readFile(new URL('../worker/_public/' + file, import.meta.url), 'utf8');
+    return new Response(body, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  } } };
+}
+
+// `switches` names the capabilities the fixture opens while building itself, so a test that wants the ceiling open and
+// the switch closed asks for none of them instead of reaching through a helper to undo a default.
+function boot({ skipSwitchMigration = false, flags = false, switches = [], siteMode = 'coming_soon' } = {}) {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  for (const name of storeNames) {
+    if (skipSwitchMigration && name === '0016_operational_switches.sql') continue;
+    db.exec(storeSql.get(name));
+  }
+  if (switches.length) openOps(db, ...switches);
+  const now = Date.now();
+  db.prepare('INSERT INTO admins(id, password_hash, totp_ciphertext, totp_key_version, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)')
+    .run('not-a-real-hash', 'not-real-ciphertext', 'v1', now, now);
+  db.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?)').run('site_mode', siteMode, now);
+  db.prepare(`INSERT INTO products(id, slug, title, description, specs_json, artwork_key, base_price_toman, entry_fee_toman,
+    opens_at, closes_at, status, hidden, display_order, created_at, updated_at)
+    VALUES ('lot-1', 'lot-1', 'Canvas no.1', '', '[]', 'art-orbit', 10000000, 500000, ?, ?, 'open', 0, 0, ?, ?)`)
+    .run(now - HOUR, now + 24 * HOUR, now, now);
+  const env = {
+    DB: createSqliteD1(db),
+    HASH_KEY: hashKey,
+    CUSTOMER_PASSWORD_PEPPER: pepper,
+    PUBLIC_ORIGIN: root,
+    ENVIRONMENT: 'local',
+    EMAIL_MODE: 'stub',
+    CUSTOMER_EMAIL_TEST_SINK: [],
+    ...assetStub()
+  };
+  if (flags) {
+    env.CUSTOMER_AUTH_ENABLED = 'true';
+    env.CUSTOMER_EMAIL_ENABLED = 'true';
+    env.CUSTOMER_REGISTRATION_ENABLED = 'true';
+    env.LOCAL_PAYMENT_SIMULATOR = 'true';
+  }
+  return { db, env, now };
+}
+
+async function adminSession(env) {
+  const session = await createSession(env);
+  return { token: session.token, csrf: session.csrf };
+}
+
+const settingValue = (db, key) => db.prepare('SELECT setting_value FROM site_settings WHERE setting_key = ?').get(key)?.setting_value;
+const auditRows = (db) => db.prepare('SELECT action, entity_type, entity_id FROM audit_log ORDER BY created_at, rowid').all();
+
+async function call(env, path, { method = 'GET', body, session, identity, origin = root, ip = '198.51.100.40', idempotency } = {}) {
+  const headers = { Origin: origin };
+  if (ip) headers['CF-Connecting-IP'] = ip;
+  if (idempotency) headers['Idempotency-Key'] = idempotency;
+  if (session) {
+    headers.Cookie = `__Host-zarbang_session=${session.token}; __Host-zarbang_csrf=${session.csrf}`;
+    if (method !== 'GET') headers['X-CSRF-Token'] = session.csrf;
+  }
+  if (identity) {
+    headers.Cookie = identity.cookie;
+    if (method !== 'GET') headers['X-CSRF-Token'] = identity.csrf;
+  }
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await worker.fetch(new Request(root + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }), env);
+  const text = await response.text();
+  let payload;
+  try { payload = JSON.parse(text); } catch (_) { payload = text; }
+  return { status: response.status, payload, headers: response.headers };
+}
+
+const getOps = (env, session) => call(env, '/api/admin/ops', { session });
+const putOps = (env, session, body) => call(env, '/api/admin/ops', { method: 'PUT', body, session });
+function rows(state) {
+  const map = Object.create(null);
+  for (const item of state.payload.capabilities) map[item.name] = item;
+  return map;
+}
+
+// A verified account with a live session cookie, created the way the auction fixture creates one, so the customer
+// routes behind the participation switch can be reached at all.
+async function customerIdentity(env, db, now) {
+  db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at,
+    email_verified_at, terms_accepted_at, terms_version) VALUES ('ops-customer', 'ops-customer@example.test', 'hash', 'active', ?, ?, ?, ?, ?, ?)`)
+    .run(now, now, now, now, now, 'zarbang-terms-v1');
+  const issued = await call(env, '/api/customer/csrf', {});
+  assert.equal(issued.status, 200, JSON.stringify(issued.payload));
+  const csrf = issued.payload.csrfToken;
+  const token = 'ops-customer-session-token';
+  db.prepare('INSERT INTO customer_sessions(id, customer_id, token_hash, created_at, last_seen_at, absolute_expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL)')
+    .run('ops-cs-1', 'ops-customer', await keyedHash(hashKey, 'customer-session:' + token), now, now, now + 30 * 24 * HOUR);
+  const lines = issued.headers.getSetCookie();
+  const csrfCookie = lines.map((line) => line.split(';')[0]).find((pair) => pair.startsWith(CUSTOMER_CSRF_COOKIE + '='));
+  assert.ok(csrfCookie, 'the customer CSRF cookie is what the state-change guard checks');
+  return { csrf, cookie: `${csrfCookie}; ${CUSTOMER_SESSION_COOKIE}=${token}` };
+}
+
+test('the switch layer defines six keys and migration 0016 seeds exactly those six as closed', () => {
+  assert.deepEqual(Object.keys(OPS_SWITCHES), [
+    'customer_accounts', 'customer_registration', 'auction_participation', 'online_payment', 'purchase_settlement', 'order_fulfillment'
+  ]);
+  assert.deepEqual(OPS_PANEL_NAMES.slice(), ['public_site', ...Object.keys(OPS_SWITCHES)]);
+  const seeded = [...storeSql.get('0016_operational_switches.sql').matchAll(/'(ops_\w+)',\s*'(\w+)'/g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(seeded, Object.values(OPS_SWITCHES).map((key) => [key, 'false']),
+    'every stored key is seeded once, and nothing is seeded open');
+});
+
+test('a fresh database reports seven capabilities, all closed, with the ceiling named', async () => {
+  const { env } = boot();
+  const session = await adminSession(env);
+  const state = await getOps(env, session);
+  assert.equal(state.status, 200);
+  assert.deepEqual(state.payload.capabilities.map((item) => item.name), OPS_PANEL_NAMES.slice());
+  const table = rows(state);
+  assert.equal(table.public_site.setting, 'site_mode', 'public site visibility stays the managed site mode key');
+  assert.equal(table.public_site.on, false, 'coming_soon means the public site capability is closed');
+  for (const name of Object.keys(OPS_SWITCHES)) {
+    assert.equal(table[name].setting, OPS_SWITCHES[name], name + ': the panel names the stored key');
+    assert.equal(table[name].on, false, name + ': a seeded switch starts closed');
+    assert.equal(table[name].stored, true, name + ': migration 0016 wrote the row');
+    assert.equal(table[name].unrecognized, false);
+    assert.ok(Array.isArray(table[name].envGaps), name + ': the ceiling gaps are a list');
+  }
+  assert.equal(table.customer_accounts.envGaps.includes('CUSTOMER_AUTH_ENABLED'), true);
+  assert.equal(table.order_fulfillment.implemented, false, 'fulfilment has no surface yet and the panel says so');
+});
+
+test('a database that never saw migration 0016 is closed, not open', async () => {
+  const { db, env } = boot({ skipSwitchMigration: true });
+  const session = await adminSession(env);
+  const state = await getOps(env, session);
+  assert.equal(state.status, 200, 'the panel still answers, so the Owner can see why nothing works');
+  for (const item of state.payload.capabilities) {
+    if (item.name === 'public_site') continue;
+    assert.equal(item.on, false, item.name + ': absence means off');
+    assert.equal(item.stored, false, item.name + ': the missing row is reported, not hidden');
+  }
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM site_settings WHERE setting_key LIKE 'ops_%'").get().n, 0);
+});
+
+test('an unrecognised stored value reads as closed and is reported as drift', async () => {
+  const { db, env } = boot();
+  for (const value of ['TRUE', '1', 'yes', '', '  true  ']) setOpsRaw(db, OPS_SWITCHES.online_payment, value);
+  const state = await opsState(env, 'online_payment');
+  assert.equal(state.on, false, 'no near-miss spelling of true ever opens a capability');
+  assert.equal(state.unrecognized, true, 'the Owner is told the row was not understood');
+  assert.equal(state.stored, true);
+});
+
+test('a settings table that cannot be read leaves every capability closed', async () => {
+  const broken = { DB: { prepare: () => { throw new Error('database unavailable'); } } };
+  const state = await readOpsSwitches(broken);
+  assert.equal(state.readFailed, true);
+  for (const name of Object.keys(OPS_SWITCHES)) assert.equal(state.switches[name].on, false, name + ': a failed read opens nothing');
+  const single = await opsState(broken, 'customer_accounts');
+  assert.equal(single.on, false);
+  assert.equal(single.readFailed, true);
+});
+
+test('the write endpoint refuses anything that is not a confirmed allowlisted boolean change set', async () => {
+  const { db, env } = boot();
+  const session = await adminSession(env);
+  const rejected = [
+    ['no confirmation', { changes: { online_payment: true } }],
+    ['confirmation is not the boolean true', { changes: { online_payment: true }, confirm: 'yes' }],
+    ['no capability named', { changes: {}, confirm: true }],
+    ['unknown capability', { changes: { launch_missiles: true }, confirm: true }],
+    ['value is not a boolean', { changes: { online_payment: 'true' }, confirm: true }],
+    ['extra top level field', { changes: { online_payment: true }, confirm: true, mode: 'full_site' }],
+    ['changes is not an object', { changes: ['online_payment'], confirm: true }],
+    ['more capabilities than exist', { changes: Object.fromEntries([...OPS_PANEL_NAMES, 'extra'].map((name) => [name, true])), confirm: true }]
+  ];
+  for (const [label, body] of rejected) {
+    assert.equal((await putOps(env, session, body)).status, 400, label + ' must be refused');
+  }
+  assert.deepEqual(auditRows(db), [], 'a refused request writes nothing and audits nothing');
+  for (const key of Object.values(OPS_SWITCHES)) {
+    assert.equal(settingValue(db, key), 'false', key + ': stays closed after a refused request');
+  }
+  assert.equal((await call(env, '/api/admin/ops', {})).status, 401, 'the control surface is admin-only');
+  assert.equal((await putOps(env, session, { changes: { online_payment: true }, confirm: true })).status, 200);
+  assert.equal((await putOps(env, session, { changes: { customer_accounts: true }, confirm: true })).status, 200,
+    'the same request from an allowed Origin passes the ordinary admin guards');
+});
+
+test('an accepted change writes the row, audits the capability name and reports the transition', async () => {
+  const { db, env } = boot();
+  const session = await adminSession(env);
+  const first = await putOps(env, session, { changes: { customer_accounts: true, online_payment: true }, confirm: true });
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.payload.applied.map((item) => [item.name, item.previousOn, item.on, item.changed]), [
+    ['customer_accounts', false, true, true], ['online_payment', false, true, true]
+  ]);
+  assert.equal(settingValue(db, OPS_SWITCHES.customer_accounts), 'true');
+  assert.equal(settingValue(db, OPS_SWITCHES.online_payment), 'true');
+  assert.equal(rows(await getOps(env, session)).customer_accounts.on, true, 'the read-back is the stored state, not the request');
+  const again = await putOps(env, session, { changes: { customer_accounts: true }, confirm: true });
+  assert.deepEqual(again.payload.applied, [{ name: 'customer_accounts', setting: OPS_SWITCHES.customer_accounts, on: true, previousOn: true, changed: false }],
+    're-sending the stored value is accepted and reported as no change');
+  await putOps(env, session, { changes: { customer_accounts: false }, confirm: true });
+  assert.deepEqual(auditRows(db).map((row) => [row.action, row.entity_type, row.entity_id].join('/')), [
+    'ops.update/settings/customer_accounts', 'ops.update/settings/online_payment',
+    'ops.update/settings/customer_accounts', 'ops.update/settings/customer_accounts'
+  ]);
+});
+
+test('the environment ceiling still decides: a switched-on account surface with no flag stays invisible', async () => {
+  const { env } = boot({ switches: ['customer_accounts', 'customer_registration'] });
+  assert.equal((await call(env, '/api/customer/config', {})).status, 404,
+    'without CUSTOMER_AUTH_ENABLED there is no customer surface, switch or not');
+  assert.equal((await call(env, '/account/', {})).status, 404);
+});
+
+test('a closed switch is enforced in the API and takes effect on the very next request', async () => {
+  const { db, env } = boot({ flags: true });
+  for (const path of ['/api/customer/config', '/api/customer/me', '/api/customer/sessions']) {
+    assert.equal((await call(env, path, {})).status, 404, path + ': closed capability answers like a route that does not exist');
+  }
+  assert.equal((await call(env, '/api/customer/register', { method: 'POST', body: { email: 'owner@example.test' } })).status, 404);
+  assert.equal((await call(env, '/api/customer/login', { method: 'POST', body: { email: 'owner@example.test' } })).status, 404);
+  assert.equal((await call(env, '/account/', {})).status, 404, 'the account documents are gated too, not only the JSON');
+  openOps(db, 'customer_accounts');
+  const opened = await call(env, '/api/customer/config', {});
+  assert.equal(opened.status, 200, 'the stored switch opens the surface with no environment change at all');
+  assert.equal(opened.payload.registrationEnabled, false, 'accounts are open, registration stays its own switch');
+  assert.equal((await call(env, '/account/', {})).status, 200);
+  closeOps(db, 'customer_accounts');
+  assert.equal((await call(env, '/api/customer/config', {})).status, 404, 'disabling reaches the API immediately');
+  assert.equal((await call(env, '/account/', {})).status, 404);
+});
+
+test('opening one capability never opens another', async () => {
+  const { db, env } = boot({ flags: true, switches: ['customer_accounts'] });
+  const session = await adminSession(env);
+  assert.equal(rows(await getOps(env, session)).customer_accounts.on, true);
+  const register = await call(env, '/api/customer/register', { method: 'POST', body: {} });
+  assert.equal(register.status, 404, 'registration is closed by its own switch even though accounts are open');
+  assert.equal((await call(env, '/api/public/test-payments', { method: 'POST', body: { productSlug: 'lot-1' }, origin: localOrigin, ip: null })).status, 404,
+    'the payment switch is separate from the account switch');
+  assert.equal((await call(env, '/api/admin/auction/lots/lot-1/settlements', { method: 'POST', body: {}, session })).status, 409,
+    'settlement keeps its own switch');
+  openOps(db, 'customer_registration');
+  assert.notEqual((await call(env, '/api/customer/register', { method: 'POST', body: {} })).status, 404,
+    'with its own switch open the route answers on its input instead of hiding');
+});
+
+test('auction participation gates what a customer writes and never what anyone reads', async () => {
+  const { db, env, now } = boot({ flags: true, switches: ['customer_accounts'], siteMode: 'full_site' });
+  const session = await adminSession(env);
+  assert.equal((await call(env, '/api/admin/auction/lots/lot-1', { session })).status, 200,
+    'reading a lot works while participation is closed');
+  const identity = await customerIdentity(env, db, now);
+  assert.equal((await call(env, '/api/customer/auction/lots/lot-1/join', { method: 'POST', identity })).status, 404);
+  assert.equal((await call(env, '/api/customer/auction/lots/lot-1/bids', {
+    method: 'POST', identity, body: { amountToman: 15_000_000, idempotencyKey: 'a'.repeat(20) }
+  })).status, 404);
+  assert.equal((await call(env, '/api/customer/auction/positions', { identity })).status, 200,
+    'a customer keeps reading their own positions, which is where money owed is reported');
+  openOps(db, 'auction_participation');
+  assert.notEqual((await call(env, '/api/customer/auction/lots/lot-1/join', { method: 'POST', identity })).status, 404,
+    'with participation open the route answers on its own merits');
+});
+
+test('purchase and settlement refuses money writes with a reason while reads stay open', async () => {
+  const { db, env } = boot({ flags: true, switches: ['customer_accounts', 'auction_participation'], siteMode: 'full_site' });
+  const session = await adminSession(env);
+  for (const path of ['settlements', 'reconcile', 'captures', 'refunds', 'decision']) {
+    const refused = await call(env, '/api/admin/auction/lots/lot-1/' + path, { method: 'POST', body: {}, session });
+    assert.equal(refused.status, 409, path + ' is refused by the settlement switch');
+    assert.match(String(refused.payload.error), /operations panel/, path + ' names where the control lives');
+  }
+  assert.equal((await call(env, '/api/admin/auction/lots/lot-1', { session })).status, 200, 'the Owner can still read the lot');
+  assert.equal((await call(env, '/api/admin/auction/tariffs', { session })).status, 200, 'tariff reading is unaffected');
+  assert.equal((await call(env, '/api/admin/orders', { session })).status, 200, 'order reading is unaffected');
+  const scheduling = await call(env, '/api/admin/auction/lots/lot-1/open', { method: 'POST', session });
+  assert.equal(scheduling.status, 409, 'this lot has no published fee rules, so opening it fails on that');
+  assert.doesNotMatch(String(scheduling.payload.error), /operations panel/,
+    'scheduling a lot is not a settlement action, so the switch never speaks for it');
+  openOps(db, 'purchase_settlement');
+  assert.notEqual((await call(env, '/api/admin/auction/lots/lot-1/settlements', { method: 'POST', body: {}, session })).status, 409,
+    'with settlement open the route answers on its input instead of on the switch');
+});
+
+test('the payment switch gates both simulator routes on top of its environment ceiling', async () => {
+  const { db, env } = boot({ flags: true });
+  const payment = { method: 'POST', body: { productSlug: 'lot-1' }, origin: localOrigin, ip: null };
+  assert.equal((await call(env, '/api/public/test-payments', payment)).status, 404, 'a closed payment switch hides the route');
+  assert.equal((await call(env, '/api/public/test-payments/order-1234567890/complete', { ...payment, body: {} })).status, 404);
+  openOps(db, 'online_payment');
+  assert.equal((await call(env, '/api/public/test-payments', payment)).status, 403,
+    'both layers open: the request now fails on the missing public CSRF token rather than being hidden');
+  assert.equal((await call({ ...env, LOCAL_PAYMENT_SIMULATOR: undefined }, '/api/public/test-payments', payment)).status, 404,
+    'the environment ceiling still closes it even with the switch open');
+});
+
+test('public site visibility is the same stored key the site-mode endpoint writes', async () => {
+  const { db, env } = boot({ flags: true });
+  const session = await adminSession(env);
+  const opened = await putOps(env, session, { changes: { public_site: true }, confirm: true });
+  assert.equal(opened.status, 200);
+  assert.deepEqual(opened.payload.applied, [{ name: 'public_site', setting: 'site_mode', on: true, previousOn: false, changed: true }]);
+  assert.equal(settingValue(db, 'site_mode'), 'full_site');
+  assert.equal((await call(env, '/api/admin/site-mode', { session })).payload.mode, 'full_site', 'one key, one truth');
+  assert.deepEqual(auditRows(db).map((row) => row.action), ['site_mode.update'], 'the shared write path keeps the existing audit action');
+  assert.equal(settingValue(db, OPS_SWITCHES.customer_accounts), 'false', 'opening the shop opens no other capability');
+  // The catalog stays a 200 with an empty list by design: the Pages edge worker reads the mode from /api/public/status
+  // and the shipped bundle renders the notice, so the API never turns into a second, different gate.
+  const open = await call(env, '/api/public/products', {});
+  assert.equal(open.status, 200);
+  assert.equal(open.payload.catalogOpen, true, 'the shop is open to visitors');
+  assert.equal(open.payload.products.length, 1);
+  assert.equal((await call(env, '/api/public/status', {})).payload.siteMode, 'full_site');
+  assert.equal((await putOps(env, session, { changes: { public_site: false }, confirm: true })).payload.applied[0].changed, true);
+  assert.equal(settingValue(db, 'site_mode'), 'coming_soon');
+  const closed = await call(env, '/api/public/products', {});
+  assert.equal(closed.status, 200);
+  assert.equal(closed.payload.catalogOpen, false, 'closing it takes effect on the next request');
+  assert.deepEqual(closed.payload.products, [], 'and a closed shop hands the visitor nothing');
+  assert.equal((await call(env, '/api/public/status', {})).payload.catalogOpen, false, 'the edge gate reads the same stored row');
+  const notice = await call(env, '/api/public/site', {});
+  assert.equal(notice.payload.siteMode, 'coming_soon');
+  assert.deepEqual(notice.payload.products, [], 'a closed site answers the aggregate endpoint with nothing to render');
+  assert.deepEqual(notice.payload.settings, {}, 'including the owner contact settings behind the gate');
+});
+
+test('a switch keeps its value across a restart because it is data, not a variable', async () => {
+  const { db, env } = boot({ flags: true, switches: ['customer_accounts'] });
+  assert.equal(Object.keys(env).some((key) => key.startsWith('ops_')), false, 'no switch may live in the environment');
+  const rebuilt = { ...env, DB: createSqliteD1(db) };
+  const state = await getOps(rebuilt, await adminSession(rebuilt));
+  assert.equal(rows(state).customer_accounts.on, true, 'a new Worker instance over the same database reads the same switch');
+  assert.equal(rows(state).customer_registration.on, false, 'and only that switch');
+});
+
+test('audit records name only the control, never the request, an address or a secret', async () => {
+  const { db, env } = boot({ flags: true, switches: ['customer_accounts'] });
+  const session = await adminSession(env);
+  await putOps(env, session, { changes: { customer_registration: true, online_payment: true }, confirm: true });
+  await call(env, '/api/customer/register', { method: 'POST', body: { email: 'someone@example.test', password: 'AnotherLongPassphrase1' } });
+  const recorded = JSON.stringify(auditRows(db));
+  for (const row of auditRows(db)) {
+    assert.ok(row.entity_id === null || /^[A-Za-z0-9_-]{1,80}$/.test(String(row.entity_id)), 'entity ids stay opaque identifiers');
+  }
+  assert.equal(recorded.includes('example.test'), false, 'no address is recorded');
+  assert.equal(recorded.includes('AnotherLongPassphrase1'), false, 'no credential is recorded');
+  assert.equal(recorded.includes('someone'), false);
+  assert.deepEqual(auditRows(db).map((row) => row.action), ['ops.update', 'ops.update']);
+});
+
+test('the admin panel offers the seven controls and reads their state from the backend', async () => {
+  const html = await readFile(new URL('../worker/_public/admin/index.html', import.meta.url), 'utf8');
+  const script = await readFile(new URL('../worker/_public/admin/admin.js', import.meta.url), 'utf8');
+  const css = await readFile(new URL('../worker/_public/admin/admin.css', import.meta.url), 'utf8');
+  assert.match(html, /id="nav-ops"[^>]*aria-controls="panel-ops"[^>]*data-tab="ops"/, 'the tab and panel must stay paired');
+  assert.match(html, /<section class="page-panel" id="panel-ops" role="tabpanel" aria-labelledby="nav-ops" hidden>/);
+  for (const id of ['ops-rows', 'ops-status', 'ops-table-wrap', 'ops-empty', 'apply-ops', 'refresh-ops', 'ops-readiness', 'ops-notes', 'ops-saved-note']) {
+    assert.ok(html.includes(`id="${id}"`), 'the panel needs #' + id);
+  }
+  assert.equal((html.match(/<style\b|onclick=|onchange=/g) || []).length, 0, 'no inline style or handler: the admin CSP stays strict');
+  assert.match(script, /if \(selectedName === 'ops'\) loadAdminOps\(\);/, 'the state is loaded from the server when the tab opens');
+  assert.match(script, /api\('\/api\/admin\/ops', \{ method: 'PUT', body: \{ changes: changes, confirm: true \} \}\)/);
+  assert.match(script, /window\.confirm\(/, 'applying a switch is confirmed, like switching the site mode is');
+  assert.equal(script.includes('localStorage'), false, 'operational state is never kept in the browser');
+  // Browser-verified on 2026-12-23 (real headless Chrome, API payloads captured from this Worker) and pinned here so
+  // the proof survives the throwaway probe: the readiness summary may only count a switch the Owner left on, and the
+  // card grid must be able to shrink so the table scrolls inside its own wrapper instead of widening the page.
+  assert.match(script, /if \(row\.on\) blocked \+= 1;/, 'a closed switch is never reported as blocked by its environment');
+  assert.match(script, /adminSiteModeCache = null;/, 'changing public visibility invalidates the site-mode tab cache');
+  assert.equal((script.match(/selectedName === 'ops'/g) || []).length, 1, 'the ops tab loads only the ops endpoint');
+  for (const name of OPS_PANEL_NAMES) assert.ok(script.includes(name + ':'), name + ' needs a Persian label in the panel');
+  assert.match(css, /#panel-ops \.ops-pill/, 'the control states are styled');
+  assert.match(css, /#panel-ops \.settings-grid>\*\{min-width:0\}/, 'the panel cards must shrink below their content width on a phone');
+  assert.match(css, /#panel-ops \.ops-table\{min-width:620px\}/, 'the table keeps a readable width and scrolls in .table-wrap');
+});
+
+test('setOps refuses an unknown capability so a test cannot invent a switch', () => {
+  const { db } = boot();
+  assert.throws(() => setOps(db, 'ops_that_does_not_exist', 'true'), /Unknown operational capability/);
+});

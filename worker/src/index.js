@@ -10,7 +10,8 @@ import {
 import { getGatewayAdapter, listGatewayAdapters } from './gateways/registry.js';
 import { handleCustomer, CUSTOMER_TERMS_VERSION, publishedTermsVersion, customerGuards } from './customer-auth.js';
 import { handleAdminAuction, handleCustomerAuction, publicLotDisclosure } from './auction-api.js';
-import { customerSurfaceLive } from './customer-flags.js';
+import { customerAuthEnabled, customerEmailEnabled, customerSurfaceLive, flagOn } from './customer-flags.js';
+import { OPS_PANEL_NAMES, opsState, readOpsSwitches, requireOpsEnabled, validateOpsRequest, writeOpsSwitch } from './ops-switches.js';
 import { drainCustomerEmailOutbox, EMAIL_OUTBOX_POLICY, readEmailDrainSummary, summarizeCustomerEmailOutbox } from './customer-email.js';
 import { simulatorAdapter } from './gateways/simulator.js';
 import { toPublicProduct } from './public-catalog.js';
@@ -357,6 +358,7 @@ function requireLocalSimulator(request, env) {
 
 async function createTestPayment(request, env) {
   requireLocalSimulator(request, env);
+  await requireOpsEnabled(env, 'online_payment');
   await consumePublicCsrf(request, env);
   const body = await readJson(request, 4 * 1024);
   const slug = typeof body.productSlug === 'string' ? body.productSlug : '';
@@ -379,6 +381,7 @@ async function createTestPayment(request, env) {
 
 async function completeTestPayment(request, env, orderId) {
   requireLocalSimulator(request, env);
+  await requireOpsEnabled(env, 'online_payment');
   await consumePublicCsrf(request, env);
   const body = await readJson(request, 4 * 1024);
   const callback = simulatorAdapter.parseCallback(body);
@@ -674,13 +677,31 @@ async function handleAdmin(request, env, url, session) {
   }
   if (method === 'PUT' && path === '/api/admin/site-mode') {
     const body = validateSiteModeRequest(await readJson(request));
-    const before = await readSiteMode(env);
-    const now = Date.now();
-    await env.DB.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at')
-      .bind('site_mode', body.mode, now).run();
-    await auditAction(env, 'site_mode.update', 'settings', body.mode);
-    const after = await readSiteMode(env);
-    return json(Object.assign(siteModePayload(after), { previousMode: before.mode, changed: before.mode !== after.mode }));
+    return json(await applySiteMode(env, body.mode));
+  }
+  // Phase P1 — the operational control surface. Seven capabilities, each independently switchable by the Owner from
+  // stored data rather than from an environment variable, so a change survives a deploy, a restart and a Worker
+  // rollback, and so one capability can be closed without touching its neighbours. Reads are ungated: the panel must
+  // always show the true state, including the state the Owner cannot currently reach.
+  if (method === 'GET' && path === '/api/admin/ops') return json(await opsCapabilities(env));
+  if (method === 'PUT' && path === '/api/admin/ops') {
+    const body = validateOpsRequest(await readJson(request));
+    const applied = [];
+    for (const name of OPS_PANEL_NAMES) {
+      if (!Object.prototype.hasOwnProperty.call(body.changes, name)) continue;
+      if (name === 'public_site') {
+        // Deliberately the same write as /api/admin/site-mode: one stored key, one validator, one audit action. The
+        // operations panel is a second door into the same room, not a second room.
+        const mode = body.changes[name] ? 'full_site' : 'coming_soon';
+        const result = await applySiteMode(env, mode);
+        applied.push({ name, setting: 'site_mode', on: body.changes[name], previousOn: result.previousMode === 'full_site', changed: result.changed });
+        continue;
+      }
+      const result = await writeOpsSwitch(env, name, body.changes[name]);
+      await auditAction(env, 'ops.update', 'settings', name);
+      applied.push({ name, setting: 'ops_' + name, on: result.on, previousOn: result.previousOn, changed: result.changed });
+    }
+    return json({ applied, capabilities: (await opsCapabilities(env)).capabilities });
   }
   // Bilingual Terms of Service. Editing and publishing are separate, explicit actions: the draft lives in
   // site_settings and can be saved as often as the owner likes without touching what customers see; publishing
@@ -1110,6 +1131,77 @@ function siteModePayload(state) {
   return { mode: state.mode, stored: state.stored, unrecognized: state.unrecognized, updatedAt: state.updatedAt };
 }
 
+// The one write path for 'site_mode'. Both the site-mode endpoint and the operations panel go through it, so the
+// ordering of read-before/read-after/audit stays identical whichever door the Owner uses and the two can never drift
+// into recording the same change differently.
+async function applySiteMode(env, mode, now = Date.now()) {
+  const before = await readSiteMode(env);
+  await env.DB.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at')
+    .bind('site_mode', mode, now).run();
+  await auditAction(env, 'site_mode.update', 'settings', mode);
+  const after = await readSiteMode(env);
+  return Object.assign(siteModePayload(after), { previousMode: before.mode, changed: before.mode !== after.mode });
+}
+
+// The seven operational capabilities as the panel sees them. Two independent facts per capability: whether the Owner
+// has switched it on (stored data, changed here) and whether the environment could serve it at all (the
+// customer-flags ceiling and the secrets beside it). Reporting both is what stops a half-configured environment from
+// looking like an enabled capability, and `envGaps` names only variable names — never values.
+const OPS_FULFILMENT_GAP = 'ORDER_FULFILMENT_SURFACE_NOT_IMPLEMENTED';
+const OPS_PAYMENT_GAPS = ['LOCAL_PAYMENT_SIMULATOR', 'LIVE_GATEWAY_DOCUMENTATION_UNVERIFIED'];
+
+function opsEnvReadiness(env, name) {
+  if (name === 'public_site') return { envReady: true, envGaps: [] };
+  if (name === 'customer_accounts') {
+    const gaps = [];
+    if (!customerAuthEnabled(env)) gaps.push('CUSTOMER_AUTH_ENABLED');
+    if (typeof env.HASH_KEY !== 'string' || env.HASH_KEY.length < 32) gaps.push('HASH_KEY');
+    if (typeof env.CUSTOMER_PASSWORD_PEPPER !== 'string' || env.CUSTOMER_PASSWORD_PEPPER.length < 32) gaps.push('CUSTOMER_PASSWORD_PEPPER');
+    return { envReady: gaps.length === 0, envGaps: gaps };
+  }
+  if (name === 'customer_registration') {
+    const gaps = [];
+    if (!customerAuthEnabled(env)) gaps.push('CUSTOMER_AUTH_ENABLED');
+    if (!customerEmailEnabled(env)) gaps.push('CUSTOMER_EMAIL_ENABLED');
+    if (!flagOn(env, 'CUSTOMER_REGISTRATION_ENABLED')) gaps.push('CUSTOMER_REGISTRATION_ENABLED');
+    return { envReady: gaps.length === 0, envGaps: gaps };
+  }
+  if (name === 'auction_participation') {
+    const gaps = [];
+    if (!customerAuthEnabled(env)) gaps.push('CUSTOMER_AUTH_ENABLED');
+    if (!customerEmailEnabled(env)) gaps.push('CUSTOMER_EMAIL_ENABLED');
+    return { envReady: gaps.length === 0, envGaps: gaps };
+  }
+  if (name === 'online_payment') {
+    const gaps = [];
+    if (!flagOn(env, 'LOCAL_PAYMENT_SIMULATOR')) gaps.push(OPS_PAYMENT_GAPS[0]);
+    if (!ZIBAL_DOCS_VERIFIED) gaps.push(OPS_PAYMENT_GAPS[1]);
+    return { envReady: flagOn(env, 'LOCAL_PAYMENT_SIMULATOR') && ZIBAL_DOCS_VERIFIED, envGaps: gaps };
+  }
+  if (name === 'order_fulfillment') return { envReady: false, envGaps: [OPS_FULFILMENT_GAP] };
+  return { envReady: true, envGaps: [] };
+}
+
+async function opsCapabilities(env) {
+  const [ops, siteMode] = await Promise.all([readOpsSwitches(env), readSiteMode(env)]);
+  const publicOn = !catalogClosed(siteMode);
+  const publicReady = opsEnvReadiness(env, 'public_site');
+  const capabilities = [{
+    name: 'public_site', setting: 'site_mode', on: publicOn, stored: siteMode.stored, unrecognized: siteMode.unrecognized,
+    updatedAt: siteMode.updatedAt, implemented: true, envReady: publicReady.envReady, envGaps: publicReady.envGaps
+  }];
+  for (const name of Object.keys(ops.switches)) {
+    const state = ops.switches[name];
+    const ready = opsEnvReadiness(env, name);
+    capabilities.push({
+      name, setting: 'ops_' + name, on: state.on, stored: state.stored, unrecognized: state.unrecognized,
+      updatedAt: state.updatedAt, implemented: name !== 'order_fulfillment',
+      envReady: ready.envReady, envGaps: ready.envGaps
+    });
+  }
+  return { capabilities, readFailed: ops.readFailed, names: OPS_PANEL_NAMES.slice() };
+}
+
 async function readEnamadSettings(env) {
   const row = await env.DB.prepare('SELECT setting_value FROM site_settings WHERE setting_key = ?').bind('enamad_config').first();
   if (!row) return { ...ENAMAD_DEFAULT };
@@ -1272,7 +1364,11 @@ async function serveAssets(request, env) {
     // which proves AUTH and EMAIL both hold 'true' there, while account creation stays closed because
     // CUSTOMER_REGISTRATION_ENABLED is not set. A visible page therefore means an enabled service, never an open
     // signup: creating an account additionally needs that third flag, enforced by the API itself.
-    if (!customerSurfaceLive(env)) return json({ error: 'Not found' }, 404);
+    // Since Phase P1 a third condition applies, and it is the one the Owner controls without a redeploy: the
+    // customer_accounts switch must be on. This tightens production on purpose. Where the flags already hold 'true'
+    // but migration 0016 has not been applied and switched, these documents answer 404 until the Owner opens the
+    // capability from the operations panel — an absent row means off, exactly as it does anywhere else.
+    if (!customerSurfaceLive(env) || !(await opsState(env, 'customer_accounts')).on) return json({ error: 'Not found' }, 404);
     // Route table maps each account URL to the single document that renders it. The token-bearing views stay on
     // their own document so a one-time link token can only ever reach the script that consumes it, and the entry
     // and dashboard documents never see a token in the URL at all. Every value is the clean URL the asset layer

@@ -3,7 +3,7 @@ const ACTIONS = new Set([
   'admin.totp.change', 'admin.recovery.regenerate', 'admin.session.logout_all',
   'admin.security.failed', 'admin.security.throttled',
   'product.create', 'product.update', 'product.hide', 'product.delete',
-  'page.update', 'settings.update', 'content.update', 'site_mode.update', 'gateway.update', 'entry.status.update', 'entry.delete',
+  'page.update', 'settings.update', 'content.update', 'site_mode.update', 'ops.update', 'gateway.update', 'entry.status.update', 'entry.delete',
   'terms.draft.update', 'terms.publish', 'terms.restore',
   'auction.tariff.publish', 'auction.tariff.retire', 'auction.lot.configure', 'auction.lot.open', 'auction.lot.close',
   'auction.decision.record', 'auction.settlement.compute', 'auction.settlement.reconcile', 'auction.capture.record',
