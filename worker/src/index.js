@@ -1168,7 +1168,12 @@ async function handleApi(request, env) {
   }
   const isPublic = path.startsWith('/api/public/');
   if (isPublic) return withCors(await handlePublic(request, env, url), request, env);
-  if (path.startsWith('/api/customer/auction/')) return await handleCustomerAuction(request, env, url, customerGuards);
+  if (path.startsWith('/api/customer/auction/')) {
+    // The signed-in auction surface answers the same questions the public catalog does — which lots are running, what
+    // their tariff is, who is leading — so it is gated by the same mode. The mode is read here, once, and handed down:
+    // a customer session is not a reason to disclose an auction the store is not showing.
+    return await handleCustomerAuction(request, env, url, customerGuards, { catalogClosed: catalogClosed(await readSiteMode(env)) });
+  }
   if (path.startsWith('/api/customer/')) return await handleCustomer(request, env, url);
   if (!path.startsWith('/api/')) return json({ error: 'Not found' }, 404);
   const session = await getAdminSession(request, env);

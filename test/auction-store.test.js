@@ -324,3 +324,103 @@ test('reconciliation reads the ledger against the stored settlement and refuses 
     'a settlement record that does not reproduce from its own inputs must be reported, not trusted');
   assert.equal(winner.buyerPayableToman, 18_300_000n);
 });
+
+// Defect 1: 0013 refused to revive only a void or withdrawn bid, so a demotion plus a revival in one batch could hand
+// the running to a bidder who never raised, and a proposal could be left pointing at a bid that no longer exists.
+test('a bid that left the running cannot be put back into it, and a proposal stays attached to its leader bid', async () => {
+  const { db, env } = await harness();
+  await enter(env, 'alice');
+  await enter(env, 'bob');
+  await placeBid(env, { productId: 'lot-1', customerId: 'alice', amountToman: HAMMER_TOMAN }, { now: START });
+  await placeBid(env, { productId: 'lot-1', customerId: 'bob', amountToman: HAMMER_TOMAN + 1_000_000 }, { now: START + 1 });
+  assert.equal((await env.DB.prepare("SELECT status FROM auction_bids WHERE customer_id = 'alice'").first()).status, 'outbid');
+
+  const swapped = await asError(() => env.DB.batch([
+    env.DB.prepare("UPDATE auction_bids SET status = 'outbid' WHERE customer_id = 'bob' AND status = 'active'"),
+    env.DB.prepare("UPDATE auction_bids SET status = 'active' WHERE customer_id = 'alice'")
+  ]));
+  assert.match(String(swapped?.message ?? ''), /cannot be made active again/i,
+    'returning an outbid bidder to the running is refused, not merely unusual');
+  assert.equal((await env.DB.prepare("SELECT status FROM auction_bids WHERE customer_id = 'alice'").first()).status, 'outbid',
+    'the refused batch left no half-applied leader swap behind');
+  assert.equal((await env.DB.prepare("SELECT status FROM auction_bids WHERE customer_id = 'bob'").first()).status, 'active',
+    'and the real leader is untouched by the attempt');
+
+  await closeAndPropose(env, { productId: 'lot-1' }, { now: START + 2 });
+  const proposed = await env.DB.prepare("SELECT proposed_bid_id, proposed_customer_id FROM auction_results WHERE product_id = 'lot-1'").first();
+  assert.equal(proposed.proposed_customer_id, 'bob', 'the proposal names the leader that existed at close');
+  const voidedLeader = await asError(() => env.DB.batch([
+    env.DB.prepare('UPDATE auction_bids SET status = ? WHERE id = ?').bind('void', proposed.proposed_bid_id)
+  ]));
+  assert.match(String(voidedLeader?.message ?? ''), /proposed auction outcome is immutable/i,
+    'the bid behind an open proposal cannot be voided out from under the owner decision');
+
+  assert.throws(() => db.prepare(`INSERT INTO auction_results(product_id, state, proposed_bid_id, proposed_customer_id,
+      proposed_amount_rial, proposed_at, revision) VALUES ('lot-1', 'awaiting_owner_decision', ?, 'alice', 999, ?, 2)`)
+    .run(proposed.proposed_bid_id, START + 3), /must be the bid it names/i,
+    'a proposal cannot claim a different bidder or amount than the bid row it points at');
+});
+
+// Defect 2 (first half): the winner's deposit is absorbed into the invoice, so the entry must say "credited" and the
+// ledger must keep exactly one capture row. A credit is not a refund and must not be booked as one.
+test('a winner deposit applied to the invoice is a credit, not a refund event', async () => {
+  const { db, env } = await harness();
+  await enter(env, 'bob');
+  await placeBid(env, { productId: 'lot-1', customerId: 'bob', amountToman: HAMMER_TOMAN }, { now: START });
+  await closeAndPropose(env, { productId: 'lot-1' }, { now: START + 1 });
+  await decideAuction(env, { productId: 'lot-1', decision: 'confirm' }, { now: START + 2 });
+  const winner = await settleParticipant(env, { productId: 'lot-1', customerId: 'bob' }, { now: START + 3 });
+  assert.equal(winner.lines.depositCreditRial, 20_000_000n, 'the whole deposit is absorbed because it is smaller than the price');
+  assert.equal(winner.refundableRial, 0n);
+
+  const state = async () => (await env.DB.prepare("SELECT deposit_status FROM auction_participation WHERE customer_id = 'bob'").first()).deposit_status;
+  assert.equal(await state(), 'credited', 'settling the winner leaves the deposit as a credit, not as money still held');
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS c FROM settlement_ledger WHERE kind = 'deposit' AND direction = 'refund'").first()).c, 0,
+    'applying a deposit to the invoice wrote no refund row');
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS c FROM settlement_ledger WHERE kind = 'deposit' AND direction = 'capture'").first()).c, 1,
+    'and the single capture row stays the whole record of the money');
+  assert.equal(winner.creditApplied, true, 'the store reports that it applied the credit, so the route can audit it');
+
+  const reconciled = await reconcileParticipant(env, { productId: 'lot-1', customerId: 'bob' });
+  assert.equal(reconciled.balanced, true, 'the credited deposit reconciles against the ledger as it stands');
+  assert.equal(reconciled.status, 'invoice-open');
+
+  const late = await asError(() => recordRefund(env, { productId: 'lot-1', customerId: 'bob', amountToman: 1_000_000, idempotencyKey: 'refund-after-credit' }, { now: START + 4 }));
+  assert.equal(late?.status, 409, 'a fully credited deposit has nothing left to hand back');
+  assert.equal(await state(), 'credited', 'and the refused refund did not rewrite the deposit state');
+
+  // The other direction: a deposit row that disagrees with the ledger is reported, not quietly reconciled away.
+  db.prepare("UPDATE auction_participation SET deposit_status = 'held' WHERE customer_id = 'bob'").run();
+  const drift = await reconcileParticipant(env, { productId: 'lot-1', customerId: 'bob' });
+  assert.equal(drift.balanced, false, 'a final invoice that absorbed the deposit cannot leave it marked as still held');
+  assert.ok(drift.issues.some((issue) => issue.code === 'DEPOSIT_CREDIT_NOT_REFLECTED'), String(drift.issues.map((issue) => issue.code)));
+  db.prepare("UPDATE auction_participation SET deposit_status = 'refunded' WHERE customer_id = 'bob'").run();
+  const worse = await reconcileParticipant(env, { productId: 'lot-1', customerId: 'bob' });
+  assert.ok(worse.issues.some((issue) => issue.code === 'DEPOSIT_CREDIT_NOT_REFLECTED'),
+    'and marking it refunded with no refund row is the same inconsistency');
+});
+
+// Defect 2 (second half): only the unabsorbed part of the deposit is refundable, so the refund bound has to follow the
+// credit rather than the raw amount captured.
+test('a partially credited deposit leaves exactly the remainder refundable', async () => {
+  const { env } = await harness({ tariff: rules({ depositToman: 30_000_000 }) });
+  await joinAuction(env, { productId: 'lot-1', customerId: 'bob' }, { now: START });
+  await recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'entry', amountToman: 500_000, idempotencyKey: 'entry-bob' }, { now: START });
+  await recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'deposit', amountToman: 30_000_000, idempotencyKey: 'dep-bob' }, { now: START });
+  await placeBid(env, { productId: 'lot-1', customerId: 'bob', amountToman: HAMMER_TOMAN }, { now: START });
+  await closeAndPropose(env, { productId: 'lot-1' }, { now: START + 1 });
+  await decideAuction(env, { productId: 'lot-1', decision: 'confirm' }, { now: START + 2 });
+  const winner = await settleParticipant(env, { productId: 'lot-1', customerId: 'bob' }, { now: START + 3 });
+  assert.equal(winner.lines.depositCreditRial, 200_000_000n, 'the deposit covers the price up to the price');
+  assert.equal(winner.refundableRial, 100_000_000n, 'the rest is the customer money again');
+  assert.equal(winner.buyerPayableRial, 3_000_000n, 'the invoice is the price minus the credit plus the buyer fee');
+  assert.equal((await env.DB.prepare("SELECT deposit_status FROM auction_participation WHERE customer_id = 'bob'").first()).deposit_status, 'credited');
+
+  const over = await asError(() => recordRefund(env, { productId: 'lot-1', customerId: 'bob', amountToman: 11_000_000, idempotencyKey: 'over-credit' }, { now: START + 4 }));
+  assert.equal(over?.status, 409, 'refunding the credited part as well would hand back money the invoice consumed');
+  const rest = await recordRefund(env, { productId: 'lot-1', customerId: 'bob', amountToman: 10_000_000, idempotencyKey: 'remainder' }, { now: START + 5 });
+  assert.equal(rest.fullyRefunded, true, 'the remainder is the whole refundable balance');
+  assert.equal((await env.DB.prepare("SELECT deposit_status FROM auction_participation WHERE customer_id = 'bob'").first()).deposit_status, 'refunded');
+  const clean = await reconcileParticipant(env, { productId: 'lot-1', customerId: 'bob' });
+  assert.equal(clean.balanced, true, String(clean.issues.map((issue) => issue.code)));
+});

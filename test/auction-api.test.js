@@ -194,6 +194,44 @@ test('a coming-soon store reveals nothing about a lot, an open store states the 
   assert.doesNotMatch(JSON.stringify(body), /example\.test|alice|bob/, 'the disclosure names no bidder');
 });
 
+// Defect 4: the public lot route honours the catalog mode, but the signed-in surface answers the same questions —
+// which lots are running, what their tariff is, who is leading — and did so even while the whole site was closed.
+// A customer session is not a reason to disclose a live auction the public site refuses to show.
+test('a closed catalog discloses no auction state through the customer surface either', async () => {
+  const site = await boot({ siteMode: 'full_site' });
+  await site.openLot();
+  const alice = await site.entered('alice');
+  assert.equal((await site.bid(alice, 10_000_000, 'lead-alice')).status, 201, 'the account can read and join the running while the catalog is open');
+  const open = await read(await site.as(alice)('/api/customer/auction/positions'));
+  assert.equal(open.positions[0].auctionState, 'open');
+  assert.equal(open.positions[0].isLeader, true, 'the open store states the live bidding to the customer');
+  assert.equal(open.positions[0].tariffId, 'tariff-test-1');
+
+  assert.equal((await site.admin('/api/admin/site-mode', { method: 'PUT', body: { mode: 'coming_soon', confirm: true } })).status, 200);
+  for (const path of ['/api/customer/auction/positions', '/api/customer/auction/lots',
+    '/api/customer/auction/lots/lot-1', '/api/customer/auction/lots/lot-1/settlement']) {
+    const response = await site.as(alice)(path);
+    const body = await response.text();
+    assert.equal(response.status, 404, path + ' must answer like any other hidden content while the catalog is closed');
+    assert.equal(body, '{"error":"Not found"}', path + ' carries no auction detail');
+  }
+  // Writes are held to the same line: a lot nobody may see is a lot nobody may join or bid on.
+  const bob = await site.customer('bob');
+  assert.equal((await site.as(bob)('/api/customer/auction/lots/lot-1/join', { method: 'POST' })).status, 404);
+  assert.equal((await site.bid(alice, 12_000_000, 'late-alice')).status, 404);
+  assert.equal(site.db.prepare('SELECT COUNT(*) AS n FROM auction_bids').get().n, 1, 'the refused bid wrote nothing');
+  assert.equal(site.db.prepare("SELECT COUNT(*) AS n FROM auction_participation WHERE customer_id = 'bob'").get().n, 0);
+  // A stranger gets the identical answer, before any session is considered.
+  const stranger = await site.public('/api/customer/auction/positions');
+  assert.equal(stranger.status, 404);
+  assert.equal(await stranger.text(), '{"error":"Not found"}', 'the closed surface does not even reveal that a session is missing');
+
+  // Reopening the store brings the same account's view back, so the gate is the mode and not a side effect.
+  assert.equal((await site.admin('/api/admin/site-mode', { method: 'PUT', body: { mode: 'full_site', confirm: true } })).status, 200);
+  const back = await read(await site.as(alice)('/api/customer/auction/positions'));
+  assert.equal(back.positions[0].productId, 'lot-1');
+});
+
 test('a state change without CSRF, or from a foreign origin, is refused before anything is written', async () => {
   const site = await boot();
   const noCsrf = await worker.fetch(httpRequest('/api/admin/auction/tariffs', {
@@ -434,6 +472,12 @@ test('the customer settlement view is the stored record, scoped to the pair, and
   await read(await site.admin('/api/admin/auction/lots/lot-1/close', { method: 'POST' }));
   await read(await site.admin('/api/admin/auction/lots/lot-1/decision', { method: 'POST', body: { decision: 'confirm' } }));
   await read(await site.admin('/api/admin/auction/lots/lot-1/settlements', { method: 'POST', body: { customerId: 'bob' } }));
+  const events = site.db.prepare('SELECT action FROM audit_log').all().map((row) => row.action);
+  assert.ok(events.includes('auction.deposit.credit'), 'applying the deposit to the invoice is recorded as a credit');
+  assert.equal(events.includes('auction.refund.record'), false, 'a credit is never booked as a refund the gateway did not make');
+  const credited = await read(await site.admin('/api/admin/auction/lots/lot-1'));
+  assert.equal(credited.participants.find((row) => row.customerId === 'bob').depositStatus, 'credited',
+    'the participant row agrees with the ledger after the invoice');
   const billed = await read(await site.as(bob)('/api/customer/auction/lots/lot-1/settlement'));
   assert.equal(billed.settlement.finalInvoiceIssued, true);
   assert.equal(billed.settlement.buyerPayableToman, 18_300_000, 'the customer total is the engine figure minus the credited deposit');

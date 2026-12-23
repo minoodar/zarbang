@@ -7,7 +7,7 @@ const ACTIONS = new Set([
   'terms.draft.update', 'terms.publish', 'terms.restore',
   'auction.tariff.publish', 'auction.tariff.retire', 'auction.lot.configure', 'auction.lot.open', 'auction.lot.close',
   'auction.decision.record', 'auction.settlement.compute', 'auction.settlement.reconcile', 'auction.capture.record',
-  'auction.refund.record', 'auction.join', 'auction.bid'
+  'auction.deposit.credit', 'auction.refund.record', 'auction.join', 'auction.bid'
 ]);
 const TYPES = new Set(['admin', 'product', 'page', 'settings', 'gateway', 'entry', 'session', 'terms', 'auction']);
 

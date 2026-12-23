@@ -90,7 +90,7 @@ export function noticeConfirmed(env, { productId, customerId, settlement, now = 
     template: 'auction_confirmed', customerId, lot: productId, now,
     data: {
       buyerPayableToman: settlement.buyerPayableToman,
-      depositCreditedToman: settlement.lines ? tomanOf(settlement.lines.depositRial) : 0
+      depositCreditedToman: settlement.lines ? tomanOf(settlement.lines.depositCreditRial) : 0
     },
     // The fingerprint is the settlement's own identity: an identical recomputation sends nothing, a settlement that
     // genuinely changed (a discount, a revised tariff) is a different notice.

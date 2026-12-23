@@ -443,30 +443,52 @@ export async function settleParticipant(env, { productId, customerId, discount =
       .bind(productId, customerId).first();
     must(!billed, 409, 'A final invoice was already issued for this customer in this auction');
   }
-  await env.DB.prepare(`INSERT INTO settlements(id, product_id, customer_id, participation_id, tariff_id, engine_version, stage, inputs_json, record_json, record_fingerprint, buyer_payable_rial, refundable_rial, seller_net_rial, final_invoice, created_at)
+  // The winner's deposit stops being money held and becomes money applied to the invoice, in the same write as the
+  // record that applied it. Nothing is added to the ledger: a credit moves no money, and booking it as a refund would
+  // report a payout the gateway never made.
+  const credit = settlement.lines.depositCreditRial;
+  const creditApplied = settlement.finalInvoiceIssued === true && credit != null && credit > 0n && joined.deposit_status === 'held';
+  const statements = [env.DB.prepare(`INSERT INTO settlements(id, product_id, customer_id, participation_id, tariff_id, engine_version, stage, inputs_json, record_json, record_fingerprint, buyer_payable_rial, refundable_rial, seller_net_rial, final_invoice, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(settlementId, productId, customerId, joined.id, tariff.tariffId, FEE_ENGINE_VERSION, settlement.stage,
       JSON.stringify(inputs, money()), JSON.stringify(canonical, money()), await fingerprint(settlement),
       settlement.buyerPayableRial == null ? null : Number(settlement.buyerPayableRial),
       settlement.refundableRial == null ? null : Number(settlement.refundableRial),
       settlement.sellerNetRial == null ? null : Number(settlement.sellerNetRial),
-      settlement.finalInvoiceIssued ? 1 : 0, now).run();
-  return { settlementId, ...settlement, fingerprint: stamp };
+      settlement.finalInvoiceIssued ? 1 : 0, now)];
+  if (creditApplied) statements.push(env.DB.prepare("UPDATE auction_participation SET deposit_status = 'credited', updated_at = ? WHERE id = ?").bind(now, joined.id));
+  await writeBatch(env, statements);
+  return { settlementId, creditApplied, ...settlement, fingerprint: stamp };
 }
 
 export async function recordRefund(env, { productId, customerId, amountToman, providerReference = null, idempotencyKey }, { now = Date.now() } = {}) {
   const joined = await participation(env, productId, customerId);
   must(joined, 409, 'This customer has no entry in this auction');
+  // A refund may only return money that was actually captured. An entry with no deposit, or one whose capture the
+  // Owner has not recorded yet, has nothing to hand back, and a ledger row for it would be a false payment.
+  must(joined.deposit_status !== 'none' && joined.deposit_status !== 'capture_pending', 409, 'There is no captured deposit to refund for this entry');
   const rial = BigInt(amountToman) * 10n;
-  const already = (await env.DB.prepare("SELECT COALESCE(SUM(amount_rial), 0) AS total FROM settlement_ledger WHERE product_id = ? AND customer_id = ? AND kind = 'deposit' AND direction = 'refund'")
-    .bind(productId, customerId).first()).total;
-  const fullyRefunded = BigInt(already) + rial >= BigInt(joined.deposit_rial);
+  const already = BigInt((await env.DB.prepare("SELECT COALESCE(SUM(amount_rial), 0) AS total FROM settlement_ledger WHERE product_id = ? AND customer_id = ? AND kind = 'deposit' AND direction = 'refund'")
+    .bind(productId, customerId).first()).total);
+  // Once a final invoice has absorbed part of the deposit, the settlement's own refundable figure is the ceiling, not
+  // the raw amount captured. Without this the credited part could be paid back a second time and the ledger would show
+  // more returned than the customer ever had outstanding. 0013 keeps the outer bound for every other case.
+  const invoiced = await env.DB.prepare('SELECT refundable_rial FROM settlements WHERE product_id = ? AND customer_id = ? AND final_invoice = 1 ORDER BY created_at DESC, id DESC LIMIT 1')
+    .bind(productId, customerId).first();
+  if (invoiced && invoiced.refundable_rial != null) {
+    const remaining = BigInt(invoiced.refundable_rial) - already;
+    must(rial <= remaining, 409, remaining <= 0n
+      ? 'This deposit was applied to the final invoice, so nothing is left to refund'
+      : `Only ${toToman(remaining)} toman of this deposit is still refundable after the invoice credit`);
+  }
+  const fullyRefunded = already + rial >= BigInt(invoiced?.refundable_rial ?? joined.deposit_rial);
+  const nextStatus = fullyRefunded ? 'refunded' : joined.deposit_status;
   await writeBatch(env, [
     env.DB.prepare(`INSERT INTO settlement_ledger(id, product_id, customer_id, kind, direction, amount_rial, provider_reference, idempotency_key_hash, recorded_at)
       VALUES (?, ?, ?, 'deposit', 'refund', ?, ?, ?, ?)`)
       .bind(id('led'), productId, customerId, Number(rial), providerReference, await keyHash(idempotencyKey ?? randomToken(16)), now),
     env.DB.prepare("UPDATE auction_participation SET deposit_status = ?, updated_at = ? WHERE id = ?")
-      .bind(fullyRefunded ? 'refunded' : 'held', now, joined.id)
+      .bind(nextStatus, now, joined.id)
   ]);
   return { refundedToman: amountToman, fullyRefunded };
 }
@@ -474,6 +496,7 @@ export async function recordRefund(env, { productId, customerId, amountToman, pr
 export async function reconcileParticipant(env, { productId, customerId }) {
   const stored = (await env.DB.prepare('SELECT * FROM settlements WHERE product_id = ? AND customer_id = ? ORDER BY created_at DESC, id DESC LIMIT 1').bind(productId, customerId).first());
   must(stored, 409, 'No settlement has been recorded for this customer in this auction');
+  const joined = await participation(env, productId, customerId);
   const ledger = (await env.DB.prepare('SELECT * FROM settlement_ledger WHERE product_id = ? AND customer_id = ?').bind(productId, customerId).all()).results;
   const inputs = JSON.parse(stored.inputs_json);
   const recomputed = computeSettlement({
@@ -486,7 +509,26 @@ export async function reconcileParticipant(env, { productId, customerId }) {
     || JSON.stringify(JSON.parse(JSON.stringify(recomputed, money())), money()) !== stored.record_json) {
     throw new HttpError(500, 'Recorded settlement does not match its inputs');
   }
-  return reconcileSettlement({ settlement: recomputed, transactions: ledger.map((row) => ({ id: row.id, kind: row.kind, direction: row.direction, rial: row.amount_rial })) });
+  const result = reconcileSettlement({ settlement: recomputed, transactions: ledger.map((row) => ({ id: row.id, kind: row.kind, direction: row.direction, rial: row.amount_rial })) });
+  // The ledger alone cannot say whether the deposit row agrees with the invoice: a winner whose deposit was applied
+  // still shows a single capture, and the only wrong answer is that the money is "held" or "refunded". Reconciliation
+  // reports that disagreement rather than returning a clean balance for a pair that contradicts itself.
+  const credit = recomputed.lines.depositCreditRial;
+  if (!recomputed.finalInvoiceIssued || credit == null || credit === 0n) return result;
+  const owed = recomputed.refundableRial ?? 0n;
+  const refunded = ledger.filter((row) => row.kind === 'deposit' && row.direction === 'refund')
+    .reduce((sum, row) => sum + BigInt(row.amount_rial), 0n);
+  const expected = owed > 0n && refunded >= owed ? 'refunded' : 'credited';
+  const actual = joined ? joined.deposit_status : null;
+  if (actual === expected) return result;
+  return Object.freeze({
+    ...result,
+    balanced: false,
+    issues: Object.freeze([...result.issues, {
+      code: 'DEPOSIT_CREDIT_NOT_REFLECTED', creditRial: credit, refundedRial: refunded,
+      depositStatus: actual, expectedStatus: expected
+    }])
+  });
 }
 
 export async function auctionSnapshot(env, productId, { now = Date.now() } = {}) {

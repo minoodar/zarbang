@@ -616,3 +616,59 @@ test('a failed outbox read reports the failure, empties the table, and retries o
   assert.equal(panel.rows.children.length, 0);
   assert.equal(panel.requests.filter((request) => request.url === '/api/admin/email-outbox').length, 3);
 });
+
+// The admin panel has no CSS nesting by design, so a rule block opened inside another one means every later rule is
+// silently scoped and stops applying. That is exactly what happened once: an unterminated @media swallowed the whole
+// auction section, and the panel overflowed narrow viewports while the CSS looked correct in the file.
+test('admin.css opens and closes every block so later rules stay top-level', async () => {
+  const css = await readFile(new URL('../worker/_public/admin/admin.css', import.meta.url), 'utf8');
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const lines = withoutComments.split(/\r?\n/);
+  let depth = 0;
+  const nested = [];
+  lines.forEach((line, index) => {
+    const before = depth;
+    let quote = '';
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (quote) { if (ch === quote) quote = ''; continue; }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') depth = Math.max(0, depth - 1);
+    }
+    if (before > 1 || depth > 1) nested.push(index + 1);
+  });
+  assert.deepEqual(nested, [], 'admin.css must never keep a rule open across lines (offending lines: ' + nested.slice(0, 6).join(', ') + ')');
+  assert.equal(depth, 0, 'every block in admin.css must be closed by the end of the file');
+
+  // The rules the 390px layout depends on, proven to exist as their own top-level declarations.
+  for (const rule of [
+    '#panel-auction .auction-layout{grid-template-columns:repeat(2,minmax(0,1fr))}',
+    '@media(max-width:1000px){#panel-auction .auction-layout{grid-template-columns:minmax(0,1fr)}',
+    '#panel-auction .form-actions{flex-wrap:wrap',
+    '#panel-terms .settings-grid>*{min-width:0}'
+  ]) {
+    assert.equal(withoutComments.includes(rule), true, 'admin.css must apply ' + rule + ' as a rule of its own');
+  }
+});
+
+// A screen-reader-only column label lives inside a <th> of a table that scrolls sideways. That helper box is
+// position:absolute, and a scroll container clips an absolutely positioned descendant only when the container is the
+// descendant's containing block. Nothing above the table was positioned, so each box escaped its own horizontal
+// scrollbar and widened the document instead: measured in real Chrome at 768px, the products table added 70px and the
+// entries table 205px of horizontal document overflow while no element looked misplaced on screen. Declaring the
+// wrapper positioned is what keeps that overflow inside the scroller.
+test('admin.css makes each scrollable table wrapper the containing block for absolute helper boxes', async () => {
+  const css = await readFile(new URL('../worker/_public/admin/admin.css', import.meta.url), 'utf8');
+  const html = await readFile(new URL('../worker/_public/admin/index.html', import.meta.url), 'utf8');
+  const block = css.split('}').find((chunk) => chunk.includes('.table-wrap{'));
+  assert.equal(block !== undefined, true, 'admin.css must keep the shared .table-wrap rule');
+  const declarations = block.slice(block.indexOf('{') + 1);
+  assert.equal(declarations.includes('overflow-x:auto'), true, 'the table wrapper must stay the element that scrolls sideways');
+  assert.equal(declarations.includes('position:relative'), true, 'the table wrapper must be a containing block so an absolute helper box cannot escape its scrollbar');
+
+  // Without this half the assertion above would be vacuous: no table header may carry a helper box the wrapper has to
+  // contain, in which case the rule would be pinning a layout property nothing uses.
+  const helpersInHeaders = (html.match(/class="visually-hidden">[^<]*<\/span><\/th>/g) || []).length;
+  assert.equal(helpersInHeaders >= 5, true, 'the shipped tables must still hold their screen-reader column labels (found ' + helpersInHeaders + ')');
+});

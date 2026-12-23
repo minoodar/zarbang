@@ -64,7 +64,8 @@ test('repository internals are rejected by the path guard, including a renamed o
     'worker/_public/login/index.html', 'worker/_public/account/auth.html', 'worker/.dev.vars',
     'worker/wrangler.production.toml', 'test/customer-auth.test.js', 'migrations/store/0007_customer_accounts.sql',
     'worker/migrations/store/0008_customer_email_auth.sql', 'worker/migrations/store/0013_auction_cycle.sql',
-    'worker/migrations/store/0014_auction_notifications.sql', 'worker/src/auction-fees.js',
+    'worker/migrations/store/0014_auction_notifications.sql', 'worker/migrations/store/0015_bid_status_one_way.sql',
+    'worker/src/auction-fees.js',
     'docs/specs/api-1.json', 'docs/visitor-statistics.md',
     'AGENTS.md', 'README.md', 'package.json', 'package-lock.json', '.dev.vars', '.wrangler/state/x',
     'node_modules/wrangler/wrangler-dist/cli.js', 'scripts/build-pages.mjs', 'admin/index.html', 'account/auth.html'

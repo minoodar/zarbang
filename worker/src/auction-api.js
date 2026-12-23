@@ -64,7 +64,7 @@ async function translating(work) {
 
 export function handleAdminAuction(request, env, url) { return translating(() => adminAuction(request, env, url)); }
 
-export function handleCustomerAuction(request, env, url, guards) { return translating(() => customerAuction(request, env, url, guards)); }
+export function handleCustomerAuction(request, env, url, guards, options = {}) { return translating(() => customerAuction(request, env, url, guards, options)); }
 
 export function publicLotDisclosure(env, productId) { return translating(() => lotDisclosure(env, productId)); }
 
@@ -154,6 +154,9 @@ async function adminAuction(request, env, url) {
     const customerId = idField(body.customerId, 'Customer id');
     const result = await settleParticipant(env, { productId, customerId, discount });
     await audit(env, 'auction.settlement.compute', 'product', productId);
+    // Applying a deposit to an invoice moves the customer's money without moving any, so it gets its own event rather
+    // than being reported as a capture or a refund that no gateway ever performed.
+    if (result.creditApplied === true) await audit(env, 'auction.deposit.credit', 'product', productId);
     const wireBody = JSON.parse(JSON.stringify(result, wire()));
     // A computed settlement is what a customer is told: the payable invoice for the confirmed winner, and the
     // refundable balance for anyone whose deposit is owed back. Both are keyed to the record fingerprint, so an
@@ -289,7 +292,11 @@ async function lotDisclosure(env, productId) {
 
 // `guards` is customer-auth.js's own set of primitives, handed in by index.js so the auction routes authenticate,
 // verify Origin and CSRF, read the client address and throttle exactly the way the account routes do.
-async function customerAuction(request, env, url, guards) {
+// `options.catalogClosed` is the store mode index.js already read: a closed catalog hides the auction surface from a
+// signed-in customer exactly as it hides it from a stranger, and answering before the flag and session checks keeps
+// the two indistinguishable.
+async function customerAuction(request, env, url, guards, options = {}) {
+  if (options.catalogClosed === true) throw new HttpError(404, 'Not found');
   guards.requireEnabled(env);
   const method = request.method;
   const path = url.pathname.slice('/api/customer/auction'.length);

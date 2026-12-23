@@ -95,6 +95,27 @@ async function serveIndex(request, env) {
   return new Response(request.method === 'HEAD' ? null : await asset.arrayBuffer(), { status: 200, headers });
 }
 
+// The document fallback is for URLs a visitor could read, not for files. A path whose last segment carries a
+// non-document extension names an asset — an icon, a font, a stylesheet, a script — and answering it with the site
+// document serves HTML under a name whose type says otherwise. Those paths get a plain miss in both modes.
+const DOCUMENT_SUFFIXES = new Set(['.html', '.htm', '.xhtml']);
+
+function isAssetPath(pathname) {
+  const name = pathname.slice(pathname.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  if (dot < 1) return false;
+  return !DOCUMENT_SUFFIXES.has(name.slice(dot).toLowerCase());
+}
+
+function assetMiss(request) {
+  const headers = new Headers();
+  headers.set('Content-Type', 'text/plain; charset=utf-8');
+  headers.set('Cache-Control', 'no-store');
+  headers.set('X-Robots-Tag', 'noindex, follow');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  return new Response(request.method === 'HEAD' ? null : 'not found', { status: 404, headers });
+}
+
 export default {
   async fetch(request, env) {
     if (request.method !== 'GET' && request.method !== 'HEAD') return env.ASSETS.fetch(request);
@@ -107,6 +128,9 @@ export default {
       found = await env.ASSETS.fetch(request);
       // A real static file wins over the gate and over the fallback, untouched — status, headers and body as stored.
       if (isRealAsset(found)) return found;
+      // An asset-shaped path that is not in the bundle is a missing file, in either mode. The HTML the bundle returns
+      // for it is the hosting fallback, never the answer to this URL.
+      if (isAssetPath(path)) return assetMiss(request);
     }
     if ((await probeMode(env)) === CLOSED_MODE) {
       const notice = await serveNotice(request, env);

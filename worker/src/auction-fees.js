@@ -370,6 +370,10 @@ export function computeSettlement(input) {
   let refundableRial = null;
   let sellerNetRial = null;
   let finalInvoiceIssued = false;
+  // How much of the captured deposit the invoice absorbs. It is a number in the record, not an inference, because the
+  // deposit state and the ledger have to agree on it afterwards: applying a deposit to an invoice is a credit and is
+  // never booked as a refund. Null wherever the deposit's fate is still an owner decision.
+  let depositCreditRial = 0n;
 
   if (outcome.stage === 'confirmed') {
     // §6.3: price, minus the deposit already taken, plus the buyer's own fee and delivery share.
@@ -378,6 +382,7 @@ export function computeSettlement(input) {
     buyerPayableRial = hammerNet - credit + buyerFeeRial + buyerShipping;
     if (buyerPayableRial < 0n) fail('NEGATIVE_BALANCE', 'the computed buyer balance is negative');
     refundableRial = paid.depositRial - credit;
+    depositCreditRial = credit;
     sellerNetRial = hammerNet - sellerFeeRial - sellerShipping;
     finalInvoiceIssued = true;
   } else if (outcome.stage === 'proposed') {
@@ -393,6 +398,7 @@ export function computeSettlement(input) {
     sellerNetRial = null;
     // Forfeiting a deposit is a legal rule the Owner has not set, so it stays uncomputed.
     refundableRial = null;
+    depositCreditRial = null;
     pendingOwnerDecisions.push(PENDING_OWNER_DECISIONS.depositCaptureOnDefault);
   }
 
@@ -413,6 +419,7 @@ export function computeSettlement(input) {
     shippingBuyerRial: buyerShipping,
     shippingSellerRial: sellerShipping,
     discountRial,
+    depositCreditRial,
     paidAlreadyRial
   });
 

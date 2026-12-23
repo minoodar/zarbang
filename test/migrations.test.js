@@ -71,7 +71,8 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0011_product_translations.sql',
     '0012_terms_versions.sql',
     '0013_auction_cycle.sql',
-    '0014_auction_notifications.sql'
+    '0014_auction_notifications.sql',
+    '0015_bid_status_one_way.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {
@@ -314,6 +315,51 @@ test('fresh store migrations apply and create the expected schema', async () => 
       VALUES ('led-5', 'legacy-product', 'customer-bob', 'entry', 'capture', 5000000, 'k1', 16)`).run(),
       /UNIQUE constraint failed/i, 'a replayed ledger write must be refused');
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM settlement_ledger").get().n, 2, 'the rejected ledger writes must leave nothing behind');
+  } finally {
+    db.close();
+  }
+});
+
+// The repair migration has to be safe to apply to a database that already has it, and it has to be removable without
+// disturbing the rules 0013 shipped. Both halves are proven here because the file will be run against a real database
+// by the Owner, where a half-applied or irreversible change is the expensive failure.
+test('0015 applies twice unchanged and drops back to the 0013 rules alone', async () => {
+  const names = await migrationNames(storeUrl);
+  const db = new DatabaseSync(':memory:');
+  const repairTriggers = ['auction_bids_active_is_terminal', 'auction_bids_proposed_leader_immutable',
+    'auction_results_proposal_matches_bid', 'auction_results_proposal_matches_bid_update'];
+  const seed = () => {
+    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
+      VALUES ('c-1', 'c1@example.test', 'hash', 'active', 1, 1, NULL)`).run();
+    db.prepare(`INSERT INTO auction_participation(id, product_id, customer_id, tariff_id, status, deposit_status,
+      entry_fee_rial, deposit_rial, joined_at, updated_at)
+      VALUES ('part-1', 'legacy-product', 'c-1', 'tariff-2026-1', 'active', 'held', 5000000, 20000000, 1, 1)`).run();
+    db.prepare(`INSERT INTO auction_bids(id, product_id, customer_id, participation_id, amount_rial, status, placed_at)
+      VALUES ('bid-1', 'legacy-product', 'c-1', 'part-1', 200000000, 'outbid', 2)`).run();
+  };
+  try {
+    await applyMigrations(db, storeUrl, names);
+    db.prepare(`INSERT INTO products(id, slug, title, description, specs_json, artwork_key, base_price_toman,
+      entry_fee_toman, opens_at, closes_at, status, hidden, display_order, created_at, updated_at)
+      VALUES ('legacy-product', 'legacy-product', 'Legacy', 'Old copy', '[]', 'art-orbit', 100, 10, NULL, NULL, 'draft', 0, 0, 1, 1)`).run();
+    db.prepare('INSERT INTO auction_tariffs(tariff_id, rules_json, fingerprint, created_at) VALUES (?, ?, ?, 1)')
+      .run('tariff-2026-1', '{}', 'f'.repeat(64));
+    seed();
+    const before = storeSchema(db);
+    await applyMigrations(db, storeUrl, ['0015_bid_status_one_way.sql']);
+    assert.deepEqual(storeSchema(db), before, 're-applying 0015 must be a no-op');
+
+    assert.throws(() => db.prepare("UPDATE auction_bids SET status = 'active' WHERE id = 'bid-1'").run(),
+      /cannot be made active again/i, '0015 closes the revival door 0013 left open');
+    for (const name of repairTriggers) db.exec('DROP TRIGGER ' + name);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = 'auction_bids_terminal_status_immutable'").get().n, 1,
+      'the 0013 triggers must still be in place after the rollback');
+    db.prepare("UPDATE auction_bids SET status = 'active' WHERE id = 'bid-1'").run();
+    assert.equal(db.prepare("SELECT status FROM auction_bids WHERE id = 'bid-1'").get().status, 'active',
+      'removing 0015 restores exactly the behaviour 0013 had, no more');
+    db.prepare("UPDATE auction_bids SET status = 'withdrawn' WHERE id = 'bid-1'").run();
+    assert.throws(() => db.prepare("UPDATE auction_bids SET status = 'active' WHERE id = 'bid-1'").run(), /cannot be revived/i,
+      'and the 0013 rule against reviving a withdrawn bid is untouched by the rollback');
   } finally {
     db.close();
   }

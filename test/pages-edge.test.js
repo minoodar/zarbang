@@ -159,10 +159,10 @@ test('a real file is returned untouched and never costs a mode probe', async () 
 
 // The live origin answers a path that matches no file with the site document, so the gate owns that fallback as well:
 // a guessed or bookmarked URL must not hand over the catalog while the site is closed, and must not change shape
-// while it is open. Checked against /deep-link-xyz, /favicon.ico and the paths the Worker serves on the other origin,
-// because Pages has never had those paths and answers them the same way today.
+// while it is open. Checked against the paths the Worker serves on the other origin, because Pages has never had
+// those paths and answers them the same way today.
 test('an unmatched page-shaped URL follows the mode instead of leaking the published page', async () => {
-  const paths = ['/deep-link-xyz', '/favicon.ico', '/missing-file.html', '/login/', '/admin/', '/api/public/site'];
+  const paths = ['/deep-link-xyz', '/missing-file.html', '/login/', '/admin/', '/api/public/site'];
   await withEdge('https://api-fallback-closed.test', closedMode, async ({ env, request }) => {
     for (const path of paths) {
       const response = await edge.fetch(request(path), env);
@@ -181,14 +181,12 @@ test('an unmatched page-shaped URL follows the mode instead of leaking the publi
   });
 });
 
-test('the closed gate covers account, admin, terms, unknown and missing-asset paths', async () => {
+test('the closed gate covers account, admin, terms and unknown page paths', async () => {
   const paths = [
     '/account/',
     '/admin/',
     '/terms/',
-    '/deep-link-regression-2026',
-    '/missing-file-audit.js',
-    '/fonts/missing-audit.woff2'
+    '/deep-link-regression-2026'
   ];
   await withEdge('https://api-deep-closed.test', closedMode, async ({ env, request }) => {
     for (const path of paths) {
@@ -212,6 +210,28 @@ test('the closed gate covers account, admin, terms, unknown and missing-asset pa
       assert.equal(response.headers.get('X-Robots-Tag'), null, path);
     }
   });
+});
+
+// An asset-shaped URL is a file request, not a page request. The bundle fallback answers one with the site document,
+// which delivers HTML under a name that promises an icon, a font, a stylesheet or a script — a wrong type to a browser
+// and a false 200 to a crawler. Missing files stay a miss in both modes; the files that exist are proven untouched in
+// the bundle test above.
+test('a missing asset-shaped path is a plain 404, never the page document', async () => {
+  const paths = ['/favicon.ico', '/missing-file.css', '/missing-file-audit.js', '/fonts/missing-audit.woff2', '/images/absent.png', '/apple-touch-icon-precomposed.png'];
+  for (const [origin, mode, label] of [['https://api-asset-closed.test', closedMode, 'closed'], ['https://api-asset-open.test', openMode, 'open']]) {
+    await withEdge(origin, mode, async ({ env, request }) => {
+      for (const path of paths) {
+        const response = await edge.fetch(request(path), env);
+        assert.equal(response.status, 404, label + ': ' + path + ' must not be answered as though the file existed');
+        const type = response.headers.get('Content-Type') || '';
+        assert.equal(/html/i.test(type), false, label + ': ' + path + ' must not carry an HTML type: ' + type);
+        assert.match(type, /^text\/plain/, label + ': ' + path + ' is a plain miss');
+        assert.equal(await response.text(), 'not found', label + ': ' + path);
+        assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, follow', label + ': ' + path);
+        assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff', label + ': ' + path);
+      }
+    });
+  }
 });
 
 // Cloaking is the failure mode this gate could most plausibly introduce: serving a crawler a different document than
