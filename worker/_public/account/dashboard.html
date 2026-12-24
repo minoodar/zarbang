@@ -86,6 +86,49 @@
         </div>
       </section>
 
+      <!-- Fulfilment surface. Same discipline as the auction panel above: the whole section stays hidden until
+           /api/customer/fulfilment/* answers, so a closed switch or a closed ceiling shows the customer no empty
+           shell. Only this customer's own orders can arrive here — the API scopes every read by the session. -->
+      <section class="panel" id="orders-panel" aria-labelledby="orders-title" hidden>
+        <h2 id="orders-title" data-i18n="dash.orders.title">سفارش‌های من</h2>
+        <p class="sub" data-i18n="dash.orders.sub">سفارش‌هایی که مالک برای برندهٔ تأییدشدهٔ یک مزایده ساخته است، همراه با وضعیت آماده‌سازی، ارسال و تحویل.</p>
+        <ul class="lots" id="orders-list"></ul>
+        <p class="empty" id="orders-empty" hidden data-i18n="dash.orders.empty">شما هنوز سفارشی ندارید.</p>
+        <div class="lot-detail" id="order-detail" aria-live="polite" hidden></div>
+        <div class="delivery-box" id="delivery-box" hidden>
+          <p class="delivery-order" id="delivery-order" dir="auto"></p>
+          <form id="delivery-form" autocomplete="off">
+            <label><span data-i18n="dash.orders.name">نام گیرنده</span>
+              <input id="del-name" type="text" maxlength="120" dir="auto" autocomplete="name">
+            </label>
+            <label><span data-i18n="dash.orders.phone">تلفن همراه</span>
+              <input id="del-phone" type="tel" maxlength="20" dir="ltr" inputmode="tel" autocomplete="tel">
+            </label>
+            <label><span data-i18n="dash.orders.address">نشانی کامل</span>
+              <textarea id="del-address" rows="3" maxlength="500" dir="auto" autocomplete="street-address"></textarea>
+            </label>
+            <label><span data-i18n="dash.orders.postal">کد پستی</span>
+              <input id="del-postal" type="text" maxlength="20" dir="ltr" inputmode="numeric" autocomplete="postal-code">
+            </label>
+            <label><span data-i18n="dash.orders.city">شهر</span>
+              <input id="del-city" type="text" maxlength="80" dir="auto" autocomplete="address-level2">
+            </label>
+            <label><span data-i18n="dash.orders.note">یادداشت برای بسته</span>
+              <textarea id="del-note" rows="2" maxlength="300" dir="auto"></textarea>
+            </label>
+            <p class="hint" data-i18n="dash.orders.privacy">این اطلاعات فقط برای همین سفارش ذخیره می‌شود؛ در فهرست سفارش‌ها نمایش داده نمی‌شود و پس از ارسال بسته قابل تغییر نیست.</p>
+            <p class="notice-error" id="delivery-error" role="alert" hidden></p>
+            <div class="row-actions">
+              <button class="button primary narrow" id="delivery-submit" type="submit" data-i18n="dash.orders.deliverySubmit">ذخیرهٔ اطلاعات تحویل</button>
+              <button class="button quiet narrow" id="delivery-cancel" type="button" data-i18n="dash.orders.deliveryCancel">بستن</button>
+            </div>
+          </form>
+        </div>
+        <div class="row-actions">
+          <button class="button narrow" id="orders-reload" type="button" data-i18n="dash.orders.reload">به‌روزرسانی وضعیت</button>
+        </div>
+      </section>
+
       <section class="panel" aria-labelledby="sessions-title">
         <h2 id="sessions-title" data-i18n="dash.sessions.title">نشست‌های فعال</h2>
         <p class="sub" data-i18n="dash.sessions.sub">هر دستگاهی که با آن وارد شده‌اید اینجا فهرست می‌شود. با «خروج» می‌توانید یک نشست را ببندید.</p>

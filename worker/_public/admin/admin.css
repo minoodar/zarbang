@@ -357,3 +357,26 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 @media(max-width:760px){#panel-ops .ops-table{min-width:460px}}
 #panel-ops .mode-status{margin:0 0 12px;color:#a8b3c2;font-size:10.5px;line-height:1.85}
 #panel-ops .mode-since{margin:0 0 12px;color:#77808d;font-size:9.5px}
+#panel-fulfilment .settings-grid>*{min-width:0}
+#panel-fulfilment .mode-status{margin:0 0 12px;color:#a8b3c2;font-size:10.5px;line-height:1.85}
+#panel-fulfilment #fulfilment-status.is-error,#panel-fulfilment #fulfilment-detail-status.is-error{color:#f1a5a5}
+#panel-fulfilment .filters{margin-block-end:12px;flex-wrap:wrap}
+#panel-fulfilment .fulfilment-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;margin-block:14px 18px}
+#panel-fulfilment .fulfilment-facts>div{min-width:0}
+#panel-fulfilment .fulfilment-facts dt{color:#7f8895;font-size:9.5px}
+#panel-fulfilment .fulfilment-facts dd{margin:2px 0 0;color:#d2d7de;font-size:11px;overflow-wrap:anywhere}
+#panel-fulfilment .fulfilment-facts dd code{direction:ltr;font-family:monospace;font-size:10.5px;color:#c3b5f4}
+#panel-fulfilment h3{margin:18px 0 10px;font-size:12px;font-weight:500;color:#c5cad2}
+#panel-fulfilment .fulfilment-actions{display:grid;gap:10px;padding:13px;border:1px solid var(--line-soft);border-radius:11px;background:#14181f}
+#panel-fulfilment .fulfilment-actions .row-actions{flex-wrap:wrap;gap:7px;margin-block-start:2px}
+#panel-fulfilment .fulfilment-events{display:grid;gap:7px;margin:0;padding:0;list-style:none}
+#panel-fulfilment .fulfilment-events li{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;padding:9px 11px;border:1px solid var(--line-soft);border-radius:9px;background:#161a21}
+#panel-fulfilment .fulfilment-events time{margin-inline-start:auto;color:#77808d;font-size:9.5px;direction:ltr}
+#panel-fulfilment .fulfilment-events strong{font-weight:500;font-size:11px;color:#c9cdd4}
+#panel-fulfilment .fulfilment-events span{color:#8b94a1;font-size:9.5px}
+#panel-fulfilment .fulfilment-events-empty{margin:0;color:#77808d;font-size:10px}
+#panel-fulfilment .fulfilment-note{margin:10px 0 0;color:#77808d;font-size:9.5px;line-height:1.9}
+#panel-fulfilment .status-pill.shipped{border-color:#2b3a4d;color:#a9c8e8}
+#panel-fulfilment .status-pill.cancelled{border-color:#5e363b;color:#e7a0a0}
+#panel-fulfilment .fulfilment-drift{display:block;margin-block-start:4px;color:#e0c98e;font-size:9px}
+@media(max-width:760px){#panel-fulfilment .fulfilment-facts{grid-template-columns:minmax(0,1fr)}#panel-fulfilment .fulfilment-events time{margin-inline-start:0;width:100%}}

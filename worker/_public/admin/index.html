@@ -32,6 +32,7 @@
           <button class="nav-item" type="button" role="tab" id="nav-products" aria-controls="panel-products" aria-selected="false" data-tab="products"><span aria-hidden="true">◈</span> محصولات</button>
           <button class="nav-item" type="button" role="tab" id="nav-entries" aria-controls="panel-entries" aria-selected="false" data-tab="entries"><span aria-hidden="true">◎</span> شرکت‌کنندگان</button>
           <button class="nav-item" type="button" role="tab" id="nav-auction" aria-controls="panel-auction" aria-selected="false" data-tab="auction"><span aria-hidden="true">◐</span> مزایده</button>
+          <button class="nav-item" type="button" role="tab" id="nav-fulfilment" aria-controls="panel-fulfilment" aria-selected="false" data-tab="fulfilment"><span aria-hidden="true">◈</span> تحویل سفارش</button>
           <button class="nav-item" type="button" role="tab" id="nav-pages" aria-controls="panel-pages" aria-selected="false" data-tab="pages"><span aria-hidden="true">▤</span> محتوای سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-content" aria-controls="panel-content" aria-selected="false" data-tab="content"><span aria-hidden="true">✎</span> مدیریت محتوای سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-terms" aria-controls="panel-terms" aria-selected="false" data-tab="terms"><span aria-hidden="true">§</span> قوانین و شرایط</button>
@@ -200,6 +201,60 @@
               <div class="form-actions"><button class="button button-primary" type="button" id="auction-compute-settlement">محاسبهٔ تسویه</button><button class="button button-subtle" type="button" id="auction-load-settlements">تاریخچهٔ تسویهٔ این مشتری</button></div>
               <div class="auction-result" id="auction-reconcile-box" hidden></div>
               <div class="auction-result" id="auction-settlement-list"></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="page-panel" id="panel-fulfilment" role="tabpanel" aria-labelledby="nav-fulfilment" hidden>
+          <div class="page-heading"><div><p class="eyebrow">پس از تأیید برنده</p><h1>تحویل سفارش</h1><p class="muted">سفارش تنها برای برنده‌ای ساخته می‌شود که شما رسماً تأیید کرده‌اید و فقط به فاکتور نهایی همان خریدار اشاره می‌کند. این بخش هیچ مبلغی را محاسبه یا دوباره نمی‌نویسد.</p></div><button class="button button-subtle" type="button" id="refresh-fulfilment">تازه‌سازی</button></div>
+          <div class="settings-grid">
+            <section class="surface settings-card" aria-labelledby="fulfilment-list-title">
+              <div class="section-heading"><div><h2 id="fulfilment-list-title">سفارش‌های تحویل</h2><p class="muted">این فهرست هرگز نام، تلفن یا نشانی نشان نمی‌دهد؛ جزئیات تحویل فقط در کارت یک سفارش باز می‌شود.</p></div><span class="settings-icon" aria-hidden="true">◈</span></div>
+              <p class="mode-status" id="fulfilment-status" role="status" aria-live="polite">در حال خواندن…</p>
+              <div class="filters"><label><span class="visually-hidden">فیلتر وضعیت سفارش</span><select id="fulfilment-state-filter"><option value="">همهٔ وضعیت‌ها</option><option value="created">ساخت‌شده</option><option value="preparing">در حال آماده‌سازی</option><option value="shipped">ارسال‌شده</option><option value="delivered">تحویل‌شده</option><option value="cancelled">لغوشده</option></select></label></div>
+              <div class="table-wrap" id="fulfilment-table-wrap" hidden><table class="ops-table"><caption class="visually-hidden">سفارش‌های تحویل با وضعیت، وضعیت اطلاعات تحویل و مرجع حمل</caption><thead><tr><th scope="col">شناسه</th><th scope="col">اثر</th><th scope="col">وضعیت</th><th scope="col">تحویل</th><th scope="col">مرجع حمل</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="fulfilment-rows"></tbody></table></div>
+              <div class="empty-state compact" id="fulfilment-empty" hidden><strong id="fulfilment-empty-title">سفارشی ثبت نشده است</strong><p id="fulfilment-empty-note">پس از تأیید برنده در بخش مزایده، سفارش را از همین صفحه بسازید.</p></div>
+              <p class="security-hint">وضعیت‌ها فقط رو به جلو می‌روند: ساخت‌شده به آماده‌سازی، آماده‌سازی به ارسال، ارسال به تحویل؛ لغو تنها پیش از ارسال ممکن است. یک سفارش بسته یا تاریخچهٔ آن قابل ویرایش یا حذف نیست و هر تغییر در دفتر رویدادها با همان شناسه ثبت می‌شود.</p>
+            </section>
+            <section class="surface settings-card" aria-labelledby="fulfilment-detail-title" id="fulfilment-detail-card" hidden>
+              <div class="section-heading"><div><h2 id="fulfilment-detail-title">جزئیات سفارش</h2><p class="muted" id="fulfilment-detail-sub">—</p></div><button class="button button-subtle" type="button" id="fulfilment-close">بستن</button></div>
+              <p class="mode-status" id="fulfilment-detail-status" role="status" aria-live="polite">—</p>
+              <div class="fulfilment-facts" id="fulfilment-facts"></div>
+              <h3>اطلاعات تحویل</h3>
+              <form id="fulfilment-delivery-form" autocomplete="off">
+                <label>نام گیرنده<input id="ful-name" type="text" maxlength="120" dir="auto" required></label>
+                <label>تلفن همراه<input id="ful-phone" type="tel" maxlength="20" dir="ltr" inputmode="tel" autocomplete="tel" required></label>
+                <label>نشانی کامل<textarea id="ful-address" rows="3" maxlength="500" dir="auto" required></textarea></label>
+                <label>کد پستی<input id="ful-postal" type="text" maxlength="20" dir="ltr" inputmode="numeric" autocomplete="postal-code"></label>
+                <label>شهر<input id="ful-city" type="text" maxlength="80" dir="auto"></label>
+                <label>یادداشت برای بسته<textarea id="ful-note" rows="2" maxlength="300" dir="auto"></textarea></label>
+                <p class="security-hint">این اطلاعات فقط برای همین سفارش ذخیره می‌شود، در هیچ فهرستی نمایش داده نمی‌شود، به دفتر رویدادها نوشته نمی‌شود و پس از ارسال بسته قابل تغییر نیست.</p>
+                <p class="fulfilment-note" id="fulfilment-delivery-note">—</p>
+                <div class="form-actions"><button class="button button-primary" type="submit" id="ful-delivery-save">ذخیرهٔ اطلاعات تحویل</button><button class="button button-danger-outline" type="button" id="ful-delivery-erase" hidden>پاک کردن اطلاعات تحویل</button></div>
+              </form>
+              <h3>تغییر وضعیت</h3>
+              <div class="fulfilment-actions">
+                <label>شرکت حمل<input id="ful-carrier" type="text" maxlength="80" dir="auto"></label>
+                <label>کد رهگیری<input id="ful-tracking" type="text" maxlength="80" dir="ltr"></label>
+                <label>دلیل لغو<input id="ful-reason" type="text" maxlength="300" dir="auto"></label>
+                <div class="row-actions">
+                  <button class="button button-subtle" type="button" id="ful-preparing">آماده‌سازی</button>
+                  <button class="button button-primary" type="button" id="ful-ship">ثبت ارسال</button>
+                  <button class="button button-primary" type="button" id="ful-deliver">تأیید تحویل</button>
+                  <button class="button button-danger-outline" type="button" id="ful-cancel">لغو سفارش</button>
+                </div>
+                <p class="fulfilment-note" id="ful-carrier-hint">—</p>
+              </div>
+              <h3>تاریخچهٔ تغییرات</h3>
+              <ul class="fulfilment-events" id="fulfilment-events"></ul>
+              <p class="fulfilment-events-empty" id="fulfilment-events-empty" hidden>رویدادی ثبت نشده است.</p>
+            </section>
+            <section class="surface settings-card" aria-labelledby="fulfilment-new-title">
+              <div class="section-heading"><div><h2 id="fulfilment-new-title">سفارش تازه</h2><p class="muted">شناسهٔ اثر و شناسهٔ خریدارِ تأییدشده. پایگاه‌داده هر ترکیب دیگر را رد می‌کند.</p></div><span class="settings-icon" aria-hidden="true">⚑</span></div>
+              <label>شناسهٔ اثر<input id="ful-new-product" type="text" maxlength="80" dir="ltr" autocomplete="off"></label>
+              <label>شناسهٔ خریدار<input id="ful-new-customer" type="text" maxlength="80" dir="ltr" autocomplete="off"></label>
+              <div class="form-actions"><button class="button button-primary" type="button" id="ful-create">ساخت سفارش</button></div>
+              <p class="security-hint">دو راه‌بستن در خودِ پایگاه‌داده است: سفارش فقط برای برندهٔ «confirmed» ساخته می‌شود و فقط به فاکتور نهایی همان خریدار؛ برای هر اثر و خریدار نیز تنها یک سفارش وجود دارد. اگر همان سفارش دوباره درخواست شود، پاسخ همان رکورد پیشین است و رکورد تازه‌ای نوشته نمی‌شود.</p>
             </section>
           </div>
         </section>

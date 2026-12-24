@@ -16,7 +16,8 @@ const storeTables = [
   'test_payment_orders', 'setup_token_consumptions', 'admin_operation_limits',
   'customers', 'customer_sessions', 'customer_rate_limits', 'customer_audit_logs',
   'customer_email_tokens', 'customer_email_outbox', 'terms_versions',
-  'auction_tariffs', 'auction_participation', 'auction_bids', 'auction_results', 'settlements', 'settlement_ledger'
+  'auction_tariffs', 'auction_participation', 'auction_bids', 'auction_results', 'settlements', 'settlement_ledger',
+  'fulfilment_orders', 'fulfilment_delivery', 'fulfilment_events', 'fulfilment_erasure'
 ];
 const visitorTables = ['public_visitors', 'public_visitor_rate_limits'];
 
@@ -73,7 +74,9 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0013_auction_cycle.sql',
     '0014_auction_notifications.sql',
     '0015_bid_status_one_way.sql',
-    '0016_operational_switches.sql'
+    '0016_operational_switches.sql',
+    '0017_order_fulfilment.sql',
+    '0018_fulfilment_delivery_erasure.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {
@@ -361,6 +364,144 @@ test('0015 applies twice unchanged and drops back to the 0013 rules alone', asyn
     db.prepare("UPDATE auction_bids SET status = 'withdrawn' WHERE id = 'bid-1'").run();
     assert.throws(() => db.prepare("UPDATE auction_bids SET status = 'active' WHERE id = 'bid-1'").run(), /cannot be revived/i,
       'and the 0013 rule against reviving a withdrawn bid is untouched by the rollback');
+  } finally {
+    db.close();
+  }
+});
+
+// 0018 closes the one asymmetry 0017 left: fulfilment_delivery had no delete rule, so contact data could vanish
+// silently at any point in the lifecycle. Here the coupling is proven against the database rather than against the
+// store code — an unrecorded deletion, a tombstone for a live order, a tombstone with nothing behind it and a
+// rewritten or removed tombstone all have to be refused, and the order row with its event history has to survive the
+// erasure untouched. The file also has to add objects without editing 0017 and be safe to apply twice, because it
+// will eventually run against a real database.
+test('0018 makes a delivery record erasable only through its tombstone', async () => {
+  const allNames = await migrationNames(storeUrl);
+  const erasureObjects = [
+    'fulfilment_erasure',
+    'fulfilment_erasure_append_only_delete', 'fulfilment_erasure_append_only_update',
+    'fulfilment_erasure_needs_closed_order', 'fulfilment_erasure_needs_delivery_row',
+    'fulfilment_delivery_delete_needs_erasure', 'fulfilment_delivery_delete_needs_closed_order'
+  ];
+  const db = new DatabaseSync(':memory:');
+  try {
+    await applyMigrations(db, storeUrl, allNames.filter((name) => name !== '0018_fulfilment_delivery_erasure.sql'));
+    assert.equal(tableNames(db).has('fulfilment_erasure'), false, '0018 must be the only source of the tombstone table');
+    const before = storeSchema(db);
+
+    // 1. Additive and idempotent: every 0017 object keeps its exact definition, and applying the file twice changes
+    //    nothing the second time.
+    await applyMigrations(db, storeUrl, ['0018_fulfilment_delivery_erasure.sql']);
+    const after = storeSchema(db);
+    const beforeByName = new Map(before.map((row) => [row.name, row.sql]));
+    const added = [];
+    for (const row of after) {
+      if (row.name.startsWith('sqlite_autoindex_')) continue;
+      if (beforeByName.has(row.name)) {
+        assert.equal(row.sql, beforeByName.get(row.name), `${row.name} must not be rewritten by 0018`);
+      } else {
+        added.push(row.name);
+      }
+    }
+    assert.deepEqual(added.sort(), [...erasureObjects].sort(), '0018 must add exactly its own objects');
+    const withErasure = storeSchema(db);
+    await applyMigrations(db, storeUrl, ['0018_fulfilment_delivery_erasure.sql']);
+    assert.deepEqual(storeSchema(db), withErasure, 're-applying 0018 must be a no-op');
+    assert.deepEqual([...columnNames(db, 'fulfilment_erasure')].sort(),
+      ['actor', 'delivery_revision', 'erased_at', 'order_id']);
+    for (const column of ['recipient_name', 'phone', 'address', 'postal_code', 'city', 'note']) {
+      assert.equal(columnNames(db, 'fulfilment_erasure').has(column), false,
+        `the tombstone must not carry a personal column such as ${column}`);
+    }
+
+    // 2. Seed a legal confirmed winner with an order whose address was saved while the order was still open.
+    db.exec('PRAGMA foreign_keys = ON');
+    db.prepare(`INSERT INTO products(id, slug, title, description, specs_json, artwork_key, base_price_toman,
+      entry_fee_toman, opens_at, closes_at, status, hidden, display_order, created_at, updated_at)
+      VALUES ('lot-1', 'lot-1', 'Lot', 'Copy', '[]', 'art-orbit', 100, 10, NULL, NULL, 'draft', 0, 0, 1, 1)`).run();
+    db.prepare(`INSERT INTO products(id, slug, title, description, specs_json, artwork_key, base_price_toman,
+      entry_fee_toman, opens_at, closes_at, status, hidden, display_order, created_at, updated_at)
+      VALUES ('lot-2', 'lot-2', 'Lot two', 'Copy', '[]', 'art-orbit', 100, 10, NULL, NULL, 'draft', 0, 0, 2, 2)`).run();
+    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
+      VALUES ('buyer-1', 'buyer1@example.test', 'hash', 'active', 1, 1, NULL)`).run();
+    db.prepare('INSERT INTO auction_tariffs(tariff_id, rules_json, fingerprint, created_at) VALUES (?, ?, ?, 1)')
+      .run('tariff-1', '{}', 'c'.repeat(64));
+    db.prepare(`INSERT INTO auction_participation(id, product_id, customer_id, tariff_id, status, deposit_status,
+      entry_fee_rial, deposit_rial, joined_at, updated_at)
+      VALUES ('part-1', 'lot-1', 'buyer-1', 'tariff-1', 'active', 'held', 5000000, 20000000, 1, 1)`).run();
+    db.prepare(`INSERT INTO auction_participation(id, product_id, customer_id, tariff_id, status, deposit_status,
+      entry_fee_rial, deposit_rial, joined_at, updated_at)
+      VALUES ('part-2', 'lot-2', 'buyer-1', 'tariff-1', 'active', 'held', 5000000, 20000000, 2, 2)`).run();
+    db.prepare(`INSERT INTO auction_bids(id, product_id, customer_id, participation_id, amount_rial, status, placed_at)
+      VALUES ('bid-1', 'lot-1', 'buyer-1', 'part-1', 200000000, 'active', 3)`).run();
+    db.prepare(`INSERT INTO auction_results(product_id, state, proposed_bid_id, proposed_customer_id,
+      proposed_amount_rial, proposed_at, decided_at, revision)
+      VALUES ('lot-1', 'awaiting_owner_decision', 'bid-1', 'buyer-1', 200000000, 4, NULL, 1)`).run();
+    db.prepare(`INSERT INTO auction_results(product_id, state, proposed_bid_id, proposed_customer_id,
+      proposed_amount_rial, proposed_at, decided_at, revision)
+      VALUES ('lot-2', 'awaiting_owner_decision', NULL, 'buyer-1', 200000000, 4, NULL, 1)`).run();
+    db.prepare("UPDATE auction_results SET state = 'confirmed', decided_at = 5 WHERE product_id = 'lot-1'").run();
+    db.prepare("UPDATE auction_results SET state = 'confirmed', decided_at = 5 WHERE product_id = 'lot-2'").run();
+    db.prepare(`INSERT INTO settlements(id, product_id, customer_id, participation_id, tariff_id, engine_version,
+      stage, inputs_json, record_json, record_fingerprint, buyer_payable_rial, refundable_rial, final_invoice, created_at)
+      VALUES ('set-1', 'lot-1', 'buyer-1', 'part-1', 'tariff-1', '1.0.0', 'confirmed', '{}', '{}', ?, 191200000, 0, 1, 6)`).run('d'.repeat(64));
+    db.prepare(`INSERT INTO settlements(id, product_id, customer_id, participation_id, tariff_id, engine_version,
+      stage, inputs_json, record_json, record_fingerprint, buyer_payable_rial, refundable_rial, final_invoice, created_at)
+      VALUES ('set-2', 'lot-2', 'buyer-1', 'part-2', 'tariff-1', '1.0.0', 'confirmed', '{}', '{}', ?, 191200000, 0, 1, 6)`).run('e'.repeat(64));
+    const newOrder = (id, productId, settlementId, fingerprint) => db.prepare(`INSERT INTO fulfilment_orders(id,
+      product_id, customer_id, settlement_id, record_fingerprint, state, created_at, updated_at)
+      VALUES (?, ?, 'buyer-1', ?, ?, 'created', 7, 7)`).run(id, productId, settlementId, fingerprint);
+    newOrder('ful-1', 'lot-1', 'set-1', 'd'.repeat(64));
+    newOrder('ful-2', 'lot-2', 'set-2', 'e'.repeat(64));
+    db.prepare(`INSERT INTO fulfilment_delivery(order_id, recipient_name, phone, address, postal_code, city, note,
+      source, created_at, updated_at, revision)
+      VALUES ('ful-1', 'Maryam Nakhi', '09120000000', 'No. 12, Orchid Lane, Tehran', '1234567890', 'Tehran', NULL, 'customer', 8, 8, 3)`).run();
+    db.prepare(`INSERT INTO fulfilment_events(id, order_id, actor, kind, state_from, state_to, tracking_code, created_at)
+      VALUES ('ev-1', 'ful-1', 'owner', 'order.created', NULL, 'created', NULL, 7)`).run();
+
+    // 3. While the shipment is open, neither half of the erasure is reachable. Both BEFORE DELETE triggers on the
+    //    delivery table can refuse here, and SQLite does not document which fires first, so this asserts only that a
+    //    delete is refused; the precise "no tombstone" message is proven in step 5, where the order state is legal.
+    assert.throws(() => db.prepare("DELETE FROM fulfilment_delivery WHERE order_id = 'ful-1'").run(),
+      /can only be erased/i, 'an address cannot be dropped while the shipment is running');
+    assert.throws(() => db.prepare('INSERT INTO fulfilment_erasure(order_id, actor, erased_at, delivery_revision) VALUES (?, ?, ?, ?)')
+      .run('ful-1', 'owner', 9, 3), /once the order is delivered or cancelled/i,
+      'a tombstone cannot be queued for a shipment that is still running');
+
+    // 4. A tombstone for an order that has nothing to erase is a claim the database cannot support.
+    db.prepare("UPDATE fulfilment_orders SET state = 'cancelled', updated_at = 10 WHERE id = 'ful-2'").run();
+    assert.throws(() => db.prepare('INSERT INTO fulfilment_erasure(order_id, actor, erased_at, delivery_revision) VALUES (?, ?, ?, ?)')
+      .run('ful-2', 'owner', 11, 1), /there is no delivery record to erase/i);
+
+    // 5. Once the parcel is delivered the erasure becomes legal, and it goes in both statements or neither.
+    db.prepare("UPDATE fulfilment_orders SET state = 'preparing', updated_at = 12 WHERE id = 'ful-1'").run();
+    db.prepare("UPDATE fulfilment_orders SET state = 'shipped', shipped_at = 13, updated_at = 13 WHERE id = 'ful-1'").run();
+    db.prepare("UPDATE fulfilment_orders SET state = 'delivered', delivered_at = 14, updated_at = 14 WHERE id = 'ful-1'").run();
+    assert.throws(() => db.prepare("DELETE FROM fulfilment_delivery WHERE order_id = 'ful-1'").run(),
+      /can only be erased/i, 'a closed order still cannot lose its address without a tombstone');
+    // The column checks are asserted now rather than earlier because SQLite evaluates a BEFORE INSERT trigger before
+    // the row's constraints, so while the order was open the trigger message was the only one reachable.
+    assert.throws(() => db.prepare('INSERT INTO fulfilment_erasure(order_id, actor, erased_at, delivery_revision) VALUES (?, ?, ?, ?)')
+      .run('ful-1', 'someone-else', 15, 3), /CHECK constraint failed/i, 'only the owner role may be recorded as the actor');
+    assert.throws(() => db.prepare('INSERT INTO fulfilment_erasure(order_id, actor, erased_at, delivery_revision) VALUES (?, ?, ?, ?)')
+      .run('ful-1', 'owner', 15, 0), /CHECK constraint failed/i, 'the destroyed revision must be a real revision number');
+    db.prepare('INSERT INTO fulfilment_erasure(order_id, actor, erased_at, delivery_revision) VALUES (?, ?, ?, ?)').run('ful-1', 'owner', 15, 3);
+    db.prepare("DELETE FROM fulfilment_delivery WHERE order_id = 'ful-1'").run();
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM fulfilment_delivery WHERE order_id = 'ful-1'").get().n, 0);
+    assert.equal(db.prepare("SELECT state, delivered_at, revision FROM fulfilment_orders WHERE id = 'ful-1'").get().state, 'delivered',
+      'erasing an address must not touch the order row');
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM fulfilment_events WHERE order_id = 'ful-1'").get().n, 1,
+      'erasing an address must not touch the history the Owner relies on');
+
+    // 6. The tombstone is permanent, and the destroyed revision is the only thing it remembers.
+    assert.throws(() => db.prepare('UPDATE fulfilment_erasure SET delivery_revision = 1 WHERE order_id = \'ful-1\'').run(),
+      /cannot be changed/i);
+    assert.throws(() => db.prepare("DELETE FROM fulfilment_erasure WHERE order_id = 'ful-1'").run(),
+      /cannot be removed/i);
+    const tombstone = db.prepare('SELECT actor, erased_at, delivery_revision FROM fulfilment_erasure WHERE order_id = ?').get('ful-1');
+    assert.equal(tombstone.actor, 'owner');
+    assert.equal(tombstone.erased_at, 15);
+    assert.equal(tombstone.delivery_revision, 3, 'the tombstone remembers which revision was destroyed and nothing else');
   } finally {
     db.close();
   }

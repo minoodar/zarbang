@@ -160,7 +160,13 @@ test('a fresh database reports seven capabilities, all closed, with the ceiling 
     assert.ok(Array.isArray(table[name].envGaps), name + ': the ceiling gaps are a list');
   }
   assert.equal(table.customer_accounts.envGaps.includes('CUSTOMER_AUTH_ENABLED'), true);
-  assert.equal(table.order_fulfillment.implemented, false, 'fulfilment has no surface yet and the panel says so');
+  // Phase P2 landed the fulfilment surface, so the panel no longer calls it unimplemented. The two facts the Owner
+  // still needs stay separate: the switch is stored closed (asserted in the loop above) and the environment ceiling
+  // is unmet, which is exactly the gap list the customer-account capability reports.
+  assert.equal(table.order_fulfillment.implemented, true, 'the panel reports the surface that now exists');
+  assert.deepEqual(table.order_fulfillment.envGaps, table.customer_accounts.envGaps,
+    'fulfilment is gated by the same customer-account ceiling and says so');
+  assert.equal(table.order_fulfillment.envReady, false, 'a fresh install is not ready to take orders');
 });
 
 test('a database that never saw migration 0016 is closed, not open', async () => {

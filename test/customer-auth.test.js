@@ -1941,8 +1941,9 @@ test('every account document is RTL Persian, CSP-safe, and free of browser-side 
     assert.match(html, /https:\/\/zarbang\.ir\//, name + ' navigates back to the public site');
     if (/<input/.test(html)) {
       assert.match(html, /<label>/, name + ' wraps every field in a real label');
-      assert.equal((html.match(/<input/g) || []).length, (html.match(/<label>/g) || []).length,
-        name + ' has one label per field');
+      // The delivery form needs a multi-line address and note, so a field is an input, a textarea or a select.
+      const fields = (html.match(/<(input|textarea|select)\b/g) || []).length;
+      assert.equal(fields, (html.match(/<label>/g) || []).length, name + ' has one label per field');
     }
     assert.equal(/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i.test(html), false, name + ' must have no inline scripts');
     assert.equal(/<style[\s>]/i.test(html), false, name + ' must have no inline styles');

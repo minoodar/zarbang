@@ -10,6 +10,7 @@ import {
 import { getGatewayAdapter, listGatewayAdapters } from './gateways/registry.js';
 import { handleCustomer, CUSTOMER_TERMS_VERSION, publishedTermsVersion, customerGuards } from './customer-auth.js';
 import { handleAdminAuction, handleCustomerAuction, publicLotDisclosure } from './auction-api.js';
+import { handleAdminFulfilment, handleCustomerFulfilment } from './fulfilment-api.js';
 import { customerAuthEnabled, customerEmailEnabled, customerSurfaceLive, flagOn } from './customer-flags.js';
 import { OPS_PANEL_NAMES, opsState, readOpsSwitches, requireOpsEnabled, validateOpsRequest, writeOpsSwitch } from './ops-switches.js';
 import { drainCustomerEmailOutbox, EMAIL_OUTBOX_POLICY, readEmailDrainSummary, summarizeCustomerEmailOutbox } from './customer-email.js';
@@ -528,6 +529,9 @@ async function handleAdmin(request, env, url, session) {
   // The auction control plane lives in its own module. It inherits this function's session, Origin and CSRF checks,
   // and every change it makes is audited with an opaque id.
   if (path.startsWith('/api/admin/auction/')) return await handleAdminAuction(request, env, url);
+  // Order fulfilment inherits this function's session, Origin and CSRF checks the same way the auction control plane
+  // does, and answers its own capability question inside the module.
+  if (path.startsWith('/api/admin/fulfilment')) return await handleAdminFulfilment(request, env, url);
   if (method === 'GET' && path === '/api/admin/summary') {
     const [products, entries, paidEntries, paidSum] = await Promise.all([
       env.DB.prepare('SELECT count(*) AS count FROM products WHERE hidden = 0').first(),
@@ -1147,16 +1151,22 @@ async function applySiteMode(env, mode, now = Date.now()) {
 // has switched it on (stored data, changed here) and whether the environment could serve it at all (the
 // customer-flags ceiling and the secrets beside it). Reporting both is what stops a half-configured environment from
 // looking like an enabled capability, and `envGaps` names only variable names — never values.
-const OPS_FULFILMENT_GAP = 'ORDER_FULFILMENT_SURFACE_NOT_IMPLEMENTED';
 const OPS_PAYMENT_GAPS = ['LOCAL_PAYMENT_SIMULATOR', 'LIVE_GATEWAY_DOCUMENTATION_UNVERIFIED'];
+
+// A capability that can only be reached by a signed-in customer needs the same three things the account surface
+// needs, and the panel names them rather than inventing a second vocabulary for the same missing secret.
+function customerAccountGaps(env) {
+  const gaps = [];
+  if (!customerAuthEnabled(env)) gaps.push('CUSTOMER_AUTH_ENABLED');
+  if (typeof env.HASH_KEY !== 'string' || env.HASH_KEY.length < 32) gaps.push('HASH_KEY');
+  if (typeof env.CUSTOMER_PASSWORD_PEPPER !== 'string' || env.CUSTOMER_PASSWORD_PEPPER.length < 32) gaps.push('CUSTOMER_PASSWORD_PEPPER');
+  return gaps;
+}
 
 function opsEnvReadiness(env, name) {
   if (name === 'public_site') return { envReady: true, envGaps: [] };
   if (name === 'customer_accounts') {
-    const gaps = [];
-    if (!customerAuthEnabled(env)) gaps.push('CUSTOMER_AUTH_ENABLED');
-    if (typeof env.HASH_KEY !== 'string' || env.HASH_KEY.length < 32) gaps.push('HASH_KEY');
-    if (typeof env.CUSTOMER_PASSWORD_PEPPER !== 'string' || env.CUSTOMER_PASSWORD_PEPPER.length < 32) gaps.push('CUSTOMER_PASSWORD_PEPPER');
+    const gaps = customerAccountGaps(env);
     return { envReady: gaps.length === 0, envGaps: gaps };
   }
   if (name === 'customer_registration') {
@@ -1178,7 +1188,13 @@ function opsEnvReadiness(env, name) {
     if (!ZIBAL_DOCS_VERIFIED) gaps.push(OPS_PAYMENT_GAPS[1]);
     return { envReady: flagOn(env, 'LOCAL_PAYMENT_SIMULATOR') && ZIBAL_DOCS_VERIFIED, envGaps: gaps };
   }
-  if (name === 'order_fulfillment') return { envReady: false, envGaps: [OPS_FULFILMENT_GAP] };
+  if (name === 'order_fulfillment') {
+    // Phase P2 built the order, delivery and history surface on this database, so the capability is implemented. What
+    // it still cannot do is named where it belongs — no carrier is contacted and no notice is mailed — rather than
+    // disguised as a missing environment variable.
+    const gaps = customerAccountGaps(env);
+    return { envReady: gaps.length === 0, envGaps: gaps };
+  }
   return { envReady: true, envGaps: [] };
 }
 
@@ -1195,7 +1211,7 @@ async function opsCapabilities(env) {
     const ready = opsEnvReadiness(env, name);
     capabilities.push({
       name, setting: 'ops_' + name, on: state.on, stored: state.stored, unrecognized: state.unrecognized,
-      updatedAt: state.updatedAt, implemented: name !== 'order_fulfillment',
+      updatedAt: state.updatedAt, implemented: true,
       envReady: ready.envReady, envGaps: ready.envGaps
     });
   }
@@ -1265,6 +1281,14 @@ async function handleApi(request, env) {
     // their tariff is, who is leading — so it is gated by the same mode. The mode is read here, once, and handed down:
     // a customer session is not a reason to disclose an auction the store is not showing.
     return await handleCustomerAuction(request, env, url, customerGuards, { catalogClosed: catalogClosed(await readSiteMode(env)) });
+  }
+  if (path.startsWith('/api/customer/fulfilment/')) {
+    // Deliberately not gated by the store mode, unlike the auction surface above it. Coming Soon hides the catalog and
+    // everything a stranger could learn about a running lot; a buyer's own shipment is neither. A customer whose
+    // storefront closed mid-cycle still has to be able to read where their parcel is and fix the address before it
+    // leaves. This surface is still gated three deep: the customer ceiling flags, the customer session, and the
+    // stored order_fulfillment switch. Recorded as an owner-review decision in README.
+    return await handleCustomerFulfilment(request, env, url, customerGuards);
   }
   if (path.startsWith('/api/customer/')) return await handleCustomer(request, env, url);
   if (!path.startsWith('/api/')) return json({ error: 'Not found' }, 404);

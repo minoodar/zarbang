@@ -7,9 +7,11 @@ const ACTIONS = new Set([
   'terms.draft.update', 'terms.publish', 'terms.restore',
   'auction.tariff.publish', 'auction.tariff.retire', 'auction.lot.configure', 'auction.lot.open', 'auction.lot.close',
   'auction.decision.record', 'auction.settlement.compute', 'auction.settlement.reconcile', 'auction.capture.record',
-  'auction.deposit.credit', 'auction.refund.record', 'auction.join', 'auction.bid'
+  'auction.deposit.credit', 'auction.refund.record', 'auction.join', 'auction.bid',
+  'fulfilment.order.create', 'fulfilment.order.prepare', 'fulfilment.order.ship', 'fulfilment.order.deliver',
+  'fulfilment.order.cancel', 'fulfilment.delivery.save', 'fulfilment.delivery.erase'
 ]);
-const TYPES = new Set(['admin', 'product', 'page', 'settings', 'gateway', 'entry', 'session', 'terms', 'auction']);
+const TYPES = new Set(['admin', 'product', 'page', 'settings', 'gateway', 'entry', 'session', 'terms', 'auction', 'fulfilment']);
 
 /** Only fixed action names and opaque internal IDs are accepted. Never pass request bodies here. */
 export async function audit(env, action, entityType, entityId = null) {

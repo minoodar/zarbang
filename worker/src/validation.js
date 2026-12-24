@@ -329,6 +329,51 @@ export function validateEntry(input) {
   return { fullName, phone, contactMethod, postalAddress, postalCode, productSlug };
 }
 
+// The same characters DISPLAY_NAME_STRIP removes, with U+0009 and U+000A kept: a delivery address is a multiline
+// textarea and its line breaks are part of the address, so this cannot reuse the display-name pattern directly.
+const DELIVERY_STRIP = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu;
+
+// Directional overrides and isolates are never part of an address, but whoever reads it in the panel or copies it
+// into a carrier form sees them as one: U+202E can display "No. 12, Orchid Lane" reversed, and a zero-width space can
+// sit between two visible characters so the stored text and the rendered text disagree. They are stripped rather than
+// rejected because pasted contact details pick them up from chat apps routinely, and refusing the paste would only
+// teach the buyer to retype the address and lose the invisible mark they cannot see. U+200C ZWNJ and U+200D ZWJ are
+// deliberately not in this pattern, exactly as in DISPLAY_NAME_STRIP: they are ordinary Persian and emoji joining, not
+// formatting that misrepresents what is on screen.
+function cleanDeliveryText(value) {
+  return typeof value === 'string' ? value.normalize('NFC').replace(DELIVERY_STRIP, '') : value;
+}
+
+// Delivery details for a fulfilment order (Phase P2). The shape follows validateEntry, which already collects the
+// same facts for the legacy entry form, with two deliberate differences: a national number is accepted beside the
+// international one because the buyer types their own contact here, and every field is optional except the three a
+// courier cannot deliver without. Unknown keys are refused so a client cannot park extra personal data that no
+// column exists for.
+export function validateDeliveryDetails(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Delivery details must be an object');
+  const allowed = ['recipientName', 'phone', 'address', 'postalCode', 'city', 'note'];
+  if (Object.keys(input).some((key) => !allowed.includes(key))) throw new HttpError(400, 'Delivery details contain unsupported fields');
+  const recipientName = requireString(cleanDeliveryText(input.recipientName), 'Recipient name', 2, 120);
+  const phone = requireString(cleanDeliveryText(input.phone), 'Phone', 8, 20).replace(/[ ()-]/g, '');
+  if (!/^(?:\+[1-9]\d{7,14}|0\d{9,11})$/.test(phone)) throw new HttpError(400, 'Use a valid phone number');
+  const address = requireString(cleanDeliveryText(input.address), 'Address', 8, 500);
+  const optional = (value, label, max, pattern) => {
+    const text = cleanDeliveryText(value);
+    if (text == null || text === '') return null;
+    const clean = requireString(text, label, 3, max);
+    if (pattern && !pattern.test(clean)) throw new HttpError(400, `${label} format is invalid`);
+    return clean;
+  };
+  return {
+    recipientName,
+    phone,
+    address,
+    postalCode: optional(input.postalCode, 'Postal code', 20, /^[A-Za-z0-9 -]+$/),
+    city: optional(input.city, 'City', 80),
+    note: optional(input.note, 'Delivery note', 300)
+  };
+}
+
 export function parseCsvCell(value) {
   let text = String(value == null ? '' : value);
   if (/^[\s\uFEFF]*[=+\-@]/.test(text)) text = "'" + text;

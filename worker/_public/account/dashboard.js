@@ -87,14 +87,15 @@
   function csrf() {
     return get('/api/customer/csrf').then(function (data) { csrfToken = data.csrfToken; });
   }
-  function post(path, body) {
+  function send(method, path, body) {
     return request(path, {
-      method: 'POST',
+      method: method,
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
       body: JSON.stringify(body || {})
     });
   }
+  function post(path, body) { return send('POST', path, body); }
   // One mutation at a time is the point of the shared `busy` flag, but the flag alone is what used to strand a
   // button: a click marked itself busy first, then mutate() refused the work and never unwound it. Now the caller
   // hands over start/settle hooks and mutate owns both, so a control is only ever armed when its own request
@@ -102,13 +103,16 @@
   // or a failure while fetching the CSRF token. A click ignored because another mutation is in flight leaves the
   // control untouched rather than stuck on the busy label. `controls.fail` runs before the page banner is written,
   // and returning true from it means the caller stated the reason in its own region instead.
-  function mutate(path, body, done, controls) {
+  function mutate(path, body, done, controls) { return mutateWith('POST', path, body, done, controls); }
+  // The fulfilment surface writes delivery details with PUT, so the same single-flight discipline has to cover a
+  // second verb rather than grow a parallel copy of it.
+  function mutateWith(method, path, body, done, controls) {
     if (busy) return Promise.resolve(false);
     busy = true;
     lastError = null;
     $('dash-error').hidden = true;
     if (controls && controls.start) controls.start();
-    return csrf().then(function () { return post(path, body); }).then(done).catch(function (error) {
+    return csrf().then(function () { return send(method, path, body); }).then(done).catch(function (error) {
       // A caller that states its own reason in its own region (the bid box) returns true here and keeps the
       // page-level banner for everything else.
       if (!controls || !controls.fail || controls.fail(error) !== true) showError(error);
@@ -617,6 +621,285 @@
     loadAuction().then(release, release);
   }
 
+  // --- fulfilment ---------------------------------------------------------------------------
+  //
+  // The buyer's own shipments: where the parcel is, what the Owner recorded, and the one form the buyer may fill.
+  // Two rules from the server are respected visually rather than argued with. The route answers 404 while the
+  // operations switch or the account ceiling is closed, so the panel stays hidden instead of showing an empty shell
+  // — a closed switch is meant to be indistinguishable from a surface that never existed. And no figure appears
+  // anywhere in this block: fulfilment returns state, the lot title, the buyer's own delivery record and a carrier
+  // reference, and the invoice stays where it was computed.
+  var currentOrders = null;
+  var orderDetail = null;
+  var deliveryTarget = null;
+  var ordersLoading = false;
+
+  var ORDER_STATE_KEYS = {
+    created: 'dash.orders.state.created',
+    preparing: 'dash.orders.state.preparing',
+    shipped: 'dash.orders.state.shipped',
+    delivered: 'dash.orders.state.delivered',
+    cancelled: 'dash.orders.state.cancelled'
+  };
+  var ORDER_EVENT_KEYS = {
+    'order.created': 'dash.orders.event.created',
+    'delivery.saved': 'dash.orders.event.delivery',
+    'order.preparing': 'dash.orders.event.preparing',
+    'order.shipped': 'dash.orders.event.shipped',
+    'order.delivered': 'dash.orders.event.delivered',
+    'order.cancelled': 'dash.orders.event.cancelled'
+  };
+  var ORDER_ACTOR_KEYS = {
+    owner: 'dash.orders.actor.owner',
+    customer: 'dash.orders.actor.customer',
+    system: 'dash.orders.actor.system'
+  };
+  // Mirrors OPEN_STATES in worker/src/fulfilment-store.js for labelling only; the database is what actually freezes
+  // an address once the parcel has left the studio.
+  var ORDER_OPEN_STATES = { created: true, preparing: true };
+  var ORDER_DELIVERY_ERRORS = { 400: 'dash.orders.error.400', 409: 'dash.orders.error.409', 429: 'dash.orders.error.429' };
+
+  function orderStateText(state) { return I18n.t(ORDER_STATE_KEYS[state] || 'dash.orders.state.unknown'); }
+  function deliveryError(key) {
+    var node = $('delivery-error');
+    if (!node) return;
+    node.textContent = I18n.t(key);
+    node.hidden = false;
+  }
+  function clearDeliveryError() {
+    var node = $('delivery-error');
+    if (node) { node.textContent = ''; node.hidden = true; }
+  }
+  function deliveryValue(id) {
+    var node = $(id);
+    return node ? String(node.value || '').trim() : '';
+  }
+
+  function orderRow(order) {
+    var item = el('li', 'lot');
+    var main = el('div', 'lot-main');
+    main.appendChild(lotTitle(order.productTitle, order.orderId));
+    var marks = [[orderStateText(order.state), order.state === 'delivered' ? 'ok' : '']];
+    if (order.hasDelivery) marks.push([I18n.t('dash.orders.hasDelivery'), '']);
+    if (order.trackingCode) marks.push([I18n.t('dash.orders.trackingChip') + ' ' + order.trackingCode, 'gold']);
+    main.appendChild(chips(marks));
+    var rows = [
+      ['dash.orders.fact.created', el('bdi', 'mono', stamp(order.createdAt))],
+      ['dash.orders.fact.updated', el('bdi', 'mono', stamp(order.updatedAt))]
+    ];
+    if (order.shippedAt) rows.push(['dash.orders.fact.shipped', el('bdi', 'mono', stamp(order.shippedAt))]);
+    if (order.deliveredAt) rows.push(['dash.orders.fact.delivered', el('bdi', 'mono', stamp(order.deliveredAt))]);
+    if (order.carrier) rows.push(['dash.orders.fact.carrier', isolated(el('span', null, order.carrier))]);
+    if (order.cancelReason) rows.push(['dash.orders.fact.reason', isolated(el('span', null, order.cancelReason))]);
+    main.appendChild(factRows(rows));
+    item.appendChild(main);
+    var actions = el('div', 'lot-actions');
+    actions.appendChild(actionButton('dash.orders.open', function () { openOrderDetail(order.orderId); }));
+    item.appendChild(actions);
+    return item;
+  }
+
+  function renderOrderDetail() {
+    var box = clear($('order-detail'));
+    if (!orderDetail || !orderDetail.order) { box.hidden = true; return; }
+    var order = orderDetail.order;
+    var delivery = orderDetail.delivery || null;
+    var events = Array.isArray(orderDetail.events) ? orderDetail.events : [];
+    var open = ORDER_OPEN_STATES[order.state] === true;
+    box.hidden = false;
+    box.appendChild(lotTitle(order.productTitle, order.orderId));
+    box.appendChild(chips([[orderStateText(order.state), order.state === 'delivered' ? 'ok' : ''],
+      [I18n.t('dash.orders.referenceChip') + ' ' + order.orderId, '']]));
+    var rows = [
+      ['dash.orders.fact.created', el('bdi', 'mono', stamp(order.createdAt))],
+      ['dash.orders.fact.updated', el('bdi', 'mono', stamp(order.updatedAt) + ' · ' + I18n.t('dash.orders.revision', { n: localNumber(order.revision || 1) }))]
+    ];
+    if (order.shippedAt) rows.push(['dash.orders.fact.shipped', el('bdi', 'mono', stamp(order.shippedAt))]);
+    if (order.deliveredAt) rows.push(['dash.orders.fact.delivered', el('bdi', 'mono', stamp(order.deliveredAt))]);
+    if (order.carrier) rows.push(['dash.orders.fact.carrier', isolated(el('span', null, order.carrier))]);
+    if (order.trackingCode) rows.push(['dash.orders.fact.tracking', isolated(el('bdi', 'mono', order.trackingCode))]);
+    if (order.cancelReason) rows.push(['dash.orders.fact.reason', isolated(el('span', null, order.cancelReason))]);
+    box.appendChild(factRows(rows));
+
+    box.appendChild(el('h5', 'detail-sub', I18n.t('dash.orders.historyTitle')));
+    if (!events.length) {
+      box.appendChild(el('p', 'fine-print', I18n.t('dash.orders.historyEmpty')));
+    } else {
+      var list = el('ul', 'order-events');
+      events.forEach(function (event) {
+        if (!event || typeof event.kind !== 'string') return;
+        var li = el('li');
+        li.appendChild(el('strong', null, I18n.t(ORDER_EVENT_KEYS[event.kind] || 'dash.orders.event.unknown')));
+        li.appendChild(el('span', 'chip', I18n.t(ORDER_ACTOR_KEYS[event.actor] || 'dash.orders.actor.unknown')));
+        li.appendChild(el('bdi', 'mono', stamp(event.createdAt)));
+        list.appendChild(li);
+      });
+      box.appendChild(list);
+    }
+
+    box.appendChild(el('h5', 'detail-sub', I18n.t('dash.orders.deliveryTitle')));
+    if (!delivery) {
+      var erasure = orderDetail.erasure && typeof orderDetail.erasure.erasedAt === 'number' ? orderDetail.erasure : null;
+      box.appendChild(el('p', 'fine-print', I18n.t(
+        erasure ? 'dash.orders.deliveryErased' : (open ? 'dash.orders.deliveryNone' : 'dash.orders.deliveryMissing'),
+        erasure ? { at: stamp(erasure.erasedAt) } : {})));
+    } else {
+      var details = [
+        ['dash.orders.name', isolated(el('span', null, delivery.recipientName))],
+        ['dash.orders.phone', isolated(el('bdi', 'mono', delivery.phone))],
+        ['dash.orders.address', isolated(el('span', null, delivery.address))]
+      ];
+      if (delivery.postalCode) details.push(['dash.orders.postal', isolated(el('bdi', 'mono', delivery.postalCode))]);
+      if (delivery.city) details.push(['dash.orders.city', isolated(el('span', null, delivery.city))]);
+      if (delivery.note) details.push(['dash.orders.note', isolated(el('span', null, delivery.note))]);
+      box.appendChild(factRows(details));
+      box.appendChild(el('p', 'fine-print', I18n.t(open ? 'dash.orders.deliveryEditable' : 'dash.orders.deliveryFrozen')));
+    }
+    // An erased record offers nothing to open, so no affordance is drawn for it: a disabled "locked" button would
+    // imply an address still exists behind it.
+    if (!erasure) box.appendChild(actionButton(open ? 'dash.orders.editDelivery' : 'dash.orders.deliveryLocked',
+      function () { openDeliveryForm(order.orderId); }, !open));
+  }
+
+  function openDeliveryForm(orderId) {
+    var stored = orderDetail && orderDetail.order && orderDetail.order.orderId === orderId && orderDetail.delivery
+      ? orderDetail.delivery : null;
+    deliveryTarget = orderId;
+    var fields = {
+      'del-name': stored ? stored.recipientName : '',
+      'del-phone': stored ? stored.phone : '',
+      'del-address': stored ? stored.address : '',
+      'del-postal': stored && stored.postalCode ? stored.postalCode : '',
+      'del-city': stored && stored.city ? stored.city : '',
+      'del-note': stored && stored.note ? stored.note : ''
+    };
+    Object.keys(fields).forEach(function (id) {
+      var node = $(id);
+      if (node) node.value = fields[id];
+    });
+    clearDeliveryError();
+    $('delivery-order').textContent = I18n.t('dash.orders.deliveryFor', {
+      lot: (orderDetail && orderDetail.order && orderDetail.order.productTitle) || orderId
+    });
+    $('delivery-box').hidden = false;
+    var first = $('del-name');
+    if (first && typeof first.focus === 'function') first.focus();
+  }
+
+  function closeDeliveryForm() {
+    deliveryTarget = null;
+    $('delivery-box').hidden = true;
+    clearDeliveryError();
+  }
+
+  function renderOrders() {
+    var panel = $('orders-panel');
+    if (!panel) return;
+    if (!currentOrders) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    var list = clear($('orders-list'));
+    currentOrders.forEach(function (order) {
+      if (!order || typeof order.orderId !== 'string' || typeof order.state !== 'string') return;
+      list.appendChild(orderRow(order));
+    });
+    $('orders-empty').hidden = currentOrders.length !== 0;
+    renderOrderDetail();
+    if (!deliveryTarget) closeDeliveryForm();
+    else $('delivery-box').hidden = false;
+  }
+
+  function openOrderDetail(orderId) {
+    return get('/api/customer/fulfilment/orders/' + encodeURIComponent(orderId)).then(function (data) {
+      if (!data || !data.order) return;
+      orderDetail = data;
+      renderOrderDetail();
+    }, function (error) {
+      if (error && error.status === 401) return showGate();
+      // 404 here means the order is not this customer's, which the API reports exactly like an order that does not
+      // exist. The region simply closes; nothing is guessed and nothing is listed.
+      if (error && error.status === 404) {
+        orderDetail = null;
+        renderOrderDetail();
+        return;
+      }
+      showError(error);
+    });
+  }
+
+  function loadOrders() {
+    return get('/api/customer/fulfilment/orders').then(function (data) {
+      currentOrders = (data && Array.isArray(data.orders)) ? data.orders : [];
+      renderOrders();
+      // An open detail row is re-read with the list. Without this a reload, or a saved address, leaves the buyer
+      // looking at a state the server has already moved past.
+      if (orderDetail && orderDetail.order) return openOrderDetail(orderDetail.order.orderId);
+    }, function (error) {
+      if (error && error.status === 401) return showGate();
+      if (error && (error.status === 404 || error.status === 403)) {
+        currentOrders = null;
+        orderDetail = null;
+        deliveryTarget = null;
+        renderOrders();
+        return;
+      }
+      showError(error);
+    });
+  }
+
+  function submitDelivery(event) {
+    if (event && event.preventDefault) event.preventDefault();
+    if (!deliveryTarget) return;
+    var name = deliveryValue('del-name');
+    var phone = deliveryValue('del-phone');
+    var address = deliveryValue('del-address');
+    clearDeliveryError();
+    // The same bounds the server applies, checked here only so the customer is not sent a round trip for a blank
+    // field. The server stays the authority: this page never decides what was stored.
+    if (name.length < 2 || phone.length < 8 || address.length < 8) {
+      deliveryError('dash.orders.error.incomplete');
+      return;
+    }
+    var payload = { recipientName: name, phone: phone, address: address };
+    var postal = deliveryValue('del-postal');
+    var city = deliveryValue('del-city');
+    var note = deliveryValue('del-note');
+    if (postal) payload.postalCode = postal;
+    if (city) payload.city = city;
+    if (note) payload.note = note;
+    var button = $('delivery-submit');
+    var target = deliveryTarget;
+    mutateWith('PUT', '/api/customer/fulfilment/orders/' + encodeURIComponent(target) + '/delivery', payload,
+      function () {
+        return loadOrders();
+      }, {
+        start: function () { markBusy(button, true, 'dash.orders.deliverySubmit'); },
+        // A refusal about the address itself belongs beside the form; a lost session or an outage stays in the
+        // page banner, where the rest of the dashboard states it.
+        fail: function (error) {
+          var key = error && ORDER_DELIVERY_ERRORS[error.status];
+          if (!key) return false;
+          deliveryError(key);
+          return true;
+        },
+        settle: function () { markBusy(button, false, 'dash.orders.deliverySubmit'); }
+      });
+  }
+
+  function reloadOrders() {
+    if (ordersLoading) return;
+    var button = $('orders-reload');
+    ordersLoading = true;
+    markBusy(button, true, 'dash.orders.reload');
+    function release() {
+      ordersLoading = false;
+      markBusy(button, false, 'dash.orders.reload');
+    }
+    loadOrders().then(release, release);
+  }
+
   function showGate() {
     currentMe = null;
     currentSessions = null;
@@ -624,7 +907,11 @@
     currentPositions = null;
     detail = null;
     bidTarget = null;
+    currentOrders = null;
+    orderDetail = null;
+    deliveryTarget = null;
     renderAuction();
+    renderOrders();
     $('dash-view').hidden = true;
     $('gate-view').hidden = false;
   }
@@ -655,9 +942,9 @@
       $('dash-view').hidden = false;
       currentMe = me;
       renderMe(me);
-      // Read together but settled independently: the auction lists answer 404 wherever the auction surface is
-      // switched off, and that is the normal state — it must never stop the session list from rendering.
-      return Promise.all([loadSessions(), loadAuction()]);
+      // Read together but settled independently: the auction and fulfilment lists answer 404 wherever those surfaces
+      // are switched off, and that is the normal state — it must never stop the session list from rendering.
+      return Promise.all([loadSessions(), loadAuction(), loadOrders()]);
     }).catch(function (error) {
       if (error && (error.status === 401 || error.status === 404)) return showGate();
       showError(error);
@@ -706,6 +993,9 @@
   $('bid-form').addEventListener('submit', submitBid);
   $('bid-cancel').addEventListener('click', closeBid);
   $('auction-reload').addEventListener('click', reloadAuction);
+  $('delivery-form').addEventListener('submit', submitDelivery);
+  $('delivery-cancel').addEventListener('click', closeDeliveryForm);
+  $('orders-reload').addEventListener('click', reloadOrders);
 
   function rerender() {
     renderError();
@@ -715,6 +1005,9 @@
     // The panel is only redrawn when it has data: a hidden panel means the auction surface is off here, and
     // re-rendering it would show an empty shell in the new language.
     if (currentLots || currentPositions) renderAuction();
+    // Same rule as the auction panel: an absent fulfilment surface stays absent across a language switch, and the
+    // labels of a panel that has data are rewritten in the new language.
+    if (currentOrders) renderOrders();
   }
 
   I18n.onChange(rerender);

@@ -73,6 +73,36 @@
   ];
   var AUCTION_MONEY_KEYS = ['entryFeeToman', 'depositToman', 'buyerPayableToman', 'refundableToman', 'sellerNetToman'];
 
+  /* Order fulfilment label tables (Phase P2). These sit with the other lookup tables because initializeAdminTabs()
+     runs during boot and binds the fulfilment action buttons from FULFILMENT_BUTTON_IDS; a table declared below that
+     call would still be undefined when the initializer reads it. */
+  var FULFILMENT_STATE_LABELS = {
+    created: 'ساخت‌شده',
+    preparing: 'در حال آماده‌سازی',
+    shipped: 'ارسال‌شده',
+    delivered: 'تحویل‌شده',
+    cancelled: 'لغوشده'
+  };
+  var FULFILMENT_EVENT_LABELS = {
+    'order.created': 'سفارش ساخته شد',
+    'delivery.saved': 'اطلاعات تحویل ذخیره شد',
+    'order.preparing': 'آماده‌سازی آغاز شد',
+    'order.shipped': 'به شرکت حمل سپرده شد',
+    'order.delivered': 'تحویل تأیید شد',
+    'order.cancelled': 'سفارش لغو شد'
+  };
+  var FULFILMENT_ACTOR_LABELS = { owner: 'مالک', customer: 'خریدار', system: 'سامانه' };
+  // Mirrors TRANSITIONS in worker/src/fulfilment-store.js for labelling alone. The database owns the rule: a button
+  // this panel should not have shown still cannot move an order backwards.
+  var FULFILMENT_ACTIONS = {
+    preparing: { label: 'آماده‌سازی', needsCarrier: false },
+    shipped: { label: 'ثبت ارسال', needsCarrier: true },
+    delivered: { label: 'تأیید تحویل', needsCarrier: false },
+    cancelled: { label: 'لغو سفارش', needsReason: true }
+  };
+  var FULFILMENT_BUTTON_IDS = { preparing: 'ful-preparing', shipped: 'ful-ship', delivered: 'ful-deliver', cancelled: 'ful-cancel' };
+  var FULFILMENT_OPEN_STATES = { created: true, preparing: true };
+
   function auctionEl(id) { return document.getElementById(id); }
 
   function auctionNumber(value) {
@@ -1156,6 +1186,7 @@
       if (selectedName === 'settings') loadAdminSettings();
       if (selectedName === 'security') loadAdminSessions();
       if (selectedName === 'auction') loadAdminAuction();
+      if (selectedName === 'fulfilment') loadAdminFulfilment();
     }
 
     tabs.forEach(function (tab) {
@@ -1258,6 +1289,7 @@
     if (logoutAllButton) logoutAllButton.addEventListener('click', submitAdminLogoutAll);
     initializeAdminProductForm();
     initializeAdminAuctionPanel();
+    initializeAdminFulfilmentPanel();
 
     var initiallySelected = tabs.find(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }) || tabs[0];
     activateTab(initiallySelected, false);
@@ -2798,6 +2830,544 @@
       apply.removeAttribute('aria-busy');
       adminOpsPending = false;
       syncAdminOpsForm();
+    });
+  }
+
+  /* Phase P2 — order fulfilment (worker/src/fulfilment-api.js). Three things shape this panel. It renders no amount:
+     an order carries only the id and the fingerprint of the settlement it was created against, so the money truth
+     stays in the auction surface and a disagreement is reported as drift instead of recomputed here. And personal
+     delivery data is fetched for one order at a time, so the list can show "اطلاعات تحویل ثبت شده" as a fact without
+     ever naming a recipient. The cached detail is a paint shortcut for a row opened twice, never an answer after a
+     write: every successful write drops that cache and re-reads the order, so the panel shows what the server said. */
+  var fulfilmentList = null;
+  var fulfilmentListRequest = null;
+  var fulfilmentListFailed = false;
+  var fulfilmentStateFilter = '';
+  var fulfilmentDetail = null;
+  var fulfilmentDetailId = '';
+  var fulfilmentDetailRequest = null;
+  var fulfilmentWritePending = false;
+
+  function setFulfilmentStatus(id, text, isError) {
+    var node = document.getElementById(id);
+    if (!node) return;
+    node.textContent = text;
+    node.classList.toggle('is-error', isError === true);
+  }
+
+  function fulfilmentTime(value) {
+    if (typeof value !== 'number' || !isFinite(value)) return '—';
+    var date = new Date(value);
+    return isNaN(date.getTime()) ? '—' : date.toLocaleString('fa-IR');
+  }
+
+  function fulfilmentCell(parent, className, value) {
+    var node = document.createElement('span');
+    node.className = className;
+    node.textContent = value;
+    parent.appendChild(node);
+    return node;
+  }
+
+  function fulfilmentFact(label, value, mono) {
+    var wrap = document.createElement('div');
+    var dt = document.createElement('dt');
+    dt.textContent = label;
+    var dd = document.createElement('dd');
+    if (mono) {
+      var code = document.createElement('code');
+      code.setAttribute('dir', 'ltr');
+      code.textContent = value;
+      dd.appendChild(code);
+    } else {
+      dd.textContent = value;
+    }
+    wrap.appendChild(dt);
+    wrap.appendChild(dd);
+    return wrap;
+  }
+
+  function isFulfilmentOrder(order) {
+    return !!order && typeof order.orderId === 'string' && typeof order.state === 'string'
+      && !!FULFILMENT_STATE_LABELS[order.state] && typeof order.productTitle !== 'undefined';
+  }
+
+  function renderAdminFulfilment(orders) {
+    var wrap = document.getElementById('fulfilment-table-wrap');
+    var empty = document.getElementById('fulfilment-empty');
+    var body = document.getElementById('fulfilment-rows');
+    if (!wrap || !body) return;
+    if (!orders) {
+      wrap.hidden = true;
+      if (empty) {
+        empty.hidden = false;
+        var title = document.getElementById('fulfilment-empty-title');
+        var note = document.getElementById('fulfilment-empty-note');
+        if (title) title.textContent = fulfilmentListFailed ? 'سفارش‌ها خوانده نشدند' : 'سفارشی ثبت نشده است';
+        if (note) note.textContent = fulfilmentListFailed
+          ? 'پاسخ سرور معتبر نبود. دوباره تازه‌سازی کنید.'
+          : 'پس از تأیید برنده در بخش مزایده، سفارش را از همین صفحه بسازید.';
+      }
+      return;
+    }
+    if (empty) empty.hidden = orders.length !== 0;
+    wrap.hidden = orders.length === 0;
+    if (orders.length === 0) {
+      var titleNode = document.getElementById('fulfilment-empty-title');
+      var noteNode = document.getElementById('fulfilment-empty-note');
+      if (titleNode) titleNode.textContent = 'سفارشی برای این فیلتر وجود ندارد';
+      if (noteNode) noteNode.textContent = 'فیلتر وضعیت را تغییر دهید یا پس از تأیید برنده، سفارش تازه بسازید.';
+    }
+    while (body.firstChild) body.removeChild(body.firstChild);
+    orders.forEach(function (order) {
+      var tr = document.createElement('tr');
+      tr.setAttribute('data-fulfilment-row', order.orderId);
+      var idCell = document.createElement('td');
+      var code = document.createElement('code');
+      code.setAttribute('dir', 'ltr');
+      code.textContent = order.orderId;
+      idCell.appendChild(code);
+      tr.appendChild(idCell);
+      var lotCell = document.createElement('td');
+      lotCell.textContent = order.productTitle || order.productId;
+      tr.appendChild(lotCell);
+      var stateCell = document.createElement('td');
+      fulfilmentCell(stateCell, 'status-pill ' + order.state, FULFILMENT_STATE_LABELS[order.state]);
+      if (order.settlementMatches === false) {
+        fulfilmentCell(stateCell, 'fulfilment-drift', 'رکورد مالی با محاسبهٔ کنونی هم‌خوان نیست');
+      }
+      tr.appendChild(stateCell);
+      var deliveryCell = document.createElement('td');
+      deliveryCell.textContent = order.hasDelivery ? 'ثبت شده' : 'هنوز نه';
+      tr.appendChild(deliveryCell);
+      var shipCell = document.createElement('td');
+      shipCell.textContent = order.trackingCode
+        ? ((order.carrier ? order.carrier + ' · ' : '') + order.trackingCode)
+        : (order.state === 'cancelled' ? (order.cancelReason || 'لغوشده') : '—');
+      shipCell.setAttribute('dir', 'auto');
+      tr.appendChild(shipCell);
+      var actionCell = document.createElement('td');
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'small-action';
+      button.textContent = 'جزئیات';
+      button.setAttribute('data-fulfilment-open', order.orderId);
+      button.setAttribute('aria-label', 'جزئیات سفارش ' + order.orderId);
+      actionCell.appendChild(button);
+      tr.appendChild(actionCell);
+      body.appendChild(tr);
+    });
+  }
+
+  function loadAdminFulfilment(force) {
+    if (fulfilmentList && !force) {
+      renderAdminFulfilment(fulfilmentList);
+      return Promise.resolve(fulfilmentList);
+    }
+    if (fulfilmentListRequest) return fulfilmentListRequest;
+    setFulfilmentStatus('fulfilment-status', 'در حال خواندن سفارش‌ها…', false);
+    var query = '/api/admin/fulfilment/orders' + (fulfilmentStateFilter ? '?state=' + encodeURIComponent(fulfilmentStateFilter) : '');
+    fulfilmentListRequest = adminSessionReady.then(function () {
+      return api(query);
+    }).then(function (data) {
+      var orders = data && Array.isArray(data.orders) ? data.orders.filter(isFulfilmentOrder) : null;
+      fulfilmentListRequest = null;
+      if (!orders) {
+        fulfilmentList = null;
+        fulfilmentListFailed = true;
+        renderAdminFulfilment(null);
+        setFulfilmentStatus('fulfilment-status', 'ساختار پاسخ سفارش‌ها معتبر نیست.', true);
+        return null;
+      }
+      fulfilmentListFailed = false;
+      fulfilmentList = orders;
+      renderAdminFulfilment(orders);
+      setFulfilmentStatus('fulfilment-status',
+        orders.length
+          ? 'شمارهٔ سفارش‌ها از سرور خوانده شد؛ هیچ مبلغی در این پنل حساب نمی‌شود.'
+          : 'سفارشی برای این فیلتر وجود ندارد.', false);
+      return orders;
+    }, function (error) {
+      fulfilmentListRequest = null;
+      fulfilmentList = null;
+      fulfilmentListFailed = true;
+      renderAdminFulfilment(null);
+      setFulfilmentStatus('fulfilment-status', error.message || 'سفارش‌ها خوانده نشد.', true);
+      return null;
+    });
+    return fulfilmentListRequest;
+  }
+
+  function closeFulfilmentDetail() {
+    fulfilmentDetail = null;
+    fulfilmentDetailId = '';
+    var card = document.getElementById('fulfilment-detail-card');
+    if (card) card.hidden = true;
+  }
+
+  function renderFulfilmentDetail(result) {
+    var card = document.getElementById('fulfilment-detail-card');
+    if (!card) return;
+    if (!result || !isFulfilmentOrder(result.order)) {
+      card.hidden = true;
+      return;
+    }
+    var order = result.order;
+    var delivery = result.delivery || null;
+    var events = Array.isArray(result.events) ? result.events : [];
+    card.hidden = false;
+    var title = document.getElementById('fulfilment-detail-title');
+    if (title) title.textContent = 'سفارش ' + order.orderId;
+    var sub = document.getElementById('fulfilment-detail-sub');
+    if (sub) sub.textContent = (order.productTitle || order.productId) + ' · خریدار ' + order.customerId;
+
+    var facts = document.getElementById('fulfilment-facts');
+    if (facts) {
+      while (facts.firstChild) facts.removeChild(facts.firstChild);
+      facts.appendChild(fulfilmentFact('وضعیت', FULFILMENT_STATE_LABELS[order.state], false));
+      facts.appendChild(fulfilmentFact('رکورد مالی', order.settlementId, true));
+      facts.appendChild(fulfilmentFact('اثر', order.productId, true));
+      facts.appendChild(fulfilmentFact('خریدار', order.customerId, true));
+      facts.appendChild(fulfilmentFact('ساخت', fulfilmentTime(order.createdAt), false));
+      facts.appendChild(fulfilmentFact('آخرین تغییر', fulfilmentTime(order.updatedAt) + ' · نسخه ' + order.revision, false));
+      facts.appendChild(fulfilmentFact('زمان ارسال', fulfilmentTime(order.shippedAt), false));
+      facts.appendChild(fulfilmentFact('زمان تحویل', fulfilmentTime(order.deliveredAt), false));
+      if (order.carrier) facts.appendChild(fulfilmentFact('شرکت حمل', order.carrier, false));
+      if (order.trackingCode) facts.appendChild(fulfilmentFact('کد رهگیری', order.trackingCode, true));
+      if (order.cancelReason) facts.appendChild(fulfilmentFact('دلیل لغو', order.cancelReason, false));
+      if (order.settlementMatches === false) {
+        facts.appendChild(fulfilmentFact('هم‌خوانی مالی',
+          'اثر انگشت رکورد با محاسبهٔ کنونی فرق دارد. fulfilment چیزی را بازنویسی نمی‌کند؛ تصمیم با مالک است.', false));
+      }
+    }
+
+    var open = FULFILMENT_OPEN_STATES[order.state] === true;
+    var erasure = result.erasure && Number.isSafeInteger(result.erasure.erasedAt) ? result.erasure : null;
+    var fields = ['ful-name', 'ful-phone', 'ful-address', 'ful-postal', 'ful-city', 'ful-note'];
+    var values = {
+      'ful-name': delivery ? delivery.recipientName : '',
+      'ful-phone': delivery ? delivery.phone : '',
+      'ful-address': delivery ? delivery.address : '',
+      'ful-postal': delivery ? (delivery.postalCode || '') : '',
+      'ful-city': delivery ? (delivery.city || '') : '',
+      'ful-note': delivery ? (delivery.note || '') : ''
+    };
+    fields.forEach(function (id) {
+      var input = document.getElementById(id);
+      if (!input) return;
+      input.value = values[id];
+      input.disabled = !open || fulfilmentWritePending;
+    });
+    var save = document.getElementById('ful-delivery-save');
+    if (save) save.disabled = !open || fulfilmentWritePending;
+    var deliveryNote = document.getElementById('fulfilment-delivery-note');
+    if (deliveryNote) {
+      deliveryNote.textContent = delivery
+        ? ('سرچشمهٔ این اطلاعات: ' + (FULFILMENT_ACTOR_LABELS[delivery.source] || delivery.source)
+          + ' · آخرین ذخیره: ' + fulfilmentTime(delivery.updatedAt) + ' · نسخه ' + delivery.revision
+          + (open ? '' : ' · پس از ارسال بسته قفل شده است.'))
+        : (erasure
+          ? ('اطلاعات تحویل این سفارش در ' + fulfilmentTime(erasure.erasedAt) + ' پاک شد. نسخهٔ از بین رفته: '
+            + erasure.deliveryRevision + ' · هیچ نسخهٔ دیگری از آن در هیچ جدولی نمانده است.')
+          : (open ? 'هنوز اطلاعات تحویل ثبت نشده است.' : 'برای این سفارش اطلاعات تحویلی ثبت نشده و دیگر قابل ثبت نیست.'));
+    }
+    // Erasing is offered for a finished shipment only: while the parcel is on its way the address is what the
+    // courier needs, and the database refuses the deletion for any other state.
+    var erase = document.getElementById('ful-delivery-erase');
+    if (erase) {
+      var erasable = Boolean(delivery) && (order.state === 'delivered' || order.state === 'cancelled');
+      erase.hidden = !erasable;
+      erase.disabled = !erasable || fulfilmentWritePending;
+    }
+
+    var nextStates = {};
+    if (order.state === 'created') nextStates.preparing = true;
+    if (order.state === 'preparing') nextStates.shipped = true;
+    if (order.state === 'shipped') nextStates.delivered = true;
+    if (order.state === 'created' || order.state === 'preparing') nextStates.cancelled = true;
+    Object.keys(FULFILMENT_ACTIONS).forEach(function (action) {
+      var button = document.getElementById(FULFILMENT_BUTTON_IDS[action]);
+      if (!button) return;
+      button.hidden = !nextStates[action];
+      button.disabled = !nextStates[action] || fulfilmentWritePending;
+      var spec = FULFILMENT_ACTIONS[action];
+      if (spec.needsCarrier) {
+        var carrier = document.getElementById('ful-carrier');
+        var tracking = document.getElementById('ful-tracking');
+        var needsValues = action === 'shipped';
+        if (carrier) carrier.disabled = !needsValues || fulfilmentWritePending;
+        if (tracking) tracking.disabled = !needsValues || fulfilmentWritePending;
+      }
+      if (spec.needsReason) {
+        var reason = document.getElementById('ful-reason');
+        if (reason) reason.disabled = action !== 'cancelled' || fulfilmentWritePending;
+      }
+    });
+    var carrierHint = document.getElementById('ful-carrier-hint');
+    if (carrierHint) {
+      carrierHint.textContent = order.state === 'preparing'
+        ? 'برای ثبت ارسال، شرکت حمل و کد رهگیری را پر کنید. هیچ درگاهی یا سرویس پیامی از این پنل تماس گرفته نمی‌شود.'
+        : 'شرکت حمل و کد رهگیری فقط در مرحلهٔ «آماده‌سازی» نوشته می‌شوند.';
+    }
+
+    var list = document.getElementById('fulfilment-events');
+    var emptyNote = document.getElementById('fulfilment-events-empty');
+    if (list) {
+      while (list.firstChild) list.removeChild(list.firstChild);
+      events.forEach(function (event) {
+        if (!event || typeof event.kind !== 'string') return;
+        var li = document.createElement('li');
+        var strong = document.createElement('strong');
+        strong.textContent = FULFILMENT_EVENT_LABELS[event.kind] || event.kind;
+        li.appendChild(strong);
+        var meta = document.createElement('span');
+        var from = event.stateFrom ? FULFILMENT_STATE_LABELS[event.stateFrom] || event.stateFrom : '';
+        var to = event.stateTo ? FULFILMENT_STATE_LABELS[event.stateTo] || event.stateTo : '';
+        meta.textContent = (FULFILMENT_ACTOR_LABELS[event.actor] || event.actor)
+          + (from && to ? ' · ' + from + ' ← ' + to : '')
+          + (event.trackingCode ? ' · ' + event.trackingCode : '');
+        meta.setAttribute('dir', 'auto');
+        li.appendChild(meta);
+        var time = document.createElement('time');
+        time.textContent = fulfilmentTime(event.createdAt);
+        li.appendChild(time);
+        list.appendChild(li);
+      });
+    }
+    if (emptyNote) emptyNote.hidden = events.length > 0;
+  }
+
+  function readFulfilmentDetail(id) {
+    fulfilmentDetailId = id;
+    var card = document.getElementById('fulfilment-detail-card');
+    if (card) card.hidden = false;
+    setFulfilmentStatus('fulfilment-detail-status', 'در حال خواندن سفارش…', false);
+    fulfilmentDetailRequest = adminSessionReady.then(function () {
+      return api('/api/admin/fulfilment/orders/' + encodeURIComponent(id));
+    }).then(function (data) {
+      var result = data && isFulfilmentOrder(data.order) ? data : null;
+      fulfilmentDetailRequest = null;
+      if (!result) {
+        setFulfilmentStatus('fulfilment-detail-status', 'پاسخ سرور معتبر نبود.', true);
+        return null;
+      }
+      fulfilmentDetail = result;
+      // A read for the very order a write is running on may have left the server before that write landed, so it is
+      // kept as the cache but not painted; the write's own forced re-read draws the truth once the write settles.
+      if (fulfilmentDetailId === id && !fulfilmentWritePending) {
+        renderFulfilmentDetail(result);
+        setFulfilmentStatus('fulfilment-detail-status', 'از سرور خوانده شد.', false);
+        var inputs = document.getElementById('fulfilment-delivery-form');
+        if (inputs) inputs.scrollIntoView({ block: 'nearest' });
+      }
+      return result;
+    }, function (error) {
+      fulfilmentDetailRequest = null;
+      setFulfilmentStatus('fulfilment-detail-status', error.message || 'سفارش خوانده نشد.', true);
+      return null;
+    });
+    return fulfilmentDetailRequest;
+  }
+
+  // `force` is what a write passes: the cached row describes the order as it was before the write, so painting it
+  // again would show the owner an address the database has already destroyed.
+  function openFulfilmentDetail(id, force) {
+    if (!id) return Promise.resolve(null);
+    // One read at a time. A read that started before the write finished cannot answer for the write, so a forced
+    // caller waits for it to settle and then issues its own read instead of reusing the pre-write answer.
+    if (fulfilmentDetailRequest && fulfilmentDetailId === id) {
+      if (!force) return fulfilmentDetailRequest;
+      return fulfilmentDetailRequest.then(function () {
+        return fulfilmentDetailId === id ? readFulfilmentDetail(id) : null;
+      });
+    }
+    if (!force && fulfilmentDetail && fulfilmentDetailId === id) {
+      renderFulfilmentDetail(fulfilmentDetail);
+      return Promise.resolve(fulfilmentDetail);
+    }
+    return readFulfilmentDetail(id);
+  }
+
+  function fulfilmentField(id) {
+    var input = document.getElementById(id);
+    return input ? input.value.trim() : '';
+  }
+
+  function setFulfilmentWritePending(pending) {
+    fulfilmentWritePending = pending;
+    if (fulfilmentDetail) renderFulfilmentDetail(fulfilmentDetail);
+  }
+
+  // A successful erasure has to reach the document before the re-read that confirms it does: the owner clicked
+  // "پاک شد", and a form still holding the name and address while the panel says otherwise is its own leak.
+  function dropFulfilmentDeliveryFromClient() {
+    fulfilmentDetail = null;
+    ['ful-name', 'ful-phone', 'ful-address', 'ful-postal', 'ful-city', 'ful-note'].forEach(function (id) {
+      var input = document.getElementById(id);
+      if (input) input.value = '';
+    });
+    var erase = document.getElementById('ful-delivery-erase');
+    if (erase) erase.hidden = true;
+    var note = document.getElementById('fulfilment-delivery-note');
+    if (note) note.textContent = 'اطلاعات تحویل پاک شد؛ در حال بازخوانی از سرور…';
+  }
+
+  function saveFulfilmentDelivery() {
+    if (!fulfilmentDetailId || fulfilmentWritePending) return;
+    var payload = {
+      recipientName: fulfilmentField('ful-name'),
+      phone: fulfilmentField('ful-phone'),
+      address: fulfilmentField('ful-address')
+    };
+    var postal = fulfilmentField('ful-postal');
+    var city = fulfilmentField('ful-city');
+    var note = fulfilmentField('ful-note');
+    if (postal) payload.postalCode = postal;
+    if (city) payload.city = city;
+    if (note) payload.note = note;
+    setFulfilmentWritePending(true);
+    setFulfilmentStatus('fulfilment-detail-status', 'در حال ذخیرهٔ اطلاعات تحویل…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/fulfilment/orders/' + encodeURIComponent(fulfilmentDetailId) + '/delivery', {
+        method: 'PUT', body: payload
+      });
+    }).then(function () {
+      return loadAdminFulfilment(true).then(function () { return openFulfilmentDetail(fulfilmentDetailId, true); });
+    }).then(function () {
+      setFulfilmentWritePending(false);
+      setFulfilmentStatus('fulfilment-detail-status', 'اطلاعات تحویل ذخیره شد و از سرور بازخوانی شد.', false);
+    }, function (error) {
+      return loadAdminFulfilment(true).then(function () { return openFulfilmentDetail(fulfilmentDetailId, true); }).then(function () {
+        setFulfilmentWritePending(false);
+        setFulfilmentStatus('fulfilment-detail-status', (error.message || 'ذخیرهٔ اطلاعات تحویل انجام نشد.')
+          + ' وضعیت از سرور دوباره خوانده شد.', true);
+      });
+    });
+  }
+
+  function eraseFulfilmentDelivery() {
+    if (!fulfilmentDetailId || fulfilmentWritePending) return;
+    if (typeof window.confirm === 'function'
+      && !window.confirm('اطلاعات تحویل این سفارش پاک شود؟ این کار بازگشت ندارد و سفارش ' + fulfilmentDetailId + ' را دست نمی‌زند.')) return;
+    setFulfilmentWritePending(true);
+    setFulfilmentStatus('fulfilment-detail-status', 'در حال پاک کردن اطلاعات تحویل…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/fulfilment/orders/' + encodeURIComponent(fulfilmentDetailId) + '/delivery', { method: 'DELETE' });
+    }).then(function () {
+      dropFulfilmentDeliveryFromClient();
+      return loadAdminFulfilment(true).then(function () { return openFulfilmentDetail(fulfilmentDetailId, true); });
+    }).then(function () {
+      setFulfilmentWritePending(false);
+      setFulfilmentStatus('fulfilment-detail-status', 'اطلاعات تحویل پاک شد و فقط یادداشتِ پاک‌شدن باقی ماند.', false);
+    }, function (error) {
+      return loadAdminFulfilment(true).then(function () { return openFulfilmentDetail(fulfilmentDetailId, true); }).then(function () {
+        setFulfilmentWritePending(false);
+        setFulfilmentStatus('fulfilment-detail-status', (error.message || 'پاک کردن اطلاعات تحویل انجام نشد.')
+          + ' وضعیت از سرور دوباره خوانده شد.', true);
+      });
+    });
+  }
+
+  function changeFulfilmentState(action) {
+    if (!fulfilmentDetailId || fulfilmentWritePending) return;
+    var spec = FULFILMENT_ACTIONS[action];
+    if (!spec) return;
+    var payload = { action: action };
+    if (action === 'shipped') {
+      payload.carrier = fulfilmentField('ful-carrier');
+      payload.trackingCode = fulfilmentField('ful-tracking');
+    }
+    if (action === 'cancelled') payload.cancelReason = fulfilmentField('ful-reason');
+    if (typeof window.confirm === 'function' && !window.confirm('این تغییر وضعیت ثبت شود؟ ' + spec.label)) return;
+    setFulfilmentWritePending(true);
+    setFulfilmentStatus('fulfilment-detail-status', 'در حال ثبت تغییر وضعیت…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/fulfilment/orders/' + encodeURIComponent(fulfilmentDetailId) + '/state', {
+        method: 'POST', body: payload
+      });
+    }).then(function () {
+      return loadAdminFulfilment(true).then(function () { return openFulfilmentDetail(fulfilmentDetailId, true); });
+    }).then(function () {
+      setFulfilmentWritePending(false);
+      setFulfilmentStatus('fulfilment-detail-status', spec.label + ' ثبت شد؛ تاریخچهٔ تغییرات به‌روز شد.', false);
+    }, function (error) {
+      return loadAdminFulfilment(true).then(function () { return openFulfilmentDetail(fulfilmentDetailId, true); }).then(function () {
+        setFulfilmentWritePending(false);
+        setFulfilmentStatus('fulfilment-detail-status', (error.message || 'تغییر وضعیت انجام نشد.')
+          + ' وضعیت از سرور دوباره خوانده شد.', true);
+      });
+    });
+  }
+
+  function createFulfilmentOrder() {
+    if (fulfilmentWritePending) return;
+    var productId = fulfilmentField('ful-new-product');
+    var customerId = fulfilmentField('ful-new-customer');
+    var status = 'fulfilment-status';
+    if (!productId || !customerId) {
+      setFulfilmentStatus(status, 'شناسهٔ اثر و شناسهٔ خریدار را وارد کنید.', true);
+      return;
+    }
+    if (typeof window.confirm === 'function'
+      && !window.confirm('برای این اثر و خریدار سفارش تحویل ساخته شود؟ ' + productId + ' / ' + customerId)) return;
+    setFulfilmentWritePending(true);
+    setFulfilmentStatus(status, 'در حال ساخت سفارش…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/fulfilment/orders', { method: 'POST', body: { productId: productId, customerId: customerId } });
+    }).then(function (data) {
+      var order = data && data.order && isFulfilmentOrder(data.order) ? data.order : null;
+      fulfilmentStateFilter = '';
+      var filter = document.getElementById('fulfilment-state-filter');
+      if (filter) filter.value = '';
+      return loadAdminFulfilment(true).then(function () {
+        setFulfilmentWritePending(false);
+        if (!order) {
+          setFulfilmentStatus(status, 'سفارش ساخته شد اما پاسخ سرور قابل خواندن نبود؛ فهرست تازه شد.', true);
+          return;
+        }
+        setFulfilmentStatus(status, data.replay === true
+          ? 'این سفارش از پیش وجود داشت؛ رکورد تازه‌ای نوشته نشد.'
+          : 'سفارش ساخته شد و فقط یک بار در تاریخچه ثبت گرد.', false);
+        return openFulfilmentDetail(order.orderId);
+      });
+    }, function (error) {
+      return loadAdminFulfilment(true).then(function () {
+        setFulfilmentWritePending(false);
+        setFulfilmentStatus(status, error.message || 'ساخت سفارش انجام نشد.', true);
+      });
+    });
+  }
+
+  function initializeAdminFulfilmentPanel() {
+    var rows = document.getElementById('fulfilment-rows');
+    if (rows) {
+      rows.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-fulfilment-open]');
+        if (!button) return;
+        openFulfilmentDetail(button.getAttribute('data-fulfilment-open'));
+      });
+    }
+    var refresh = document.getElementById('refresh-fulfilment');
+    if (refresh) refresh.addEventListener('click', function () { loadAdminFulfilment(true); });
+    var filter = document.getElementById('fulfilment-state-filter');
+    if (filter) {
+      filter.addEventListener('change', function () {
+        fulfilmentStateFilter = filter.value;
+        fulfilmentList = null;
+        loadAdminFulfilment(true);
+      });
+    }
+    var form = document.getElementById('fulfilment-delivery-form');
+    if (form) form.addEventListener('submit', function (event) { event.preventDefault(); saveFulfilmentDelivery(); });
+    var close = document.getElementById('fulfilment-close');
+    if (close) close.addEventListener('click', closeFulfilmentDetail);
+    var create = document.getElementById('ful-create');
+    if (create) create.addEventListener('click', createFulfilmentOrder);
+    var erase = document.getElementById('ful-delivery-erase');
+    if (erase) erase.addEventListener('click', eraseFulfilmentDelivery);
+    Object.keys(FULFILMENT_BUTTON_IDS).forEach(function (action) {
+      var button = document.getElementById(FULFILMENT_BUTTON_IDS[action]);
+      if (button) button.addEventListener('click', function () { changeFulfilmentState(action); });
     });
   }
 

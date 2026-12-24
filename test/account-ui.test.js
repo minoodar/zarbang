@@ -10,6 +10,7 @@ const i18nSource = await readFile(new URL('../worker/_public/account/i18n.js', i
 const accountSource = await readFile(new URL('../worker/_public/account/account.js', import.meta.url), 'utf8');
 const authSource = await readFile(new URL('../worker/_public/account/auth.js', import.meta.url), 'utf8');
 const dashboardSource = await readFile(new URL('../worker/_public/account/dashboard.js', import.meta.url), 'utf8');
+const dashboardHtml = await readFile(new URL('../worker/_public/account/dashboard.html', import.meta.url), 'utf8');
 const TOKEN = 'a'.repeat(40);
 const PASSWORD = 'account-ui-long-password';
 
@@ -177,7 +178,10 @@ const DASHBOARD_IDS = ['dash-error', 'sessions-list', 'sessions-empty', 'dash-vi
   'fact-status', 'fact-created', 'fact-last-login', 'fact-expires', 'fact-display-name', 'fact-terms', 'logout-current', 'logout-all',
   'confirm-all', 'confirm-actions', 'confirm-no', 'confirm-yes', 'auction-panel', 'auction-note', 'auction-lots',
   'auction-lots-empty', 'auction-positions', 'auction-positions-empty', 'auction-detail', 'bid-box', 'bid-lot',
-  'bid-form', 'bid-amount', 'bid-hint', 'bid-error', 'bid-submit', 'bid-cancel', 'auction-reload'];
+  'bid-form', 'bid-amount', 'bid-hint', 'bid-error', 'bid-submit', 'bid-cancel', 'auction-reload',
+  'orders-panel', 'orders-list', 'orders-empty', 'order-detail', 'delivery-box', 'delivery-order', 'delivery-form',
+  'del-name', 'del-phone', 'del-address', 'del-postal', 'del-city', 'del-note', 'delivery-error', 'delivery-submit',
+  'delivery-cancel', 'orders-reload'];
 const NOW = Date.UTC(2026, 11, 12, 9, 30);
 
 function dashboardSessions(current) {
@@ -692,6 +696,348 @@ test('the auction panel re-renders in English and reloads on demand', async () =
 
   page.window.ZarbangAccountI18n.setLanguage('fa');
   assert.equal(JSON.stringify(page.elements['auction-lots'].children).includes('باز'), true, 'switching back re-renders the rows');
+});
+
+// --- the fulfilment surface on the dashboard ----------------------------------------------------------------
+//
+// Three rules are pinned here: a surface the Owner has not opened shows no shell, the panel renders no amount and
+// no accounting reference even when a response carries one, and the address form writes with PUT through the same
+// single-flight guard the auction panel uses. The owner-side keys below are exactly what forCustomer() in
+// worker/src/fulfilment-api.js projects out; they sit in the fixture so a regression shows up as rendered text
+// instead of passing silently.
+
+function orderFixture(overrides) {
+  return Object.assign({
+    orderId: 'ord-1', productId: 'lot-1', state: 'preparing', hasDelivery: true, carrier: null,
+    trackingCode: null, cancelReason: null, createdAt: NOW - 6 * 3_600_000, updatedAt: NOW - 3_600_000,
+    shippedAt: null, deliveredAt: null, revision: 2, productTitle: 'نگین شب',
+    settlementId: 7, recordFingerprint: 'a1b2c3d4e5f60708', customerId: 'cust-other', settlementMatches: false,
+    buyerPayableToman: 18_300_000
+  }, overrides || {});
+}
+
+function deliveryFixture(overrides) {
+  return Object.assign({
+    recipientName: 'زهرا کاظمی', phone: '09120000000', address: 'تهران، خیابان ولیعصر، پلاک ۱۲',
+    postalCode: '1111111111', city: 'تهران', note: 'زنگ واحد ۳'
+  }, overrides || {});
+}
+
+function orderDetailPayload(overrides) {
+  return Object.assign({
+    order: orderFixture(),
+    delivery: deliveryFixture(),
+    events: [
+      { id: 1, actor: 'customer', kind: 'order.created', stateFrom: null, stateTo: 'created', trackingCode: null, createdAt: NOW - 6 * 3_600_000 },
+      { id: 2, actor: 'customer', kind: 'delivery.saved', stateFrom: null, stateTo: null, trackingCode: null, createdAt: NOW - 5 * 3_600_000 },
+      { id: 3, actor: 'owner', kind: 'order.preparing', stateFrom: 'created', stateTo: 'preparing', trackingCode: null, createdAt: NOW - 3 * 3_600_000 }
+    ]
+  }, overrides || {});
+}
+
+function fulfilmentFetch(extra) {
+  return dashFetch(Object.assign({
+    '/api/customer/fulfilment/orders:GET': ok({
+      orders: [
+        orderFixture(),
+        orderFixture({ orderId: 'ord-2', productTitle: 'شب دوم', state: 'shipped', carrier: 'تیاک',
+          trackingCode: 'ZR-777', shippedAt: NOW - 3_600_000, revision: 4 })
+      ]
+    }),
+    '/api/customer/fulfilment/orders/ord-1:GET': ok(orderDetailPayload()),
+    '/api/customer/fulfilment/orders/ord-1/delivery:PUT': ok({ delivery: deliveryFixture(), replaced: true })
+  }, extra || {}));
+}
+
+// The DOM stub starts every element visible, so the collapsed-by-default contract is read off the shipped document
+// instead: a surface that answers 404 must never flash a shell before the script hides it.
+function openingTag(html, id) {
+  const match = html.match(new RegExp('<[^>]*\\bid="' + id + '"[^>]*>'));
+  return match ? match[0] : '';
+}
+
+test('the orders panel shows no shell while the fulfilment surface answers 404 or 403', async () => {
+  for (const id of ['orders-panel', 'order-detail', 'delivery-box', 'delivery-error']) {
+    assert.match(openingTag(dashboardHtml, id), /\shidden\b/, id + ' ships collapsed so a closed surface never flashes');
+  }
+  for (const status of [404, 403]) {
+    const page = await runDashboard({ fetchImpl: dashFetch({ '/api/customer/fulfilment/orders:GET': fail(status) }) });
+    assert.equal(page.elements['orders-panel'].hidden, true, 'a closed switch is indistinguishable from a surface that never existed');
+    assert.equal(page.elements['dash-error'].hidden, true, 'a closed surface is never reported to the customer as a fault');
+    assert.equal(page.elements['orders-list'].children.length, 0);
+    assert.equal(page.elements['sessions-list'].children.length, 2, 'the rest of the dashboard still renders');
+    assert.equal(page.calls.filter((c) => c.url === '/api/customer/fulfilment/orders').length, 1, 'a closed route is asked once, not retried');
+  }
+
+  const down = await runDashboard({ fetchImpl: dashFetch({ '/api/customer/fulfilment/orders:GET': fail(500) }) });
+  assert.equal(down.elements['orders-list'].children.length, 0, 'an outage draws no rows, so no shell can be filled in');
+  assert.equal(down.elements['dash-error'].hidden, false, 'but an outage is a fault and says so');
+  assert.equal(down.elements['dash-error'].textContent.includes('server side text'), false, 'never as the server body');
+});
+
+test('the order list renders state, delivery and carrier from the server with no amount and no owner reference', async () => {
+  const page = await runDashboard({ fetchImpl: fulfilmentFetch() });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  assert.equal(page.elements['orders-panel'].hidden, false, 'the panel appears once the fulfilment route answers');
+  const rows = page.elements['orders-list'].children;
+  assert.equal(rows.length, 2, 'both of this buyer’s orders are listed');
+  const flat = JSON.stringify(rows);
+  assert.equal(flat.includes('نگین شب'), true, 'the stored lot title is shown');
+  assert.equal(flat.includes(t('dash.orders.state.preparing')), true);
+  assert.equal(flat.includes(t('dash.orders.state.shipped')), true);
+  assert.equal(flat.includes(t('dash.orders.hasDelivery')), true, 'a saved address is marked without exposing it in the list');
+  assert.equal(flat.includes('زهرا کاظمی'), false, 'the address itself never reaches a list row');
+  assert.equal(flat.includes('تیاک'), true, 'the carrier the Owner recorded is shown');
+  assert.equal(flat.includes('ZR-777'), true, 'and so is the tracking reference');
+  assert.equal(flat.includes('dash.orders.'), false, 'no untranslated key reaches the page');
+  assert.equal(/preparing|shipped|created|delivered|cancelled/.test(flat), false, 'the server enums never reach the page as raw text');
+  assert.equal(flat.includes('تومان'), false, 'the fulfilment panel renders no money anywhere');
+  assert.equal(flat.includes('18300000'), false, 'and no amount figure, however a response might carry one');
+  assert.equal(flat.includes('a1b2c3d4e5f60708'), false, 'the settlement fingerprint is the Owner’s integrity data');
+  assert.equal(flat.includes('cust-other'), false, 'and a customer id is never echoed back');
+  assert.equal(page.elements['orders-empty'].hidden, true, 'a buyer with orders is shown rows, not the empty text');
+
+  const none = await runDashboard({ fetchImpl: dashFetch({ '/api/customer/fulfilment/orders:GET': ok({ orders: [] }) }) });
+  assert.equal(none.elements['orders-panel'].hidden, false, 'an open surface with no orders is still a surface');
+  assert.equal(none.elements['orders-empty'].hidden, false, 'and it says so instead of showing a blank table');
+  assert.equal(none.elements['orders-list'].children.length, 0);
+});
+
+test('the order detail reads back the buyer’s own address and a translated history, never the accounting record', async () => {
+  const page = await runDashboard({ fetchImpl: fulfilmentFetch() });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  assert.equal(page.elements['order-detail'].hidden, true, 'nothing is shown before the buyer opens an order');
+  const open = page.buttonsIn('orders-list').find((button) => button.textContent === t('dash.orders.open'));
+  assert.ok(open, 'every listed order offers its detail view');
+  open.handlers.click();
+  await flush();
+  const box = page.elements['order-detail'];
+  assert.equal(box.hidden, false);
+  const flat = JSON.stringify(box.children);
+  assert.equal(flat.includes('ord-1'), true, 'the order reference is shown so the buyer can quote it');
+  assert.equal(flat.includes('زهرا کاظمی'), true, 'the buyer reads back the address they saved');
+  assert.equal(flat.includes('09120000000'), true);
+  assert.equal(flat.includes('نسخه ۲'), true, 'the revision counter is the server value in Persian digits');
+  assert.equal(flat.includes(t('dash.orders.event.delivery')), true, 'history kinds are translated');
+  assert.equal(flat.includes(t('dash.orders.actor.owner')), true, 'and the actor who moved it is named');
+  assert.equal(flat.includes('order.preparing'), false, 'no raw event kind reaches the page');
+  assert.equal(flat.includes(t('dash.orders.historyTitle')), true);
+  assert.equal(flat.includes(t('dash.orders.deliveryEditable')), true, 'an undispatched order says the address is still editable');
+  assert.equal(flat.includes('a1b2c3d4e5f60708'), false, 'the fingerprint is not buyer-facing data');
+  assert.equal(flat.includes('تومان'), false, 'and the detail view carries no amount either');
+  // A detail the server refuses as someone else's order closes the region instead of describing it.
+  const foreign = await runDashboard({
+    fetchImpl: fulfilmentFetch({ '/api/customer/fulfilment/orders/ord-1:GET': fail(404) })
+  });
+  const fo = foreign.buttonsIn('orders-list').find((button) => button.textContent === t('dash.orders.open'));
+  fo.handlers.click();
+  await flush();
+  assert.equal(foreign.elements['order-detail'].hidden, true, 'a 404 on a single order simply closes the region');
+  assert.equal(foreign.elements['dash-error'].hidden, true, 'which is not reported, because it cannot be distinguished from a missing order');
+});
+
+test('the address form saves with exactly one CSRF-bearing PUT and rebuilds from the server answer', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const puts = [];
+  const inner = fulfilmentFetch({
+    '/api/customer/fulfilment/orders/ord-1/delivery:PUT': gate.then(() => ok({ delivery: deliveryFixture(), replaced: true }))
+  });
+  const page = await runDashboard({
+    fetchImpl: async (url, options) => {
+      if (options && options.method === 'PUT') puts.push({ url, token: options.headers['X-CSRF-Token'], body: options.body });
+      return inner(url, options);
+    }
+  });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  page.buttonsIn('orders-list').find((button) => button.textContent === t('dash.orders.open')).handlers.click();
+  await flush();
+  const edit = page.buttonsIn('order-detail').find((button) => button.textContent === t('dash.orders.editDelivery'));
+  assert.ok(edit, 'an undispatched order offers the address form');
+  edit.handlers.click();
+  assert.equal(page.elements['delivery-box'].hidden, false, 'the form opens for the order that was opened');
+  assert.equal(page.elements['delivery-order'].textContent.includes('نگین شب'), true, 'and names the lot it belongs to');
+  assert.equal(page.elements['del-name'].value, 'زهرا کاظمی', 'stored details prefill the form instead of starting blank');
+
+  // A missing required field is caught before it costs the buyer a round trip.
+  page.elements['del-name'].value = '';
+  page.elements['delivery-form'].handlers.submit({ preventDefault() {} });
+  await flush();
+  assert.equal(puts.length, 0, 'an incomplete address sends no request');
+  assert.equal(page.elements['delivery-error'].hidden, false);
+  assert.match(page.elements['delivery-error'].textContent, /نام گیرنده/);
+  assert.equal(page.elements['dash-error'].hidden, true, 'a local refusal is not a page failure');
+  page.elements['delivery-cancel'].handlers.click();
+  assert.equal(page.elements['delivery-box'].hidden, true, 'closing clears the form');
+  assert.equal(page.elements['delivery-error'].hidden, true, 'and leaves no stale notice behind');
+
+  // A valid save goes out once, and an extra click during it sends nothing.
+  edit.handlers.click();
+  page.elements['del-name'].value = 'زهرا کاظمی';
+  page.elements['del-phone'].value = '09123456789';
+  page.elements['del-address'].value = 'تهران، خیابان بهشتی، پلاک ۵';
+  page.elements['del-postal'].value = '1234567890';
+  page.elements['del-city'].value = '';
+  page.elements['del-note'].value = '';
+  page.elements['delivery-form'].handlers.submit({ preventDefault() {} });
+  page.elements['delivery-form'].handlers.submit({ preventDefault() {} });
+  await flush();
+  assert.equal(puts.length, 1, 'the in-flight guard covers the PUT as it covers every POST');
+  assert.equal(page.elements['delivery-submit'].disabled, true, 'the save control is busy while the PUT is in flight');
+  assert.equal(puts[0].url, '/api/customer/fulfilment/orders/ord-1/delivery', 'a buyer writes only their own order');
+  assert.equal(puts[0].token, 'csrf-value', 'the mutation carries the session CSRF token');
+  const sent = JSON.parse(puts[0].body);
+  assert.equal(sent.phone, '09123456789');
+  assert.equal(sent.postalCode, '1234567890');
+  assert.equal('city' in sent, false, 'a blank optional field is omitted rather than sent empty');
+  assert.equal(Object.keys(sent).some((key) => /toman|rial|amount|price|fee|pay/i.test(key)), false,
+    'the buyer payload carries no amount field of any shape');
+  release();
+  await flush();
+  await flush();
+  assert.equal(page.elements['delivery-submit'].disabled, false, 'a settled save releases the button');
+  assert.equal(page.elements['delivery-submit'].getAttribute('aria-busy'), null);
+  const listLoads = page.calls.filter((c) => c.url === '/api/customer/fulfilment/orders' && c.method === 'GET').length;
+  assert.equal(listLoads, 2, 'a saved address re-reads the list from the server');
+  const detailLoads = page.calls.filter((c) => c.url === '/api/customer/fulfilment/orders/ord-1' && c.method === 'GET').length;
+  assert.equal(detailLoads, 2, 'and the detail with it');
+  const after = JSON.stringify(page.elements['order-detail'].children);
+  assert.equal(after.includes('09123456789'), false, 'the panel shows what the server stored, not what was typed');
+  assert.equal(after.includes('09120000000'), true, 'which arrives through the re-read');
+});
+
+test('a refused address is stated beside the form while an outage stays in the page banner', async () => {
+  const t = (await runDashboard({ fetchImpl: fulfilmentFetch() })).window.ZarbangAccountI18n.t;
+  async function refused(status) {
+    const page = await runDashboard({
+      fetchImpl: fulfilmentFetch({ '/api/customer/fulfilment/orders/ord-1/delivery:PUT': fail(status) })
+    });
+    const bind = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+    page.buttonsIn('orders-list').find((button) => button.textContent === bind('dash.orders.open')).handlers.click();
+    await flush();
+    page.buttonsIn('order-detail').find((button) => button.textContent === bind('dash.orders.editDelivery')).handlers.click();
+    page.elements['delivery-form'].handlers.submit({ preventDefault() {} });
+    await flush();
+    return page;
+  }
+
+  const bad = await refused(400);
+  assert.equal(bad.elements['delivery-error'].hidden, false, 'a rejected address explains itself beside the field');
+  assert.equal(bad.elements['delivery-error'].textContent, t('dash.orders.error.400'));
+  assert.equal(bad.elements['delivery-error'].textContent.includes('server side text'), false, 'never as the server body');
+  assert.equal(bad.elements['dash-error'].hidden, true, 'and never in the page banner');
+  assert.equal(bad.elements['delivery-submit'].disabled, false, 'the buyer keeps the ability to correct it');
+  assert.equal(bad.elements['delivery-box'].hidden, false, 'with the form still open');
+
+  const frozen = await refused(409);
+  assert.equal(frozen.elements['delivery-error'].textContent, t('dash.orders.error.409'), 'a frozen order is stated as frozen');
+  assert.equal(frozen.elements['dash-error'].hidden, true);
+
+  const throttled = await refused(429);
+  assert.equal(throttled.elements['delivery-error'].textContent, t('dash.orders.error.429'), 'and so is a throttle');
+
+  const down = await refused(500);
+  assert.equal(down.elements['delivery-error'].hidden, true, 'an outage is not described as a bad address');
+  assert.equal(down.elements['dash-error'].hidden, false, 'it is reported as the request failing');
+  assert.equal(down.elements['delivery-submit'].disabled, false, 'and the control still comes back');
+});
+
+test('a dispatched order locks the address form, and the panel rebuilds on reload and language change', async () => {
+  let listLoads = 0;
+  let detailLoads = 0;
+  const shipped = orderFixture({ orderId: 'ord-7', productTitle: 'باغ آینه', state: 'shipped', revision: 5,
+    carrier: 'تیاک', trackingCode: 'ZR-808', shippedAt: NOW - 3_600_000 });
+  const delivered = orderFixture({ orderId: 'ord-7', productTitle: 'باغ آینه', state: 'delivered', revision: 6,
+    carrier: 'تیاک', trackingCode: 'ZR-808', shippedAt: NOW - 3_600_000, deliveredAt: NOW - 60000 });
+  const page = await runDashboard({
+    fetchImpl: async (url, options) => {
+      const method = (options && options.method) || 'GET';
+      if (url === '/api/customer/fulfilment/orders' && method === 'GET') {
+        listLoads += 1;
+        return ok({ orders: [listLoads === 1 ? shipped : delivered] });
+      }
+      if (url === '/api/customer/fulfilment/orders/ord-7' && method === 'GET') {
+        detailLoads += 1;
+        return ok(orderDetailPayload({ order: detailLoads === 1 ? shipped : delivered, events: [] }));
+      }
+      return dashFetch()(url, options);
+    }
+  });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  assert.equal(page.elements['orders-panel'].hidden, false, 'the shipped order is listed before any click');
+  page.buttonsIn('orders-list').find((button) => button.textContent === t('dash.orders.open')).handlers.click();
+  await flush();
+  const flat = JSON.stringify(page.elements['order-detail'].children);
+  assert.equal(flat.includes('order-events'), false, 'an order with no events renders no list rather than an empty row');
+  assert.equal(flat.includes(t('dash.orders.historyEmpty')), true, 'an order with no recorded events says so instead of inventing one');
+  assert.equal(flat.includes(t('dash.orders.deliveryFrozen')), true, 'a dispatched parcel states the address as final');
+  const locked = page.buttonsIn('order-detail').find((button) => button.textContent === t('dash.orders.deliveryLocked'));
+  assert.ok(locked, 'the action is replaced by a locked label');
+  assert.equal(locked.disabled, true, 'and is offered as unavailable, not clickable');
+  assert.equal(page.buttonsIn('order-detail').some((button) => button.textContent === t('dash.orders.editDelivery')), false,
+    'no edit affordance remains once the Owner has dispatched the parcel');
+  assert.equal(page.elements['delivery-box'].hidden, true, 'the form stays closed');
+
+  page.elements['orders-reload'].handlers.click();
+  await flush();
+  await flush();
+  assert.equal(page.elements['orders-reload'].disabled, false, 'the reload control releases itself');
+  assert.equal(page.elements['orders-reload'].getAttribute('aria-busy'), null);
+  assert.equal(listLoads, 2, 'the reload refetches the list');
+  assert.equal(detailLoads, 2, 'and re-reads the open detail, so a refresh cannot leave a stale state on screen');
+  const reloaded = JSON.stringify(page.elements['orders-list'].children);
+  assert.equal(reloaded.includes(t('dash.orders.state.delivered')), true, 'the row carries the new server state');
+  assert.equal(reloaded.includes(t('dash.orders.state.shipped')), false, 'and no stale chip survives the reload');
+  assert.equal(JSON.stringify(page.elements['order-detail'].children).includes(t('dash.orders.state.delivered')), true,
+    'the open detail carries it too');
+  assert.equal(page.elements['delivery-box'].hidden, true, 'a parcel dispatched since the form was last read cannot be edited');
+
+  page.window.ZarbangAccountI18n.setLanguage('en');
+  const english = JSON.stringify(page.elements['orders-list'].children);
+  assert.equal(english.includes(t('dash.orders.state.delivered')), true, 'switching language re-renders the rows');
+  assert.equal(english.includes(t('dash.orders.fact.shipped')), true, 'including the fact labels');
+  const firstChip = page.elements['orders-list'].children[0].children[0].children[1].children[0];
+  assert.equal(firstChip.textContent, t('dash.orders.state.delivered'), 'the leading chip is the state in the chosen language');
+  assert.equal(/[\u0600-\u06FF]/.test(firstChip.textContent), false,
+    'the English state chip carries no Persian text');
+});
+
+test('an erased delivery record is reported as erased and leaves no address on the screen', async () => {
+  const detail = orderDetailPayload({
+    order: orderFixture({ state: 'delivered', hasDelivery: false, deliveredAt: NOW - 2 * 3_600_000 }),
+    delivery: null,
+    erasure: { actor: 'owner', erasedAt: NOW - 3_600_000, deliveryRevision: 3 },
+    events: []
+  });
+  const page = await runDashboard({ fetchImpl: fulfilmentFetch({
+    '/api/customer/fulfilment/orders:GET': ok({ orders: [detail.order] }),
+    '/api/customer/fulfilment/orders/ord-1:GET': ok(detail)
+  }) });
+  const t = page.window.ZarbangAccountI18n.t.bind(page.window.ZarbangAccountI18n);
+  page.buttonsIn('orders-list').find((button) => button.textContent === t('dash.orders.open')).handlers.click();
+  await flush();
+
+  const flat = JSON.stringify(page.elements['order-detail'].children);
+  const sentence = t('dash.orders.deliveryErased');
+  assert.equal(sentence.includes('{at}'), true, 'the message is dated, not a bare label');
+  assert.equal(flat.includes(sentence.split('{at}')[0]), true, 'the buyer is told the record was erased');
+  assert.equal(flat.includes(sentence.split('{at}')[1]), true, 'and the sentence is rendered in full around the date');
+  assert.match(JSON.stringify(page.elements['order-detail'].children), /\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}/,
+    'the erasure instant is formatted, not printed as an epoch number');
+  assert.equal(flat.includes('undefined'), false, 'the interpolation never leaks an unbound placeholder');
+  for (const secret of [deliveryFixture().recipientName, deliveryFixture().phone, deliveryFixture().address, deliveryFixture().postalCode]) {
+    assert.equal(flat.includes(secret), false, `an erased value must not survive on screen: ${secret}`);
+  }
+  assert.equal(flat.includes(t('dash.orders.deliveryFrozen')), false, 'erased is its own state, not "frozen"');
+  assert.equal(flat.includes(t('dash.orders.deliveryMissing')), false, 'and not the "nothing recorded" wording either');
+  assert.equal(page.buttonsIn('order-detail').some((button) => /dash\.orders\.|ذخیره|ویرایش|قفل/.test(button.textContent)), false,
+    'an erased record offers no delivery action, not even a disabled one');
+  assert.equal(page.elements['delivery-box'].hidden, true, 'the address form stays closed');
+
+  page.window.ZarbangAccountI18n.setLanguage('en');
+  const english = JSON.stringify(page.elements['order-detail'].children);
+  assert.equal(english.includes('erased on'), true, 'the English message renders the same fact');
+  assert.equal(/[\u0600-\u06FF]/.test(english.replace(/نگین شب|تیاک|شب دوم/g, '')), false, 'no Persian sentence survives the switch');
 });
 
 // --- bilingual account surface: ?lang= selects Persian or English without any client-side storage ----------------
