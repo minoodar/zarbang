@@ -730,7 +730,7 @@ The Owner's release instruction of 2026-12-24 authorised four things conditional
 - Because step 5 did not happen, the version serving `api.zarbang.ir` is still the one activated in an earlier round. Two measured consequences, both of which this release is meant to close:
 
     - **`GET https://api.zarbang.ir/api/public/site` still returns the Owner's real telephone and address values in both languages while `siteMode` is `coming_soon`.** The values are not reproduced here. The live response predates commit `0d0a250` (`fix(public): gate contact facts and Terms behind the open site mode`), which is in `main` now and is the fix — so the disclosure is closed in the branch and open on the internet until the Worker is released.
-    - **`GET https://api.zarbang.ir/terms/` serves 20,233 bytes (sha256 prefix `3ec790993df3`) where `main` carries 64,087 bytes (prefix `3f9a75640f26`)** for the same path, confirming the deployed bundle is older than the finalised bilingual Terms document.
+    - **`GET https://api.zarbang.ir/terms/` serves 20,233 bytes (sha256 prefix `3ec790993df3`) where `main` carries 64,087 bytes (prefix `3f9a75640f26`)** for the same path, confirming the deployed bundle is older than the finalised bilingual Terms document. That same path answered 16,403 bytes on 2026-12-23, so a single sample does not identify which old build is serving — edge behaviour on this host varies — but no observed figure equals the current document, which is the point this bullet depends on.
 
 ### Standing risks, unchanged by this round
 
