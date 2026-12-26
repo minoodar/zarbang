@@ -1104,6 +1104,10 @@
   var adminProductsRequest = null;
   var adminProductsCache = null;
   var adminProductSavePending = false;
+  var artworkPreviewDevice = 'mobile';
+  // The three generative plates are the whole image model this project has. Pinned against STUDIO_ARTWORK_KEYS by
+  // test/studio-panel.test.js so the list cannot drift from what the server accepts or the renderer draws.
+  var ARTWORK_PLATE_KEYS = ['art-orbit', 'art-fold', 'art-still'];
   var adminEntriesLoaded = false;
   var adminEntriesRequest = null;
   var adminEntriesLoadedKey = '';
@@ -1159,6 +1163,42 @@
   var adminContentActivePage = 'main';
 
   /* Tab navigation only; panel data bindings remain separate. */
+  // The sidebar is grouped, and the breadcrumb says which group the open section belongs to. Both come from this one
+  // table, so a section can never be announced under a group the owner does not see it under in the menu.
+  var ADMIN_SECTIONS = {
+    dashboard: ['فضای کاری', 'نمای کلی'],
+    studio: ['استودیو', 'استودیوی طراحی'],
+    'studio-pages': ['استودیو', 'صفحات سایت'],
+    products: ['آثار و فروش', 'آثار هنری'],
+    auction: ['آثار و فروش', 'مزایده'],
+    entries: ['آثار و فروش', 'شرکت‌کنندگان'],
+    orders: ['آثار و فروش', 'سفارش‌ها'],
+    fulfilment: ['آثار و فروش', 'تحویل سفارش'],
+    pages: ['محتوای سایت', 'صفحه‌های حقوقی'],
+    content: ['محتوای سایت', 'مدیریت محتوای سایت'],
+    terms: ['محتوای سایت', 'قوانین و شرایط'],
+    enamad: ['محتوای سایت', 'مدیریت اینماد'],
+    status: ['عملیات و وضعیت', 'وضعیت سایت'],
+    ops: ['عملیات و وضعیت', 'کنترل‌های عملیاتی'],
+    settings: ['عملیات و وضعیت', 'تنظیمات و درگاه'],
+    security: ['عملیات و وضعیت', 'امنیت حساب']
+  };
+
+  function updateAdminSection(name) {
+    var trail = document.getElementById('breadcrumb-path');
+    var pair = ADMIN_SECTIONS[name];
+    if (!trail || !pair) return;
+    while (trail.firstChild) trail.removeChild(trail.firstChild);
+    var groupItem = document.createElement('li');
+    groupItem.textContent = pair[0];
+    var current = document.createElement('li');
+    current.textContent = pair[1];
+    current.setAttribute('aria-current', 'step');
+    trail.appendChild(groupItem);
+    trail.appendChild(current);
+    document.title = pair[1] + ' · مدیریت زربانگ';
+  }
+
   function initializeAdminTabs() {
     var tabs = Array.prototype.slice.call(document.querySelectorAll('[data-tab][aria-controls]'));
     if (!tabs.length) return;
@@ -1174,8 +1214,11 @@
         if (panel) panel.hidden = !selected;
       });
       if (moveFocus) tab.focus();
+      updateAdminSection(selectedName);
       if (selectedName === 'dashboard') loadAdminDashboard();
       if (selectedName === 'products') loadAdminProducts();
+      if (selectedName === 'studio') loadAdminStudio();
+      if (selectedName === 'studio-pages') loadAdminStudioPages();
       if (selectedName === 'entries') loadAdminEntries();
       if (selectedName === 'pages') loadAdminPages();
       if (selectedName === 'content') loadAdminContent();
@@ -1290,14 +1333,10 @@
     initializeAdminProductForm();
     initializeAdminAuctionPanel();
     initializeAdminFulfilmentPanel();
+    bindStudioPanel();
 
     var initiallySelected = tabs.find(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }) || tabs[0];
     activateTab(initiallySelected, false);
-  }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initializeAdminTabs, { once: true });
-  } else {
-    initializeAdminTabs();
   }
 
   function formatAdminSessionTime(value) {
@@ -4067,6 +4106,112 @@
     return adminSummaryRequest;
   }
 
+  // The dashboard is a summary of surfaces that live elsewhere, so it reads the same endpoints those surfaces read and
+  // stores no number of its own. Its loaders are shared, which is why opening the panel does not duplicate the request
+  // the products or ops tab would make anyway.
+  var adminStudioCountsCache = null;
+  var adminStudioCountsRequest = null;
+  var adminPendingOrdersCache = null;
+  var adminPendingOrdersRequest = null;
+
+  function isCount(value) {
+    return Number.isSafeInteger(value) && value >= 0;
+  }
+
+  function fetchStudioCounts() {
+    if (adminStudioCountsCache) return Promise.resolve(adminStudioCountsCache);
+    if (adminStudioCountsRequest) return adminStudioCountsRequest;
+    adminStudioCountsRequest = adminSessionReady.then(function () {
+      return api('/api/admin/studio/counts');
+    }).then(function (data) {
+      if (!data || typeof data.available !== 'boolean') throw new Error('ساختار پاسخ شمارش استودیو معتبر نیست.');
+      if (data.available && !(isCount(data.pages) && isCount(data.published) && isCount(data.drafts) && isCount(data.artworks))) {
+        throw new Error('ساختار پاسخ شمارش استودیو معتبر نیست.');
+      }
+      adminStudioCountsCache = data;
+      return data;
+    }).then(function (counts) {
+      adminStudioCountsRequest = null;
+      return counts;
+    }, function (error) {
+      adminStudioCountsRequest = null;
+      throw error;
+    });
+    return adminStudioCountsRequest;
+  }
+
+  function fetchPendingOrderCount() {
+    if (adminPendingOrdersCache !== null) return Promise.resolve(adminPendingOrdersCache);
+    if (adminPendingOrdersRequest) return adminPendingOrdersRequest;
+    adminPendingOrdersRequest = adminSessionReady.then(function () {
+      return api('/api/admin/orders?status=pending&limit=1');
+    }).then(function (data) {
+      var total = data && data.pagination && data.pagination.total;
+      if (!isCount(total)) throw new Error('ساختار پاسخ سفارش‌ها معتبر نیست.');
+      adminPendingOrdersCache = total;
+      return total;
+    }).then(function (total) {
+      adminPendingOrdersRequest = null;
+      return total;
+    }, function (error) {
+      adminPendingOrdersRequest = null;
+      throw error;
+    });
+    return adminPendingOrdersRequest;
+  }
+
+  function setAdminConnection(state) {
+    var label = document.getElementById('connection-state');
+    var dot = document.getElementById('connection-dot');
+    if (!label) return;
+    if (state === 'reading') {
+      label.textContent = 'در حال خواندن وضعیت…';
+      if (dot) dot.classList.remove('is-off');
+    } else if (state === 'online') {
+      label.textContent = 'پاسخ از API گرفته شد';
+      if (dot) dot.classList.remove('is-off');
+    } else {
+      label.textContent = 'هیچ خواندنی از سرور انجام نشد';
+      if (dot) dot.classList.add('is-off');
+    }
+  }
+
+  // The strip that answers "what is actually open right now". Every word in it comes from a server response, and a
+  // source that failed says it failed rather than implying a switch is off because its value could not be read.
+  function renderAdminGates(siteMode, ops, studio) {
+    var line = document.getElementById('gate-line');
+    var badgeText = document.getElementById('env-badge-text');
+    var badge = document.getElementById('env-badge');
+    if (badgeText) {
+      badgeText.textContent = siteMode
+        ? (siteMode.mode === 'coming_soon' ? 'عمومی: حالت به‌زودی' : 'عمومی: سایت کامل')
+        : 'وضعیت محیط خوانده نشده';
+    }
+    if (badge) badge.classList.toggle('is-live', Boolean(siteMode && siteMode.mode === 'full_site'));
+    if (!line) return;
+    while (line.firstChild) line.removeChild(line.firstChild);
+    var parts = [];
+    parts.push(siteMode ? ('حالت سایت: ' + (siteMode.mode === 'coming_soon' ? 'به‌زودی' : 'سایت کامل')
+      + (siteMode.stored ? '' : ' (مقدار ذخیره‌شده‌ای ندارد)')) : 'حالت سایت: خوانده نشد');
+    if (siteMode && siteMode.mode === 'coming_soon') parts.push('فهرست عمومی بسته است');
+    if (Array.isArray(ops)) {
+      ops.forEach(function (row) {
+        var label = OPS_LABELS[row.name] || row.name;
+        parts.push(label + ': ' + (row.on ? 'روشن' : (row.envReady ? 'خاموش (کلید آماده است)' : 'خاموش (محیط آماده نیست)')));
+      });
+    } else {
+      parts.push('کلیدهای عملیاتی: خوانده نشد');
+    }
+    if (studio && studio.available === false) parts.push('استودیو: جدول‌هایش در این پایگاه‌داده نیست');
+    parts.forEach(function (text, index) {
+      var chip = document.createElement('span');
+      chip.className = 'gate-chip' + (/خوانده نشد|نیست$/.test(text) ? ' is-missing' : '');
+      chip.textContent = text;
+      line.appendChild(chip);
+      if (index < parts.length - 1) line.appendChild(document.createTextNode(' '));
+    });
+  }
+
   function loadAdminDashboard() {
     var panel = document.getElementById('panel-dashboard');
     if (!panel) return Promise.resolve();
@@ -4076,8 +4221,9 @@
     var productsValue = document.getElementById('stat-products');
     var entriesValue = document.getElementById('stat-entries');
     var paidValue = document.getElementById('stat-paid');
-    var cards = Array.prototype.slice.call(panel.querySelectorAll('.stats-grid .stat-card'));
-    var gatewayCard = cards[3];
+    var gatewayValue = document.getElementById('stat-gateway');
+    var gatewayCard = gatewayValue && gatewayValue.closest('.stat-card');
+    var gatewayNote = document.getElementById('stat-gateway-note');
     var entriesCard = entriesValue && entriesValue.closest('.stat-card');
     var paidCard = paidValue && paidValue.closest('.stat-card');
     var recent = panel.querySelector('.content-grid .empty-state');
@@ -4113,19 +4259,29 @@
     if (productsValue) showUnavailable(productsValue, '—');
     if (entriesValue) showUnavailable(entriesValue, '—');
     if (paidValue) showUnavailable(paidValue, '—');
-    if (gatewayCard) {
-      var gatewayValue = gatewayCard.querySelector('.stat-word');
-      var gatewayNote = gatewayCard.querySelector('small');
-      showUnavailable(gatewayValue, '—');
-      showUnavailable(gatewayNote, 'وضعیت پیکربندی در دسترس نیست');
-    }
+    showUnavailable(gatewayValue, '—');
+    showUnavailable(gatewayNote, 'وضعیت پیکربندی در دسترس نیست');
+    var studioValues = {
+      pages: document.getElementById('stat-studio-pages'),
+      published: document.getElementById('stat-studio-published'),
+      drafts: document.getElementById('stat-studio-drafts'),
+      ordersPending: document.getElementById('stat-orders-pending')
+    };
+    Object.keys(studioValues).forEach(function (key) { showUnavailable(studioValues[key], '—'); });
+    var gateLine = document.getElementById('gate-line');
+    showUnavailable(gateLine, 'وضعیت درگاه‌ها خوانده نشده است.');
+    setAdminConnection('reading');
     var requests = [
       fetchAdminSummary().then(function (value) { return { value: value }; }, function (error) { return { error: error }; }),
       loadAdminProducts().then(function () {
         return adminProductsCache ? { value: adminProductsCache } : { error: new Error('فهرست محصولات دریافت نشد.') };
       }, function (error) { return { error: error }; }),
       fetchAdminSettings().then(function (value) { return { value: value }; }, function (error) { return { error: error }; }),
-      fetchAdminGateways().then(function (value) { return { value: value }; }, function (error) { return { error: error }; })
+      fetchAdminGateways().then(function (value) { return { value: value }; }, function (error) { return { error: error }; }),
+      fetchStudioCounts().then(function (value) { return { value: value }; }, function (error) { return { error: error }; }),
+      fetchPendingOrderCount().then(function (value) { return { value: value }; }, function (error) { return { error: error }; }),
+      loadAdminSiteMode().then(function (value) { return { value: value }; }, function (error) { return { error: error }; }),
+      loadAdminOps().then(function (value) { return { value: value }; }, function (error) { return { error: error }; })
     ];
 
     adminDashboardRequest = Promise.all(requests).then(function (results) {
@@ -4133,6 +4289,10 @@
       var productsResult = results[1];
       var settingsResult = results[2];
       var gatewaysResult = results[3];
+      var studioResult = results[4];
+      var ordersResult = results[5];
+      var siteModeResult = results[6];
+      var opsResult = results[7];
       var numberFormat = new Intl.NumberFormat('fa-IR');
 
       if (summaryResult.value && entriesValue) entriesValue.textContent = numberFormat.format(summaryResult.value.entries);
@@ -4157,27 +4317,1634 @@
         if (paidCardNote) paidCardNote.textContent = 'مجموع مبلغ: ' + numberFormat.format(summaryResult.value.paidToman) + ' تومان؛ سفارش‌های آزمایشی شامل نمی‌شوند';
       }
 
-      if (gatewayCard && settingsResult.value && gatewaysResult.value) {
+      if (settingsResult.value && gatewaysResult.value && gatewayValue && gatewayNote) {
         var settings = settingsResult.value;
         var gateway = gatewaysResult.value.find(function (item) { return item && item.gatewayKey === settings.defaultGateway; });
-        var gatewayValue = gatewayCard.querySelector('.stat-word');
-        var gatewayNote = gatewayCard.querySelector('small');
         if (gateway) {
-          if (gatewayValue) gatewayValue.textContent = String(gateway.displayName || gateway.gatewayKey);
+          gatewayValue.textContent = String(gateway.displayName || gateway.gatewayKey);
           var modeLabel = gateway.mode === 'test' ? 'آزمایشی' : (gateway.mode === 'live' ? 'واقعیِ ثبت‌شده' : 'نامشخص');
-          if (gatewayNote) gatewayNote.textContent = 'وضعیت پیکربندی: ' + (gateway.enabled ? 'فعال' : 'غیرفعال') + '؛ حالت ' + modeLabel + ' (عملیاتی بودن پرداخت تأیید نمی‌شود)';
-        } else if (gatewayValue && gatewayNote) {
+          gatewayNote.textContent = 'وضعیت پیکربندی: ' + (gateway.enabled ? 'فعال' : 'غیرفعال') + '؛ حالت ' + modeLabel + ' (عملیاتی بودن پرداخت تأیید نمی‌شود)';
+        } else {
           gatewayValue.textContent = String(settings.defaultGateway || '—');
           gatewayNote.textContent = 'جزئیات پیکربندی در دسترس نیست؛ وضعیت پرداخت عملیاتی تأیید نمی‌شود.';
         }
       }
 
-      adminDashboardLoaded = results.every(function (result) { return Boolean(result.value); });
+      if (studioResult.value && studioValues.pages && studioValues.published && studioValues.drafts) {
+        if (studioResult.value.available) {
+          studioValues.pages.textContent = numberFormat.format(studioResult.value.pages);
+          studioValues.published.textContent = numberFormat.format(studioResult.value.published);
+          studioValues.drafts.textContent = numberFormat.format(studioResult.value.drafts);
+        } else {
+          studioValues.pages.textContent = '—';
+          studioValues.published.textContent = '—';
+          studioValues.drafts.textContent = '—';
+          var studioNote = document.getElementById('studio-unavailable-note');
+          if (studioNote) studioNote.textContent = 'migration استودیو در این پایگاه‌داده اجرا نشده است.';
+        }
+      }
+      if (studioValues.ordersPending) {
+        // A genuine zero is an empty queue; a failed read has no value at all. Truthiness drew the first as the second.
+        studioValues.ordersPending.textContent = isCount(ordersResult.value) ? numberFormat.format(ordersResult.value) : '—';
+      }
+      renderAdminGates(siteModeResult.value, opsResult.value, studioResult.value);
+      if (syncNote) {
+        syncNote.textContent = results.slice(0, 4).every(function (result) { return Boolean(result.value); })
+          ? 'وضعیت همگام‌سازی: آخرین خواندن موفق از سرور'
+          : 'وضعیت همگام‌سازی: چند شمارش از سرور خوانده نشد';
+      }
+      setAdminConnection(results.some(function (result) { return Boolean(result.value); }) ? 'online' : 'offline');
+
+      adminDashboardLoaded = results.slice(0, 4).every(function (result) { return Boolean(result.value); });
       adminDashboardRequest = null;
     }, function () {
       adminDashboardRequest = null;
     });
     return adminDashboardRequest;
+  }
+
+  // ---- Studio (Phase D) -------------------------------------------------------------
+  // One state object for the builder, because unlike the other tabs this one holds a document the owner is editing:
+  // `doc` is the working copy and `saved` is the exact text that was last accepted by the server. The difference
+  // between them is what "ذخیره‌نشده" means, and it is the only honest way to decide when to warn about a conflict.
+  var studioState = {
+    schema: null,
+    schemaRequest: null,
+    schemaMax: 40,
+    groups: null,
+    slugPattern: '',
+    reservedSlugs: null,
+    createBusy: false,
+    installed: true,
+    pages: [],
+    pagesFailed: false,
+    works: null,
+    worksRequest: null,
+    worksFailed: false,
+    pageId: null,
+    requested: null,
+    page: null,
+    doc: null,
+    saved: null,
+    selected: null,
+    busy: false,
+    device: 'desktop',
+    previewTimer: null,
+    searchTimer: null,
+    previewReady: false,
+    previewMounted: null
+  };
+  var studioSequence = 0;
+
+  function studioBlockId() {
+    studioSequence = (studioSequence + 1) % 100000;
+    return 'b' + Date.now().toString(36) + '-' + studioSequence.toString(36);
+  }
+
+  function setStudioStatus(message, isError) {
+    var node = document.getElementById('studio-status');
+    if (!node) return;
+    node.textContent = message || '';
+    node.classList.toggle('is-error', Boolean(isError));
+  }
+
+  function setStudioPagesStatus(message, isError) {
+    var node = document.getElementById('studio-pages-status');
+    if (!node) return;
+    node.textContent = message || '';
+    node.classList.toggle('is-error', Boolean(isError));
+  }
+
+  function studioFields(type) {
+    var block = (studioState.schema || []).find(function (item) { return item.type === type; });
+    return block ? block.fields : [];
+  }
+
+  function studioLabel(type) {
+    var block = (studioState.schema || []).find(function (item) { return item.type === type; });
+    return block ? block.label : type;
+  }
+
+  function loadStudioSchema() {
+    if (studioState.schema) return Promise.resolve(studioState.schema);
+    if (studioState.schemaRequest) return studioState.schemaRequest;
+    studioState.schemaRequest = adminSessionReady.then(function () {
+      return api('/api/admin/studio/schema');
+    }).then(function (data) {
+      if (!data || !Array.isArray(data.blocks) || !data.blocks.length) throw new Error('طرح بلوک‌ها از سرور خوانده نشد.');
+      studioState.schema = data.blocks;
+      studioState.groups = data.groups && typeof data.groups === 'object' ? data.groups : {};
+      studioState.schemaMax = Number.isSafeInteger(data.maxBlocks) ? data.maxBlocks : 40;
+      studioState.slugPattern = typeof data.slugPattern === 'string' ? data.slugPattern : '';
+      studioState.reservedSlugs = Array.isArray(data.reservedSlugs) ? data.reservedSlugs.slice() : [];
+      studioState.schemaRequest = null;
+      return studioState.schema;
+    }, function (error) {
+      studioState.schemaRequest = null;
+      throw error;
+    });
+    return studioState.schemaRequest;
+  }
+
+  // The picker reads the catalog through the endpoint the products panel already uses, so the builder and the catalog
+  // cannot disagree about which works exist. Only the fields a page can name are kept; prices, fees and auction dates
+  // never enter the builder's state, because a page block has no business holding them.
+  function loadStudioWorks() {
+    if (studioState.works) return Promise.resolve(studioState.works);
+    if (studioState.worksRequest) return studioState.worksRequest;
+    studioState.worksRequest = adminSessionReady.then(function () {
+      return api('/api/admin/products');
+    }).then(function (data) {
+      if (!data || !Array.isArray(data.products)) throw new Error('فهرست آثار خوانده نشد.');
+      studioState.works = data.products.map(function (product) {
+        return {
+          slug: product.slug,
+          fa: (product.translations && product.translations.fa && product.translations.fa.title) || product.title || '',
+          en: (product.translations && product.translations.en && product.translations.en.title) || '',
+          artworkKey: product.artworkKey || '',
+          status: product.status || '',
+          hidden: product.hidden === true
+        };
+      });
+      studioState.worksFailed = false;
+      studioState.worksRequest = null;
+      return studioState.works;
+    }, function (error) {
+      studioState.works = null;
+      studioState.worksFailed = true;
+      studioState.worksRequest = null;
+      throw error;
+    });
+    return studioState.worksRequest;
+  }
+
+  // The picker is only honest once the catalog is in hand, so every path that shows the builder asks for it — the read
+  // is cached, and a failure repaints the field with its own message instead of leaving a silent empty list.
+  function ensureStudioWorks() {
+    if (studioState.works) return Promise.resolve(studioState.works);
+    return loadStudioWorks().then(function () { renderStudioInspector(); }, function () { renderStudioInspector(); });
+  }
+
+  function studioWorkspace(visible) {
+    var workspace = document.getElementById('studio-workspace');
+    var empty = document.getElementById('studio-no-page');
+    if (workspace) workspace.hidden = !visible;
+    if (empty) empty.hidden = visible;
+  }
+
+  // `keepStatus` exists because a refresh after a write must not erase the message that write just produced. Without
+  // it, «وضعیت به … تغییر کرد» vanished the moment the list came back, which left the owner with no confirmation that
+  // the action they confirmed actually happened.
+  function loadAdminStudioPages(options) {
+    var keepStatus = !!(options && options.keepStatus);
+    var surface = document.getElementById('studio-pages-surface');
+    var unavailable = document.getElementById('studio-unavailable');
+    var count = document.getElementById('studio-page-count');
+    if (!surface) return Promise.resolve();
+    if (count) count.textContent = 'در حال خواندن…';
+    return Promise.all([
+      adminSessionReady.then(function () {
+        var status = document.getElementById('studio-page-filter');
+        var query = document.getElementById('studio-page-search');
+        var params = '?kind=page';
+        if (status && status.value) params += '&status=' + encodeURIComponent(status.value);
+        if (query && query.value.trim()) params += '&q=' + encodeURIComponent(query.value.trim());
+        return api('/api/admin/studio/pages' + params);
+      }).then(function (data) {
+        if (!data || !Array.isArray(data.pages)) throw new Error('فهرست صفحات معتبر نیست.');
+        studioState.pages = data.pages;
+        studioState.pagesFailed = false;
+        return { ok: true };
+      }, function (error) {
+        studioState.pages = [];
+        studioState.pagesFailed = true;
+        return { error: error };
+      }),
+      fetchStudioCounts().then(function (value) { return { value: value }; }, function () { return { value: null }; })
+    ]).then(function (results) {
+      var missing = results[1].value && results[1].value.available === false;
+      studioState.installed = !missing;
+      if (unavailable) unavailable.hidden = !missing;
+      if (surface) surface.hidden = Boolean(missing);
+      // With no studio tables there is nothing to create against, so the entry point is switched off rather than left
+      // to fail with a server error after the owner has filled a form in.
+      var createButton = document.getElementById('studio-new-page');
+      if (createButton) createButton.disabled = Boolean(missing);
+      var createCard = document.getElementById('studio-create-card');
+      if (createCard && missing) createCard.hidden = true;
+      var metaCard = document.getElementById('studio-meta-card');
+      if (missing) {
+        var note = document.getElementById('studio-unavailable-note');
+        if (note) note.textContent = 'جدول‌های استودیو در این پایگاه‌داده نیست؛ این به آن معنا نیست که صفحه‌ای ساخته‌اید و ندید‌ه‌اید.';
+        if (metaCard) metaCard.hidden = true;
+        if (count) count.textContent = 'استودیو نصب نیست';
+        return;
+      }
+      if (results[0].error) {
+        if (count) count.textContent = 'فهرست خوانده نشد';
+        if (!keepStatus) setStudioPagesStatus(results[0].error.message || 'فهرست صفحات خوانده نشد.', true);
+      } else {
+        if (count) count.textContent = studioState.pages.length + ' صفحه';
+        if (!keepStatus) setStudioPagesStatus('');
+      }
+      renderStudioPageRows();
+      fillStudioPageSelect();
+    });
+  }
+
+  function studioStatusLabel(status) {
+    return { draft: 'پیش‌نویس', ready: 'آمادهٔ انتشار', published: 'منتشرشده', disabled: 'از کار افتاده' }[status] || status;
+  }
+
+  function renderStudioPageRows() {
+    var body = document.getElementById('studio-page-rows');
+    var empty = document.getElementById('studio-pages-empty');
+    if (!body) return;
+    while (body.firstChild) body.removeChild(body.firstChild);
+    if (!studioState.pages.length) {
+      // A failed read is reported by the status line above, not by an empty-state that claims there is nothing to edit.
+      if (empty) {
+        empty.hidden = studioState.pagesFailed === true;
+        var title = empty.querySelector('strong');
+        var note = empty.querySelector('p');
+        if (title) title.textContent = 'صفحه‌ای نیست';
+        if (note) note.textContent = 'برای شروع، یک صفحهٔ تازه بسازید.';
+      }
+      return;
+    }
+    if (empty) empty.hidden = true;
+    studioState.pages.forEach(function (page) {
+      var row = document.createElement('tr');
+
+      var nameCell = document.createElement('td');
+      var nameStrong = document.createElement('strong');
+      nameStrong.textContent = page.title.fa || page.title.en || page.slug;
+      var nameSmall = document.createElement('small');
+      nameSmall.textContent = page.title.en && page.title.fa ? page.title.en : 'بی‌تیتر';
+      nameCell.appendChild(nameStrong);
+      nameCell.appendChild(document.createElement('br'));
+      nameCell.appendChild(nameSmall);
+      row.appendChild(nameCell);
+
+      var slugCell = document.createElement('td');
+      slugCell.dir = 'ltr';
+      slugCell.textContent = page.slug;
+      row.appendChild(slugCell);
+
+      var statusCell = document.createElement('td');
+      var pill = document.createElement('span');
+      pill.className = 'studio-pill is-' + page.status;
+      pill.textContent = studioStatusLabel(page.status);
+      statusCell.appendChild(pill);
+      row.appendChild(statusCell);
+
+      var revisionCell = document.createElement('td');
+      revisionCell.textContent = page.publishedRevision ? String(page.publishedRevision) : 'منتشر نشده';
+      row.appendChild(revisionCell);
+
+      var changedCell = document.createElement('td');
+      // Three states, not two: never published, published and untouched since, and published then edited. A page whose
+      // comparison could not be read says so instead of implying it matches the live version.
+      if (!page.publishedRevision) {
+        changedCell.textContent = 'منتشر نشده';
+      } else if (page.hasUnpublishedChanges === true) {
+        changedCell.textContent = 'ویرایش پس از انتشار';
+      } else if (page.hasUnpublishedChanges === false) {
+        changedCell.textContent = 'همان نسخهٔ زنده';
+      } else {
+        changedCell.textContent = 'خوانده نشد';
+      }
+      row.appendChild(changedCell);
+
+      var editedCell = document.createElement('td');
+      editedCell.textContent = page.updatedAt ? new Date(page.updatedAt).toLocaleString('fa-IR') : '—';
+      row.appendChild(editedCell);
+
+      var actionCell = document.createElement('td');
+      var actions = document.createElement('div');
+      actions.className = 'row-actions';
+      var open = document.createElement('button');
+      open.className = 'button button-subtle';
+      open.type = 'button';
+      open.textContent = 'باز کردن';
+      open.dataset.studioAction = 'open';
+      open.dataset.studioId = page.id;
+      var meta = document.createElement('button');
+      meta.className = 'button button-subtle';
+      meta.type = 'button';
+      meta.textContent = 'تنظیمات';
+      meta.dataset.studioAction = 'meta';
+      meta.dataset.studioId = page.id;
+      var remove = document.createElement('button');
+      remove.className = 'button button-danger-outline';
+      remove.type = 'button';
+      remove.textContent = 'حذف';
+      remove.dataset.studioAction = 'delete';
+      remove.dataset.studioId = page.id;
+      remove.dataset.studioSlug = page.slug;
+      actions.appendChild(open);
+      actions.appendChild(meta);
+      actions.appendChild(remove);
+      actionCell.appendChild(actions);
+      row.appendChild(actionCell);
+
+      body.appendChild(row);
+    });
+  }
+
+  function fillStudioPageSelect() {
+    var select = document.getElementById('studio-page-select');
+    if (!select) return;
+    var previous = select.value;
+    while (select.firstChild) select.removeChild(select.firstChild);
+    studioState.pages.forEach(function (page) {
+      var option = document.createElement('option');
+      option.value = page.id;
+      option.textContent = (page.title.fa || page.title.en || page.slug) + ' · ' + page.slug;
+      select.appendChild(option);
+    });
+    if (studioState.pageId) select.value = studioState.pageId;
+    else if (previous && studioState.pages.some(function (page) { return page.id === previous; })) select.value = previous;
+  }
+
+  function openStudioPage(id) {
+    if (studioState.busy) return Promise.resolve();
+    studioState.busy = true;
+    setStudioStatus('در حال خواندن صفحه…', false);
+    return adminSessionReady.then(function () {
+      return api('/api/admin/studio/pages/' + encodeURIComponent(id));
+    }).then(function (data) {
+      if (!data || !data.page || !data.page.draftDoc) throw new Error('صفحه خوانده نشد.');
+      studioState.busy = false;
+      studioState.pageId = data.page.id;
+      studioState.page = data.page;
+      studioState.doc = { version: data.page.draftDoc.version || 1, blocks: JSON.parse(JSON.stringify(data.page.draftDoc.blocks || [])) };
+      studioState.saved = JSON.stringify(studioState.doc);
+      studioState.selected = studioState.doc.blocks.length ? studioState.doc.blocks[0].id : null;
+      studioWorkspace(true);
+      markStudioChanged();
+      // The settings card is bound to studioState.page, so it has to be rewritten by every page load. Opening page B
+      // over a card still showing page A would save A's titles and slug onto B on the next innocent «ذخیرهٔ تنظیمات».
+      fillStudioMetaForm(data.page);
+      studioFormMessage('');
+      renderStudioPalette();
+      renderStudioCanvas();
+      renderStudioInspector();
+      mountStudioPreview();
+      // A frame already showing this page is not reloaded, so the document the panel just read has to be posted to it —
+      // otherwise a restore or a re-open leaves the preview on the layout the owner was looking at before.
+      pushStudioPreview();
+      renderStudioRevisions(data.revisions || []);
+      setStudioPagesStatus('');
+      setStudioStatus('صفحه باز شد. تغییر تا ذخیره، عمومی نمی‌شود.', false);
+      // Neither read can un-open a page that did open, so each reports its own failure where it belongs: the schema in
+      // the status line, the catalog inside the field that needs it.
+      return Promise.all([
+        loadStudioSchema().then(null, function (error) {
+          setStudioStatus('طرح بلوک‌ها از سرور خوانده نشد: ' + (error.message || 'خطا'), true);
+        }),
+        ensureStudioWorks()
+      ]);
+    }, function (error) {
+      studioState.busy = false;
+      setStudioStatus(error.message || 'صفحه باز نشد.', true);
+      setStudioPagesStatus(error.message || 'صفحه باز نشد.', true);
+    });
+  }
+
+  function renderStudioPalette() {
+    var list = document.getElementById('studio-palette');
+    if (!list || !studioState.schema) return;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    studioState.schema.forEach(function (block) {
+      var item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'palette-item';
+      item.dataset.studioAdd = block.type;
+      item.setAttribute('aria-label', 'افزودن بلوک ' + block.label);
+      var icon = document.createElement('span');
+      icon.className = 'palette-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = block.icon || '▤';
+      var label = document.createElement('span');
+      label.className = 'palette-label';
+      label.textContent = block.label;
+      var group = document.createElement('span');
+      group.className = 'palette-group';
+      // The category name comes from the server contract, and an unmapped group is shown by its key rather than
+      // dropped: a block nobody can categorise is worse than a label the owner has not seen in Persian yet.
+      group.textContent = (studioState.groups && studioState.groups[block.group]) || block.group || '';
+      item.appendChild(icon);
+      item.appendChild(label);
+      item.appendChild(group);
+      list.appendChild(item);
+    });
+  }
+
+  function studioPrimaryField(type) {
+    var fields = studioFields(type);
+    var preferred = fields.find(function (field) { return field.name === 'title'; });
+    if (preferred) return preferred;
+    return fields.find(function (field) { return field.kind === 'text'; }) || null;
+  }
+
+  function renderStudioCanvas() {
+    var canvas = document.getElementById('studio-canvas');
+    var emptyNote = document.getElementById('studio-canvas-empty');
+    var note = document.getElementById('studio-canvas-note');
+    if (!canvas) return;
+    var blocks = studioState.doc ? studioState.doc.blocks : [];
+    if (note) note.textContent = blocks.length + ' بلوک — سقف هر صفحه ' + studioState.schemaMax + ' بلوک است.';
+    if (emptyNote) emptyNote.hidden = blocks.length > 0;
+    while (canvas.firstChild) canvas.removeChild(canvas.firstChild);
+    blocks.forEach(function (block, index) {
+      var item = document.createElement('li');
+      item.className = 'block-card' + (block.id === studioState.selected ? ' is-selected' : '');
+      item.dataset.studioBlock = block.id;
+      item.setAttribute('draggable', 'true');
+      item.tabIndex = block.id === studioState.selected ? 0 : -1;
+      item.setAttribute('role', 'button');
+      item.setAttribute('aria-label', 'بلوک ' + (index + 1) + ': ' + studioLabel(block.type));
+
+      var head = document.createElement('div');
+      head.className = 'block-card-head';
+      var order = document.createElement('span');
+      order.className = 'block-order';
+      order.textContent = String(index + 1);
+      var type = document.createElement('span');
+      type.className = 'block-type';
+      type.textContent = studioLabel(block.type);
+      head.appendChild(order);
+      head.appendChild(type);
+      item.appendChild(head);
+
+      var primary = studioPrimaryField(block.type);
+      if (primary) {
+        var label = document.createElement('label');
+        label.className = 'block-field';
+        var caption = document.createElement('span');
+        caption.textContent = primary.label;
+        var input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'block-text';
+        input.maxLength = primary.max || 160;
+        input.value = typeof block.props[primary.name] === 'string' ? block.props[primary.name] : '';
+        input.dataset.studioField = primary.name;
+        input.dataset.studioBlockId = block.id;
+        label.appendChild(caption);
+        label.appendChild(input);
+        item.appendChild(label);
+      }
+      canvas.appendChild(item);
+    });
+  }
+
+  // A choice is one of the values the shipped renderer switches on, so the owner picks it by name rather than guessing a
+  // keyword: radios make the whole set visible at once, and the plate field draws the swatch it names, which is the only
+  // honest way to answer "which image" without an image library the project does not have.
+  function appendStudioChoices(row, block, field) {
+    var group = document.createElement('div');
+    var caption = document.createElement('span');
+    caption.className = 'inspector-caption';
+    caption.textContent = field.label;
+    var labelId = 'studio-choice-' + block.id + '-' + field.name;
+    caption.id = labelId;
+    group.className = 'inspector-choices';
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-labelledby', labelId);
+    var current = block.props[field.name] || field.default || '';
+    var plates = field.name === 'artwork';
+    if (plates) group.className += ' is-plates';
+    (field.values || []).forEach(function (value) {
+      var option = document.createElement('label');
+      option.className = 'choice-option';
+      var input = document.createElement('input');
+      input.type = 'radio';
+      input.name = labelId;
+      input.value = value;
+      input.checked = current === value;
+      input.dataset.studioField = field.name;
+      input.dataset.studioBlockId = block.id;
+      input.dataset.studioKind = 'choice';
+      option.appendChild(input);
+      // The visible card is a sibling of the input, not its parent, so "selected" is drawn from the control's real
+      // state by `input:checked ~ .choice-face`. A class the panel sets would go stale the moment a keyboard choice
+      // changes the value, and a stale highlight on a design control is a lie about the document.
+      var face = document.createElement('span');
+      face.className = 'choice-face';
+      if (plates) {
+        var swatch = document.createElement('span');
+        swatch.className = 'plate-swatch is-' + value;
+        swatch.setAttribute('aria-hidden', 'true');
+        face.appendChild(swatch);
+      }
+      var text = document.createElement('span');
+      text.className = 'choice-label';
+      text.textContent = studioChoiceLabel(field, value);
+      face.appendChild(text);
+      option.appendChild(face);
+      group.appendChild(option);
+    });
+    row.appendChild(caption);
+    row.appendChild(group);
+  }
+
+  function studioChoiceLabel(field, value) {
+    var index = (field.values || []).indexOf(value);
+    var labels = field.valueLabels || [];
+    return index >= 0 && labels[index] ? labels[index] : value;
+  }
+
+  function studioWorkLimit(blockType, fieldName) {
+    var field = studioFields(blockType).find(function (item) { return item.name === fieldName; });
+    return field && Number.isSafeInteger(field.max) ? field.max : 12;
+  }
+
+  function studioWorkStatus(work) {
+    var names = { open: 'فهرست‌شده', ended: 'پایان‌یافته', draft: 'پیش‌نویس', 'not-open': 'شروع نشده' };
+    return (names[work.status] || work.status || 'بی‌وضعیت') + (work.hidden ? ' · پنهان' : '');
+  }
+
+  // The work field lists the catalog in the order the document stores it, and a slug the catalog no longer answers
+  // stays visible as unknown. Dropping it silently would let a saved page hold something the owner never chose to keep.
+  function appendStudioWorks(row, block, field) {
+    var chosen = Array.isArray(block.props[field.name]) ? block.props[field.name] : [];
+    var caption = document.createElement('span');
+    caption.className = 'inspector-caption';
+    caption.textContent = field.label;
+    row.appendChild(caption);
+    var wrap = document.createElement('div');
+    wrap.className = 'inspector-works';
+    var note = document.createElement('p');
+    note.className = 'works-note';
+    wrap.appendChild(note);
+    if (studioState.works === null) {
+      note.textContent = studioState.worksFailed
+        ? 'فهرست آثار از سرور خوانده نشد؛ فعلاً نامک‌ها را دستی وارد کنید.'
+        : 'در حال خواندن فهرست آثار…';
+      appendStudioWorkText(wrap, block, field, chosen);
+      row.appendChild(wrap);
+      return;
+    }
+    if (!studioState.works.length) {
+      note.textContent = 'هنوز هیچ اثری در فهرست نیست؛ می‌توانید نامک اثر را بعد از ساخت اثر انتخاب کنید.';
+      appendStudioWorkText(wrap, block, field, chosen);
+      row.appendChild(wrap);
+      return;
+    }
+    var limit = studioWorkLimit(block.type, field.name);
+    note.textContent = chosen.length + ' از ' + studioState.works.length + ' اثر انتخاب شده — سقف این بلوک ' + limit + ' است.';
+    var ordered = chosen.map(function (slug) {
+      return studioState.works.find(function (work) { return work.slug === slug; }) || null;
+    }).filter(Boolean);
+    ordered = ordered.concat(studioState.works.filter(function (work) { return chosen.indexOf(work.slug) === -1; }));
+    ordered.forEach(function (work) {
+      wrap.appendChild(studioWorkOption(field.name, block.id, work.slug, work.fa || work.en || work.slug,
+        studioWorkStatus(work), work.artworkKey || 'art-orbit', chosen.indexOf(work.slug)));
+    });
+    chosen.filter(function (slug) {
+      return !studioState.works.some(function (work) { return work.slug === slug; });
+    }).forEach(function (slug) {
+      var option = studioWorkOption(field.name, block.id, slug, slug, 'در فهرست آثار نیست', 'art-orbit', chosen.indexOf(slug));
+      option.classList.add('is-unknown');
+      wrap.appendChild(option);
+    });
+    row.appendChild(wrap);
+  }
+
+  function studioWorkOption(fieldName, blockId, slug, name, meta, plate, order) {
+    var option = document.createElement('label');
+    option.className = 'work-option';
+    var input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = order >= 0;
+    input.dataset.studioField = fieldName;
+    input.dataset.studioBlockId = blockId;
+    input.dataset.studioWork = slug;
+    option.appendChild(input);
+    var face = document.createElement('span');
+    face.className = 'work-face';
+    var swatch = document.createElement('span');
+    swatch.className = 'plate-swatch is-' + plate;
+    swatch.setAttribute('aria-hidden', 'true');
+    var nameNode = document.createElement('span');
+    nameNode.className = 'work-name';
+    nameNode.textContent = name;
+    var metaNode = document.createElement('span');
+    metaNode.className = 'work-meta';
+    metaNode.textContent = meta;
+    face.appendChild(swatch);
+    face.appendChild(nameNode);
+    face.appendChild(metaNode);
+    if (order >= 0) {
+      var badge = document.createElement('span');
+      badge.className = 'work-order';
+      badge.textContent = String(order + 1);
+      face.appendChild(badge);
+    }
+    option.appendChild(face);
+    return option;
+  }
+
+  // The fallback stays when there is nothing to pick from, so a page can still name a work the owner intends to create.
+  function appendStudioWorkText(wrap, block, field, chosen) {
+    var label = document.createElement('label');
+    label.className = 'work-fallback';
+    var input = document.createElement('textarea');
+    input.rows = 3;
+    input.dir = 'ltr';
+    input.value = chosen.join('\n');
+    input.placeholder = 'یک نامک در هر خط';
+    input.dataset.studioField = field.name;
+    input.dataset.studioBlockId = block.id;
+    input.dataset.studioKind = 'artworkRefs';
+    label.appendChild(input);
+    wrap.appendChild(label);
+  }
+
+  function toggleStudioWork(blockId, fieldName, slug, checked) {
+    var block = studioState.doc.blocks.find(function (item) { return item.id === blockId; });
+    if (!block) return;
+    var list = (Array.isArray(block.props[fieldName]) ? block.props[fieldName] : [])
+      .filter(function (item) { return item !== slug; });
+    var limit = studioWorkLimit(block.type, fieldName);
+    if (checked && list.length >= limit) {
+      setStudioStatus('سقف این بلوک ' + limit + ' اثر است؛ پیش از افزودن، یکی را بردارید.', true);
+      renderStudioInspector();
+      return;
+    }
+    if (checked) list.push(slug);
+    block.props[fieldName] = list;
+    markStudioChanged();
+    pushStudioPreview();
+    renderStudioInspector();
+    // The list repaints to move the order badges, so focus is handed back to the box the owner just pressed; without
+    // this a keyboard user starts the tab order over on every toggle. Matched by iteration because a typed slug is not
+    // guaranteed to be a legal selector.
+    var inputs = document.querySelectorAll('#studio-inspector input[type="checkbox"]');
+    for (var i = 0; i < inputs.length; i += 1) {
+      if (inputs[i].dataset.studioWork === slug && inputs[i].dataset.studioBlockId === blockId) { inputs[i].focus(); break; }
+    }
+  }
+
+  function renderStudioInspector() {
+    var host = document.getElementById('studio-inspector');
+    var note = document.getElementById('studio-inspector-note');
+    if (!host) return;
+    while (host.firstChild) host.removeChild(host.firstChild);
+    var block = studioSelectedBlock();
+    if (!block) {
+      if (note) note.textContent = 'بلوکی انتخاب نشده است.';
+      setStudioBlockControls(false);
+      return;
+    }
+    if (note) note.textContent = studioLabel(block.type);
+    studioFields(block.type).forEach(function (field) {
+      var row = document.createElement('div');
+      row.className = 'inspector-field';
+      if (field.kind === 'choice') appendStudioChoices(row, block, field);
+      else if (field.kind === 'artworkRefs') appendStudioWorks(row, block, field);
+      else appendStudioText(row, block, field);
+      host.appendChild(row);
+    });
+    setStudioBlockControls(true);
+  }
+
+  function appendStudioText(row, block, field) {
+    var label = document.createElement('label');
+    var caption = document.createElement('span');
+    caption.className = 'inspector-caption';
+    caption.textContent = field.label + (field.max ? ' (حداکثر ' + field.max + ')' : '');
+    label.appendChild(caption);
+    var input;
+    if (field.kind === 'link') {
+      input = document.createElement('input');
+      input.type = 'url';
+      input.dir = 'ltr';
+      input.placeholder = '/gallery/ یا https://…';
+      input.value = block.props[field.name] || '';
+    } else if (field.multiline) {
+      input = document.createElement('textarea');
+      input.rows = 4;
+      input.maxLength = field.max || 160;
+      input.value = block.props[field.name] || '';
+    } else {
+      input = document.createElement('input');
+      input.type = 'text';
+      input.maxLength = field.max || 160;
+      input.value = typeof block.props[field.name] === 'string' ? block.props[field.name] : '';
+    }
+    input.dataset.studioField = field.name;
+    input.dataset.studioBlockId = block.id;
+    input.dataset.studioKind = field.kind;
+    label.appendChild(input);
+    row.appendChild(label);
+  }
+
+  function setStudioBlockControls(enabled) {
+    ['studio-block-up', 'studio-block-down', 'studio-block-duplicate', 'studio-block-delete'].forEach(function (id) {
+      var button = document.getElementById(id);
+      if (button) button.disabled = !enabled || studioState.busy;
+    });
+  }
+
+  function studioSelectedBlock() {
+    if (!studioState.doc || !studioState.selected) return null;
+    return studioState.doc.blocks.find(function (block) { return block.id === studioState.selected; }) || null;
+  }
+
+  function markStudioChanged() {
+    var flag = document.getElementById('studio-changed');
+    var changed = studioState.doc && studioState.saved !== JSON.stringify(studioState.doc);
+    if (flag) flag.hidden = !changed;
+    var save = document.getElementById('studio-save');
+    if (save) save.disabled = studioState.busy || !changed;
+  }
+
+  // The preview follows the working copy, not the stored one, and it is throttled so typing does not post a message
+  // per keystroke. Only the frame this panel created is addressed, on this exact origin.
+  function pushStudioPreview() {
+    if (studioState.previewTimer) clearTimeout(studioState.previewTimer);
+    studioState.previewTimer = setTimeout(function () {
+      studioState.previewTimer = null;
+      var frame = document.getElementById('studio-preview-frame');
+      if (!frame || !frame.contentWindow || !studioState.doc) return;
+      frame.contentWindow.postMessage({ type: 'zarbang-studio:draft', doc: studioState.doc }, window.location.origin);
+    }, 220);
+  }
+
+  // Mounted once per page: re-setting `src` on every tab activation would reload a frame that already shows the right
+  // document and throw away the owner's unsaved live edits with it.
+  function mountStudioPreview() {
+    var frame = document.getElementById('studio-preview-frame');
+    if (!frame || !studioState.pageId) return;
+    if (studioState.previewMounted === studioState.pageId && frame.getAttribute('src')) return;
+    studioState.previewMounted = studioState.pageId;
+    studioState.previewReady = false;
+    frame.src = '/studio/preview/' + encodeURIComponent(studioState.pageId) + '/?slot=draft';
+  }
+
+  // The frame lays out at a device's own width, which is only meaningful if the owner can see what width that turned
+  // out to be. The number is read back from the frame, never assumed from the button, so a caption that disagrees
+  // with the layout would be visible rather than silently wrong.
+  function reportStudioWidth() {
+    var node = document.getElementById('studio-preview-width');
+    var frame = document.getElementById('studio-preview-frame');
+    if (!node || !frame) return;
+    var width = 0;
+    try {
+      width = frame.contentWindow && frame.contentWindow.innerWidth ? frame.contentWindow.innerWidth : 0;
+    } catch (error) {
+      width = 0;
+    }
+    node.textContent = width
+      ? 'عرض کادر پیش‌نمایش ' + width + ' پیکسل است — همان عرضی که بلوک‌ها در آن چیده می‌شوند.'
+      : '';
+  }
+
+  function setStudioDevice(device) {
+    var shell = document.getElementById('studio-preview-shell');
+    if (!shell) return;
+    studioState.device = device;
+    shell.className = 'preview-frame is-' + device;
+    ['desktop', 'tablet', 'mobile'].forEach(function (name) {
+      var button = document.getElementById('studio-device-' + name);
+      if (!button) return;
+      var active = name === device;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    reportStudioWidth();
+  }
+
+  function addStudioBlock(type) {
+    var blocks = studioState.doc ? studioState.doc.blocks : [];
+    if (blocks.length >= studioState.schemaMax) {
+      setStudioStatus('سقف بلوک‌های یک صفحه پر شده است.', true);
+      return;
+    }
+    var props = {};
+    studioFields(type).forEach(function (field) {
+      if (field.kind === 'choice') props[field.name] = field.default || '';
+      else if (field.kind === 'artworkRefs') props[field.name] = [];
+      else props[field.name] = '';
+    });
+    var block = { id: studioBlockId(), type: type, props: props };
+    blocks.push(block);
+    studioState.doc.blocks = blocks;
+    studioState.selected = block.id;
+    renderStudioCanvas();
+    renderStudioInspector();
+    markStudioChanged();
+    pushStudioPreview();
+    var focusTarget = document.querySelector('[data-studio-block="' + block.id + '"]');
+    if (focusTarget) focusTarget.focus();
+  }
+
+  function studioBlockIndex(id) {
+    return studioState.doc.blocks.findIndex(function (block) { return block.id === id; });
+  }
+
+  function moveStudioBlock(id, delta) {
+    var blocks = studioState.doc.blocks;
+    var index = studioBlockIndex(id);
+    var target = index + delta;
+    if (index < 0 || target < 0 || target >= blocks.length) return;
+    var moved = blocks.splice(index, 1)[0];
+    blocks.splice(target, 0, moved);
+    studioState.selected = id;
+    renderStudioCanvas();
+    markStudioChanged();
+    pushStudioPreview();
+    var focusTarget = document.querySelector('[data-studio-block="' + id + '"]');
+    if (focusTarget) focusTarget.focus();
+  }
+
+  function duplicateStudioBlock(id) {
+    var blocks = studioState.doc.blocks;
+    var index = studioBlockIndex(id);
+    if (index < 0) return;
+    if (blocks.length >= studioState.schemaMax) {
+      setStudioStatus('سقف بلوک‌های یک صفحه پر شده است.', true);
+      return;
+    }
+    var copy = JSON.parse(JSON.stringify(blocks[index]));
+    copy.id = studioBlockId();
+    blocks.splice(index + 1, 0, copy);
+    studioState.selected = copy.id;
+    renderStudioCanvas();
+    renderStudioInspector();
+    markStudioChanged();
+    pushStudioPreview();
+  }
+
+  function deleteStudioBlock(id) {
+    var index = studioBlockIndex(id);
+    if (index < 0) return;
+    studioState.doc.blocks.splice(index, 1);
+    studioState.selected = studioState.doc.blocks.length
+      ? studioState.doc.blocks[Math.min(index, studioState.doc.blocks.length - 1)].id
+      : null;
+    renderStudioCanvas();
+    renderStudioInspector();
+    markStudioChanged();
+    pushStudioPreview();
+  }
+
+  function applyStudioField(blockId, fieldName, kind, raw, source) {
+    var block = studioState.doc.blocks.find(function (item) { return item.id === blockId; });
+    if (!block) return;
+    if (kind === 'artworkRefs') {
+      var typed = String(raw).split('\n').map(function (item) { return item.trim(); }).filter(Boolean);
+      var unique = typed.filter(function (item, index) { return typed.indexOf(item) === index; });
+      var limit = studioWorkLimit(block.type, fieldName);
+      block.props[fieldName] = unique.slice(0, limit);
+      // The server refuses a longer list, so naming the dropped entries here is the difference between an edited page
+      // and a save that fails with a message the owner cannot act on.
+      if (unique.length > limit) {
+        setStudioStatus('سقف این بلوک ' + limit + ' اثر است؛ ' + (unique.length - limit) + ' نامک اضافه کنار گذاشته شد.', true);
+      }
+    } else if (kind === 'text' || kind === 'link' || kind === 'choice') {
+      block.props[fieldName] = String(raw);
+    }
+    // The container the keystroke came from must not be rebuilt, or the caret is lost after the first character.
+    // The other one mirrors the same property, and rebuilding it is what keeps card and inspector in step. A keystroke
+    // typed inside the preview belongs to neither, so both are rebuilt to show it.
+    if (source === 'preview') {
+      renderStudioCanvas();
+      renderStudioInspector();
+    } else if (source === 'canvas') {
+      renderStudioInspector();
+    } else {
+      renderStudioCanvas();
+    }
+    markStudioChanged();
+    pushStudioPreview();
+  }
+
+  // Text typed directly inside the preview arrives as data, never as markup. The field has to be a text property the
+  // schema declares for that block type, and the value is clamped to the ceiling the server will enforce on save, so a
+  // preview keystroke cannot invent a property or smuggle a longer document than the one that would be accepted.
+  function applyStudioPreviewEdit(data) {
+    if (!studioState.doc || !data || typeof data !== 'object') return;
+    if (typeof data.blockId !== 'string' || typeof data.field !== 'string' || typeof data.text !== 'string') return;
+    var block = studioState.doc.blocks.find(function (item) { return item.id === data.blockId; });
+    if (!block) return;
+    var editable = studioFields(block.type).find(function (field) { return field.name === data.field && field.kind === 'text'; });
+    if (!editable) return;
+    applyStudioField(block.id, editable.name, 'text', data.text.slice(0, editable.max || 160), 'preview');
+    setStudioStatus('متن در پیش‌نمایش ویرایش شد — تا ذخیره، روی سرور نیست.', false);
+  }
+
+  function saveStudioDraft() {
+    if (studioState.busy || !studioState.pageId) return;
+    studioState.busy = true;
+    setStudioBlockControls(false);
+    var save = document.getElementById('studio-save');
+    if (save) { save.disabled = true; save.setAttribute('aria-busy', 'true'); }
+    setStudioStatus('در حال ذخیره…', false);
+    var payload = { doc: studioState.doc, rev: studioState.page.rev };
+    adminSessionReady.then(function () {
+      return api('/api/admin/studio/pages/' + encodeURIComponent(studioState.pageId), { method: 'PUT', body: payload });
+    }).then(function (data) {
+      if (!data || !data.page) throw new Error('پاسخ ذخیره معتبر نیست.');
+      studioState.page = data.page;
+      studioState.doc = { version: data.page.draftDoc.version || 1, blocks: JSON.parse(JSON.stringify(data.page.draftDoc.blocks || [])) };
+      studioState.saved = JSON.stringify(studioState.doc);
+      studioState.busy = false;
+      if (save) save.removeAttribute('aria-busy');
+      setStudioBlockControls(true);
+      renderStudioCanvas();
+      renderStudioInspector();
+      markStudioChanged();
+      var frame = document.getElementById('studio-preview-frame');
+      if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'zarbang-studio:refresh' }, window.location.origin);
+      setStudioStatus('پیش‌نویس ذخیره شد؛ هنوز منتشر نشده است.', false);
+      showAdminToast('پیش‌نویس ذخیره شد.', false);
+      loadAdminStudioPages({ keepStatus: true });
+    }, function (error) {
+      studioState.busy = false;
+      if (save) { save.removeAttribute('aria-busy'); save.disabled = false; }
+      setStudioBlockControls(true);
+      var translated = studioSaveRefusal(error.message);
+      setStudioStatus(translated || (error.message || 'ذخیره انجام نشد.'), true);
+      showAdminToast(translated ? 'ذخیره انجام نشد؛ متن شما نگه داشته شده است.' : (error.message || 'ذخیره انجام نشد.'), true);
+    });
+  }
+
+  // The schema sentences an owner can cause from the canvas all arrive in English, and a body-size error says nothing
+  // about the page they were editing. Anything the panel cannot explain stays as the server said it.
+  function studioSaveRefusal(message) {
+    var text = String(message || '');
+    if (/revision|changed since/i.test(text)) {
+      return 'این صفحه پس از باز شدن تغییر کرده است. متن شما نگه داشته شده؛ با «بازخوانی» نسخهٔ تازه را بخوانید و دوباره ذخیره کنید.';
+    }
+    if (/too large/i.test(text)) {
+      return 'صفحه از حد مجاز خودش بزرگ‌تر است. متن‌های بلند را به دو صفحه تقسیم کنید یا بلوک‌های اضافی را حذف کنید؛ متن شما نگه داشته شده است.';
+    }
+    if (/is longer than/i.test(text)) {
+      return 'متن یکی از فیلدها از حد مجاز همان فیلد بلندتر است. همان متن را کوتاه کنید و دوباره ذخیره کنید؛ متن شما نگه داشته شده است.';
+    }
+    return null;
+  }
+
+  function studioFormMessage(message, isError) {
+    var node = document.getElementById('studio-meta-error');
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+    node.classList.toggle('is-error', Boolean(isError));
+  }
+
+  function studioFormBusy(busy) {
+    ['studio-save-meta', 'studio-publish-page', 'studio-new-page'].forEach(function (id) {
+      var button = document.getElementById(id);
+      if (!button) return;
+      button.disabled = busy || (id === 'studio-new-page' && studioState.installed === false);
+      if (busy) button.setAttribute('aria-busy', 'true');
+      else button.removeAttribute('aria-busy');
+    });
+  }
+
+  function readStudioMetaForm() {
+    return {
+      slug: (document.getElementById('studio-slug') || {}).value || '',
+      kind: (document.getElementById('studio-kind') || {}).value || 'page',
+      status: (document.getElementById('studio-status-choice') || {}).value || 'draft',
+      titleFa: (document.getElementById('studio-title-fa') || {}).value || '',
+      titleEn: (document.getElementById('studio-title-en') || {}).value || '',
+      summaryFa: (document.getElementById('studio-summary-fa') || {}).value || '',
+      summaryEn: (document.getElementById('studio-summary-en') || {}).value || '',
+      seoTitleFa: (document.getElementById('studio-seo-fa') || {}).value || '',
+      seoTitleEn: (document.getElementById('studio-seo-en') || {}).value || '',
+      metaFa: (document.getElementById('studio-meta-fa') || {}).value || '',
+      metaEn: (document.getElementById('studio-meta-en') || {}).value || ''
+    };
+  }
+
+  function fillStudioMetaForm(page) {
+    var pairs = [
+      ['studio-slug', page.slug], ['studio-kind', page.kind], ['studio-status-choice', page.status],
+      ['studio-title-fa', page.title.fa], ['studio-title-en', page.title.en],
+      ['studio-summary-fa', page.summary.fa], ['studio-summary-en', page.summary.en],
+      ['studio-seo-fa', page.seoTitle.fa], ['studio-seo-en', page.seoTitle.en],
+      ['studio-meta-fa', page.metaDescription.fa], ['studio-meta-en', page.metaDescription.en]
+    ];
+    pairs.forEach(function (pair) {
+      var node = document.getElementById(pair[0]);
+      if (node) node.value = pair[1] || '';
+    });
+    var sub = document.getElementById('studio-meta-sub');
+    if (sub) sub.textContent = 'ویرایش ' + page.rev + ' · ' + (page.publishedRevision ? 'نسخهٔ زنده ' + page.publishedRevision : 'منتشر نشده');
+    var link = document.getElementById('studio-preview-link');
+    if (link) link.href = '/studio/preview/' + encodeURIComponent(page.id) + '/?slot=draft';
+  }
+
+  function openStudioMeta(id) {
+    return adminSessionReady.then(function () {
+      return api('/api/admin/studio/pages/' + encodeURIComponent(id));
+    }).then(function (data) {
+      if (!data || !data.page) throw new Error('صفحه خوانده نشد.');
+      studioState.pageId = data.page.id;
+      studioState.page = data.page;
+      studioState.doc = { version: data.page.draftDoc.version || 1, blocks: JSON.parse(JSON.stringify(data.page.draftDoc.blocks || [])) };
+      studioState.saved = JSON.stringify(studioState.doc);
+      var card = document.getElementById('studio-meta-card');
+      if (card) card.hidden = false;
+      fillStudioMetaForm(data.page);
+      studioFormMessage('');
+      renderStudioRevisions(data.revisions || []);
+      return data;
+    }, function (error) {
+      studioFormMessage(error.message || 'صفحه خوانده نشد.', true);
+      var card = document.getElementById('studio-meta-card');
+      if (card) card.hidden = false;
+    });
+  }
+
+  function renderStudioRevisions(revisions) {
+    var body = document.getElementById('studio-revision-rows');
+    var empty = document.getElementById('studio-revisions-empty');
+    if (!body) return;
+    while (body.firstChild) body.removeChild(body.firstChild);
+    if (!revisions.length) {
+      if (empty) empty.hidden = false;
+      return;
+    }
+    if (empty) empty.hidden = true;
+    var live = studioState.page ? studioState.page.publishedRevision : null;
+    revisions.forEach(function (revision) {
+      var row = document.createElement('tr');
+      var numberCell = document.createElement('td');
+      numberCell.textContent = String(revision.revision);
+      numberCell.dir = 'ltr';
+      if (live && revision.revision === live) {
+        var mark = document.createElement('span');
+        mark.className = 'studio-pill is-published revision-live';
+        mark.textContent = 'نسخهٔ زنده';
+        numberCell.appendChild(document.createTextNode(' '));
+        numberCell.appendChild(mark);
+      }
+      var blocksCell = document.createElement('td');
+      blocksCell.textContent = String(revision.blocks);
+      var timeCell = document.createElement('td');
+      timeCell.textContent = revision.createdAt ? new Date(revision.createdAt).toLocaleString('fa-IR') : '—';
+      var actionCell = document.createElement('td');
+      var restore = document.createElement('button');
+      restore.className = 'button button-subtle';
+      restore.type = 'button';
+      // Restoring loads an old version into the draft slot; it never touches what visitors are served. The button says
+      // so, because the difference between "my draft changed" and "the live page changed" is the whole point of the gap.
+      restore.textContent = revision.revision === live ? 'بازخوانی در پیش‌نویس' : 'بازگردانی به پیش‌نویس';
+      restore.setAttribute('aria-label', 'نسخهٔ ' + revision.revision + ' را در پیش‌نویس بازگردانی می‌کند؛ نسخهٔ زنده تغییر نمی‌کند.');
+      restore.dataset.studioRestore = String(revision.revision);
+      actionCell.appendChild(restore);
+      row.appendChild(numberCell);
+      row.appendChild(blocksCell);
+      row.appendChild(timeCell);
+      row.appendChild(actionCell);
+      body.appendChild(row);
+    });
+  }
+
+  // Page creation is a form, not a prompt. A prompt cannot carry the slug rule, cannot keep what the owner typed when
+  // the server says no, and cannot offer the bilingual titles the row actually stores — and an owner who loses a typed
+  // value to a failed request has to start over, which is the failure this panel is meant to avoid.
+  function studioCreateError(message) {
+    var node = document.getElementById('studio-create-error');
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function fillStudioCreateHints() {
+    var hint = document.getElementById('studio-create-hint');
+    if (!hint) return;
+    var show = function () {
+      hint.textContent = (studioState.slugPattern ? 'الگو: ' + studioState.slugPattern + ' · ' : '') +
+        'نامک‌های رزرو: ' + (studioState.reservedSlugs || []).join('، ');
+    };
+    if (studioState.reservedSlugs && studioState.reservedSlugs.length) { show(); return; }
+    loadStudioSchema().then(show, function () { show(); });
+  }
+
+  function setStudioCreateOpen(open) {
+    var card = document.getElementById('studio-create-card');
+    if (!card) return;
+    card.hidden = !open;
+    if (open) {
+      fillStudioCreateHints();
+      var slug = document.getElementById('studio-new-slug');
+      if (slug) slug.focus();
+    } else {
+      studioCreateError('');
+      var back = document.getElementById('studio-new-page');
+      if (back) back.focus();
+    }
+  }
+
+  function studioCreateBusy(busy) {
+    studioState.createBusy = busy;
+    ['studio-create-submit', 'studio-new-page'].forEach(function (id) {
+      var button = document.getElementById(id);
+      if (!button) return;
+      button.disabled = busy || (id === 'studio-new-page' && studioState.installed === false);
+      if (busy) button.setAttribute('aria-busy', 'true');
+      else button.removeAttribute('aria-busy');
+    });
+  }
+
+  // Local checks mirror the server rules rather than inventing softer ones: the pattern, the reserved list and the
+  // uniqueness the index enforces. Whatever the client misses, the server still refuses — this only moves the message
+  // in front of the field before a request is spent.
+  function validateStudioCreate(slug, kind) {
+    if (!slug) return 'نامک لازم است.';
+    if (studioState.slugPattern && !(new RegExp('^' + studioState.slugPattern + '$')).test(slug)) {
+      return 'نامک فقط حروف کوچک لاتین، رقم و خط تیره است و باید با حرف یا رقم شروع شود.';
+    }
+    if ((studioState.reservedSlugs || []).indexOf(slug) !== -1) {
+      return 'این نامک رزرو است؛ ' + slug + ' مسیر یک بخش سیستمی است و صفحهٔ ویرایش‌شدنی نمی‌شود.';
+    }
+    if (kind === 'artwork' && !/^[a-z0-9-]+$/.test(slug)) return 'نامک نمایش اثر فقط حروف کوچک لاتین، رقم و خط تیره است.';
+    var taken = (studioState.pages || []).some(function (page) { return page.slug === slug; });
+    if (taken) return 'صفحه‌ای با این نامک از قبل در فهرست است.';
+    return '';
+  }
+
+  // The history table is a read of the server, so anything that creates a version or consumes one has to re-read it.
+  // A publish that left the table showing "هنوز نسخه‌ای منتشر نشده" would be the panel lying about its own state.
+  function refreshStudioRevisions(id) {
+    if (!id) return Promise.resolve(null);
+    return adminSessionReady.then(function () {
+      return api('/api/admin/studio/pages/' + encodeURIComponent(id) + '/revisions');
+    }).then(function (data) {
+      renderStudioRevisions((data && data.revisions) || []);
+      return data;
+    }, function () {
+      return null;
+    });
+  }
+
+  function createStudioPage(event) {
+    if (event) event.preventDefault();
+    if (studioState.createBusy) return;
+    var slugNode = document.getElementById('studio-new-slug');
+    var kindNode = document.getElementById('studio-new-kind');
+    var titleFaNode = document.getElementById('studio-new-title-fa');
+    var titleEnNode = document.getElementById('studio-new-title-en');
+    var slug = slugNode ? slugNode.value.trim() : '';
+    var kind = kindNode ? kindNode.value : 'page';
+    var problem = validateStudioCreate(slug, kind);
+    if (problem) {
+      studioCreateError(problem);
+      if (slugNode) slugNode.focus();
+      return;
+    }
+    studioCreateError('');
+    studioCreateBusy(true);
+    adminSessionReady.then(function () {
+      return api('/api/admin/studio/pages', {
+        method: 'POST',
+        body: {
+          slug: slug, kind: kind, status: 'draft',
+          titleFa: titleFaNode ? titleFaNode.value.trim() : '',
+          titleEn: titleEnNode ? titleEnNode.value.trim() : ''
+        }
+      });
+    }).then(function (data) {
+      studioCreateBusy(false);
+      if (!data || !data.page) throw new Error('صفحه ساخته نشد.');
+      [slugNode, titleFaNode, titleEnNode].forEach(function (node) { if (node) node.value = ''; });
+      setStudioCreateOpen(false);
+      return loadAdminStudioPages({ keepStatus: true }).then(function () { return openStudioMeta(data.page.id); });
+    }).then(function () {
+      setStudioPagesStatus('صفحه ساخته شد؛ تا انتشار هیچ چیز عمومی نیست.', false);
+      showAdminToast('صفحه ساخته شد.', false);
+    }, function (error) {
+      studioCreateBusy(false);
+      studioCreateError(error.message || 'ساخت صفحه انجام نشد.');
+      setStudioPagesStatus(error.message || 'ساخت صفحه انجام نشد.', true);
+    });
+  }
+
+  // The settings path and the status path are separate, and the server enforces the same split: a PUT that carries a
+  // status is refused. Sending it anyway made every «ذخیرهٔ تنظیمات» fail with a 400, which is exactly the kind of
+  // control that looks finished in markup and never worked.
+  function studioMetaBody(input, rev) {
+    return {
+      slug: input.slug, kind: input.kind,
+      titleFa: input.titleFa, titleEn: input.titleEn,
+      summaryFa: input.summaryFa, summaryEn: input.summaryEn,
+      seoTitleFa: input.seoTitleFa, seoTitleEn: input.seoTitleEn,
+      metaFa: input.metaFa, metaEn: input.metaEn,
+      rev: rev
+    };
+  }
+
+  function saveStudioMeta(event) {
+    if (event) event.preventDefault();
+    if (!studioState.page || studioState.busy) return;
+    var input = readStudioMetaForm();
+    var requested = input.status;
+    studioFormBusy(true);
+    studioFormMessage('');
+    adminSessionReady.then(function () {
+      return api('/api/admin/studio/pages/' + encodeURIComponent(studioState.page.id),
+        { method: 'PUT', body: studioMetaBody(input, studioState.page.rev) });
+    }).then(function (data) {
+      if (!data || !data.page) throw new Error('پاسخ ذخیره معتبر نیست.');
+      studioState.page = data.page;
+      fillStudioMetaForm(data.page);
+      setStudioPagesStatus('تنظیمات صفحه ذخیره شد؛ منتشر نشد.', false);
+      showAdminToast('تنظیمات ذخیره شد.', false);
+      // A status the owner picked in the same form is a second, confirmed action — never a side effect of saving text.
+      if (requested && requested !== data.page.status) return askStudioStatusChange(data.page, requested);
+      return null;
+    }).then(function () {
+      studioFormBusy(false);
+      loadAdminStudioPages({ keepStatus: true });
+    }, function (error) {
+      studioFormBusy(false);
+      studioFormMessage(error.message || 'ذخیره انجام نشد.', true);
+    });
+  }
+
+  function askStudioStatusChange(page, status) {
+    if (!window.confirm('وضعیت صفحه به «' + studioStatusLabel(status) + '» تغییر کند؟')) {
+      var select = document.getElementById('studio-status-choice');
+      // Declining must leave the form describing the server, not the choice that was just refused.
+      if (select) select.value = page.status;
+      setStudioPagesStatus('تنظیمات ذخیره شد و وضعیت تغییر نکرد.', false);
+      return Promise.resolve(null);
+    }
+    return applyStudioPageStatus(status);
+  }
+
+  function applyStudioPageStatus(status) {
+    return api('/api/admin/studio/pages/' + encodeURIComponent(studioState.page.id) + '/status',
+      { method: 'POST', body: { status: status, rev: studioState.page.rev, confirm: true } }).then(function (data) {
+      if (!data || !data.page) throw new Error('تغییر وضعیت انجام نشد.');
+      studioState.page = data.page;
+      fillStudioMetaForm(data.page);
+      setStudioPagesStatus('وضعیت به «' + studioStatusLabel(data.page.status) + '» تغییر کرد؛ صفحه‌ای با این وضعیت در سایت سرو نمی‌شود و نسخهٔ منتشرشده در تاریخچه می‌ماند.', false);
+      refreshStudioRevisions(data.page.id);
+      return data;
+    });
+  }
+
+  function publishStudioPage() {
+    if (!studioState.page) return;
+    var changed = studioState.saved !== JSON.stringify(studioState.doc);
+    if (changed) {
+      studioFormMessage('اول پیش‌نویس را ذخیره کنید؛ چیزی که منتشر می‌شود متن ذخیره‌شده است، نه آنچه در صفحهٔ ویرایش باز است.', true);
+      return;
+    }
+    if (!window.confirm('منتشر شود؟ نسخهٔ تازه جای نسخهٔ زنده را می‌گیرد و تاریخچهٔ منتشرشده‌ها حفظ می‌شود.')) return;
+    studioFormBusy(true);
+    adminSessionReady.then(function () {
+      return api('/api/admin/studio/pages/' + encodeURIComponent(studioState.page.id) + '/publish',
+        { method: 'POST', body: { rev: studioState.page.rev, confirm: true } });
+    }).then(function (data) {
+      studioFormBusy(false);
+      if (!data || !data.page) throw new Error('انتشار انجام نشد.');
+      studioState.page = data.page;
+      fillStudioMetaForm(data.page);
+      setStudioPagesStatus('نسخهٔ ' + data.revision + ' منتشر شد.', false);
+      showAdminToast('منتشر شد.', false);
+      loadAdminStudioPages({ keepStatus: true });
+      refreshStudioRevisions(data.page.id);
+    }, function (error) {
+      studioFormBusy(false);
+      studioFormMessage(error.message || 'انتشار انجام نشد.', true);
+    });
+  }
+
+  function restoreStudioRevision(revision) {
+    if (!studioState.page) return;
+    if (!window.confirm('نسخهٔ ' + revision + ' به جای پیش‌نویس فعلی بارگذاری شود؟ منتشرشدهٔ فعلی تغییر نمی‌کند.')) return;
+    studioFormBusy(true);
+    adminSessionReady.then(function () {
+      return api('/api/admin/studio/pages/' + encodeURIComponent(studioState.page.id) + '/revisions/' + revision + '/restore',
+        { method: 'POST', body: { rev: studioState.page.rev, confirm: true } });
+    }).then(function (data) {
+      studioFormBusy(false);
+      if (!data || !data.page) throw new Error('بازگردانی انجام نشد.');
+      return openStudioPage(data.page.id).then(function () { return data; });
+    }).then(function (data) {
+      if (!data) return;
+      setStudioPagesStatus('نسخه در پیش‌نویس بازگردانی شد؛ هنوز همان نسخهٔ زنده منتشر است.', false);
+      loadAdminStudioPages({ keepStatus: true });
+      refreshStudioRevisions(data.page.id);
+    }, function (error) {
+      studioFormBusy(false);
+      studioFormMessage(error.message || 'بازگردانی انجام نشد.', true);
+    });
+  }
+
+  function deleteStudioPage(id, slug) {
+    var page = studioState.pages.find(function (item) { return item.id === id; });
+    if (!page) return;
+    if (!window.confirm('«' + slug + '» حذف شود؟ تاریخچهٔ نسخه‌های منتشرشده می‌ماند و این کار بازگشت ندارد.')) return;
+    studioFormBusy(true);
+    adminSessionReady.then(function () {
+      return api('/api/admin/studio/pages/' + encodeURIComponent(id) + '?rev=' + encodeURIComponent(page.rev), { method: 'DELETE' });
+    }).then(function () {
+      studioFormBusy(false);
+      if (studioState.pageId === id) {
+        studioState.pageId = null;
+        studioState.page = null;
+        studioState.doc = null;
+        studioState.saved = null;
+        studioWorkspace(false);
+      }
+      var card = document.getElementById('studio-meta-card');
+      if (card) card.hidden = true;
+      setStudioPagesStatus('صفحه حذف شد؛ تاریخچهٔ منتشرشده‌ها باقی است.', false);
+      loadAdminStudioPages({ keepStatus: true });
+    }, function (error) {
+      studioFormBusy(false);
+      var translated = studioDeleteRefusal(error.message);
+      setStudioPagesStatus(translated || error.message || 'حذف انجام نشد.', true);
+    });
+  }
+
+  // The rule lives in the store and the store speaks English. A refusal that names a step the owner can take has to be
+  // said in the panel's own language, or a deliberate safety rule reads as a broken tool.
+  function studioDeleteRefusal(message) {
+    var text = String(message || '');
+    if (/unpublish/i.test(text)) {
+      return 'صفحه منتشرشده است؛ اول از «تنظیمات» وضعیت را به «آمادهٔ انتشار» ببرید تا نسخهٔ زنده از سایت برداشته شود، بعد حذفش کنید.';
+    }
+    if (/revision|changed since/i.test(text)) {
+      return 'این صفحه پس از باز شدن فهرست تغییر کرده است. فهرست را بازخوانی کنید و دوباره امتحان کنید.';
+    }
+    return null;
+  }
+
+  function loadAdminStudio() {
+    return Promise.all([
+      loadStudioSchema().catch(function (error) { return { error: error }; }),
+      studioState.pages.length ? Promise.resolve() : loadAdminStudioPages().catch(function () { return null; })
+    ]).then(function (results) {
+      if (results[0] && results[0].error) {
+        setStudioStatus(results[0].error.message || 'طرح بلوک‌ها خوانده نشد.', true);
+        return;
+      }
+      renderStudioPalette();
+      if (!studioState.pages.length) {
+        studioWorkspace(false);
+        setStudioStatus('هیچ صفحه‌ای نیست؛ اول یکی بسازید.', false);
+        studioState.requested = null;
+        return;
+      }
+      var wanted = studioState.requested;
+      studioState.requested = null;
+      if (studioState.pageId && (!wanted || wanted === studioState.pageId)) {
+        studioWorkspace(true);
+        renderStudioCanvas();
+        renderStudioInspector();
+        markStudioChanged();
+        // The settings card can name a page before the builder ever opened it, and that path reads the same document
+        // without mounting the frame or asking for the catalog. Returning to the tab has to complete both, or the
+        // owner gets a blank preview and an empty work picker in a panel that claims the page is open.
+        mountStudioPreview();
+        ensureStudioWorks();
+        return;
+      }
+      var select = document.getElementById('studio-page-select');
+      return openStudioPage(wanted || (select && select.value ? select.value : studioState.pages[0].id));
+    });
+  }
+
+  function bindStudioPanel() {
+    var palette = document.getElementById('studio-palette');
+    if (palette) {
+      palette.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-studio-add]');
+        if (!button || studioState.busy) return;
+        addStudioBlock(button.dataset.studioAdd);
+      });
+    }
+
+    var canvas = document.getElementById('studio-canvas');
+    if (canvas) {
+      canvas.addEventListener('click', function (event) {
+        var item = event.target.closest('[data-studio-block]');
+        if (!item || event.target.tagName === 'INPUT') return;
+        studioState.selected = item.dataset.studioBlock;
+        renderStudioCanvas();
+        renderStudioInspector();
+        var frame = document.getElementById('studio-preview-frame');
+        if (frame && frame.contentWindow) {
+          frame.contentWindow.postMessage({ type: 'zarbang-studio:highlight', blockId: studioState.selected }, window.location.origin);
+        }
+      });
+      canvas.addEventListener('input', function (event) {
+        var input = event.target.closest('input[data-studio-field]');
+        if (!input) return;
+        applyStudioField(input.dataset.studioBlockId, input.dataset.studioField, 'text', input.value, 'canvas');
+      });
+      canvas.addEventListener('keydown', function (event) {
+        var item = event.target.closest('[data-studio-block]');
+        if (!item) return;
+        if (event.target.tagName === 'INPUT') return;
+        var id = item.dataset.studioBlock;
+        // The modifier branch is tested first: Ctrl+Arrow is also an Arrow, and checking plain selection first would
+        // swallow every reorder keystroke. This is the keyboard alternative to dragging a card.
+        if ((event.ctrlKey || event.metaKey) && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+          event.preventDefault();
+          moveStudioBlock(id, event.key === 'ArrowDown' ? 1 : -1);
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          var blocks = studioState.doc.blocks;
+          var index = studioBlockIndex(id);
+          var next = event.key === 'ArrowDown' ? Math.min(index + 1, blocks.length - 1) : Math.max(index - 1, 0);
+          studioState.selected = blocks[next].id;
+          renderStudioCanvas();
+          renderStudioInspector();
+          var target = document.querySelector('[data-studio-block="' + blocks[next].id + '"]');
+          if (target) target.focus();
+        } else if (event.key === 'Delete' || event.key === 'Backspace') {
+          event.preventDefault();
+          deleteStudioBlock(id);
+        } else if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          studioState.selected = id;
+          renderStudioCanvas();
+          renderStudioInspector();
+          var chosen = document.querySelector('[data-studio-block="' + id + '"]');
+          if (chosen) chosen.focus();
+        }
+      });
+      canvas.addEventListener('dragstart', function (event) {
+        var item = event.target.closest('[data-studio-block]');
+        if (!item) return;
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', item.dataset.studioBlock);
+      });
+      canvas.addEventListener('dragover', function (event) {
+        var item = event.target.closest('[data-studio-block]');
+        if (!item) return;
+        event.preventDefault();
+        item.classList.add('is-drop-target');
+      });
+      canvas.addEventListener('dragleave', function (event) {
+        var item = event.target.closest('[data-studio-block]');
+        if (item) item.classList.remove('is-drop-target');
+      });
+      canvas.addEventListener('drop', function (event) {
+        var item = event.target.closest('[data-studio-block]');
+        if (!item) return;
+        event.preventDefault();
+        item.classList.remove('is-drop-target');
+        var dragged = event.dataTransfer.getData('text/plain');
+        if (!dragged || dragged === item.dataset.studioBlock) return;
+        var blocks = studioState.doc.blocks;
+        var from = studioBlockIndex(dragged);
+        var to = studioBlockIndex(item.dataset.studioBlock);
+        if (from < 0 || to < 0) return;
+        blocks.splice(to, 0, blocks.splice(from, 1)[0]);
+        studioState.selected = dragged;
+        renderStudioCanvas();
+        markStudioChanged();
+        pushStudioPreview();
+      });
+    }
+
+    var inspector = document.getElementById('studio-inspector');
+    if (inspector) {
+      // Both events are bound because a radio or checkbox toggled by keyboard fires `change` reliably in every engine
+      // this panel targets, while typing fires only `input`. Every path through here is idempotent — the control states
+      // the document, so handling the same change twice cannot move it twice.
+      var onInspectorChange = function (event) {
+        var box = event.target.closest('input[type="checkbox"][data-studio-work]');
+        if (box) {
+          toggleStudioWork(box.dataset.studioBlockId, box.dataset.studioField, box.dataset.studioWork, box.checked);
+          return;
+        }
+        var input = event.target.closest('[data-studio-field]');
+        if (!input || input.type === 'checkbox') return;
+        applyStudioField(input.dataset.studioBlockId, input.dataset.studioField, input.dataset.studioKind, input.value, 'inspector');
+      };
+      inspector.addEventListener('input', onInspectorChange);
+      inspector.addEventListener('change', onInspectorChange);
+    }
+
+    var up = document.getElementById('studio-block-up');
+    if (up) up.addEventListener('click', function () { if (studioState.selected) moveStudioBlock(studioState.selected, -1); });
+    var down = document.getElementById('studio-block-down');
+    if (down) down.addEventListener('click', function () { if (studioState.selected) moveStudioBlock(studioState.selected, 1); });
+    var duplicate = document.getElementById('studio-block-duplicate');
+    if (duplicate) duplicate.addEventListener('click', function () { if (studioState.selected) duplicateStudioBlock(studioState.selected); });
+    var remove = document.getElementById('studio-block-delete');
+    if (remove) remove.addEventListener('click', function () { if (studioState.selected) deleteStudioBlock(studioState.selected); });
+
+    var save = document.getElementById('studio-save');
+    if (save) save.addEventListener('click', saveStudioDraft);
+    var reload = document.getElementById('studio-reload');
+    if (reload) reload.addEventListener('click', function () {
+      if (studioState.saved !== JSON.stringify(studioState.doc) && !window.confirm('تغییرات ذخیره‌نشده دور ریخته شوند؟')) return;
+      openStudioPage(studioState.pageId);
+    });
+    ['desktop', 'tablet', 'mobile'].forEach(function (name) {
+      var button = document.getElementById('studio-device-' + name);
+      if (button) button.addEventListener('click', function () { setStudioDevice(name); });
+    });
+    setStudioDevice('desktop');
+
+    var select = document.getElementById('studio-page-select');
+    if (select) select.addEventListener('change', function () {
+      if (studioState.saved && studioState.saved !== JSON.stringify(studioState.doc) &&
+          !window.confirm('صفحهٔ دیگری باز شود؟ تغییرات ذخیره‌نشدهٔ این صفحه دور ریخته می‌شود.')) {
+        select.value = studioState.pageId;
+        return;
+      }
+      openStudioPage(select.value);
+    });
+
+    var rows = document.getElementById('studio-page-rows');
+    if (rows) {
+      rows.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-studio-action]');
+        if (!button || studioState.busy) return;
+        var id = button.dataset.studioId;
+        if (button.dataset.studioAction === 'open') {
+          activateStudioTab('studio', id);
+        } else if (button.dataset.studioAction === 'meta') {
+          openStudioMeta(id);
+        } else if (button.dataset.studioAction === 'delete') {
+          deleteStudioPage(id, button.dataset.studioSlug);
+        }
+      });
+    }
+    var newPage = document.getElementById('studio-new-page');
+    if (newPage) newPage.addEventListener('click', function () { setStudioCreateOpen(true); });
+    var createForm = document.getElementById('studio-create-form');
+    if (createForm) createForm.addEventListener('submit', createStudioPage);
+    ['studio-create-cancel', 'studio-create-dismiss'].forEach(function (id) {
+      var button = document.getElementById(id);
+      if (button) button.addEventListener('click', function () { setStudioCreateOpen(false); });
+    });
+    var refresh = document.getElementById('studio-refresh-pages');
+    if (refresh) refresh.addEventListener('click', function () { loadAdminStudioPages(); });
+    var filter = document.getElementById('studio-page-filter');
+    if (filter) filter.addEventListener('change', function () { loadAdminStudioPages(); });
+    var search = document.getElementById('studio-page-search');
+    if (search) search.addEventListener('input', function () {
+      if (studioState.searchTimer) clearTimeout(studioState.searchTimer);
+      studioState.searchTimer = setTimeout(loadAdminStudioPages, 300);
+    });
+    var metaForm = document.getElementById('studio-meta-form');
+    if (metaForm) metaForm.addEventListener('submit', saveStudioMeta);
+    var publish = document.getElementById('studio-publish-page');
+    if (publish) publish.addEventListener('click', publishStudioPage);
+    var closeMeta = document.getElementById('studio-close-meta');
+    if (closeMeta) closeMeta.addEventListener('click', function () {
+      var card = document.getElementById('studio-meta-card');
+      if (card) card.hidden = true;
+    });
+    var openBuilder = document.getElementById('studio-open-builder');
+    if (openBuilder) openBuilder.addEventListener('click', function () {
+      if (!studioState.pageId) return;
+      openStudioPage(studioState.pageId).then(function () { activateStudioTab('studio', studioState.pageId); });
+    });
+    var revisions = document.getElementById('studio-revision-rows');
+    if (revisions) {
+      revisions.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-studio-restore]');
+        if (!button) return;
+        restoreStudioRevision(button.dataset.studioRestore);
+      });
+    }
+
+    window.addEventListener('message', function (event) {
+      if (event.origin !== window.location.origin) return;
+      var data = event.data;
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'zarbang-studio:select' && typeof data.blockId === 'string') {
+        studioState.selected = data.blockId;
+        renderStudioCanvas();
+        renderStudioInspector();
+      }
+      if (data.type === 'zarbang-studio:edit') applyStudioPreviewEdit(data);
+      if (data.type === 'zarbang-studio:ready') {
+        studioState.previewReady = true;
+        reportStudioWidth();
+        // The frame loads on its own clock, so the owner can edit while it is still fetching. That draft was posted to
+        // a document that had no listener yet, and the preview would keep showing the stored version until the next
+        // keystroke. Re-pushing the working copy is what makes "live" true the moment the preview appears.
+        if (studioState.doc && studioState.saved !== JSON.stringify(studioState.doc)) pushStudioPreview();
+      }
+    });
+  }
+
+  function activateStudioTab(name, pageId) {
+    var button = document.querySelector('.nav-item[data-tab="' + name + '"]');
+    if (!button) return;
+    // The wanted page is recorded before the tab is clicked so the tab's own loader is the single thing that opens it.
+    // Clicking and then fetching in parallel would let whichever response landed last decide what the canvas shows.
+    if (pageId) studioState.requested = pageId;
+    button.click();
   }
 
   function renderAdminSettings(settings, gateways) {
@@ -4254,27 +6021,97 @@
     return field && typeof field.value === 'string' ? field.value.trim().toLowerCase() : '';
   }
 
+  function productFilterValue(id) {
+    var field = document.getElementById(id);
+    return field && typeof field.value === 'string' ? field.value : '';
+  }
+
+  // The plate is the only "image" the model actually stores, so the list draws that same generative plate the public
+  // page draws instead of pretending to have a photo library. An unknown key falls back the way the renderer does.
+  function appendArtworkPlate(host, artworkKey) {
+    var plate = document.createElement('span');
+    plate.className = 'art-plate art-plate--' + (ARTWORK_PLATE_KEYS.indexOf(artworkKey) !== -1 ? artworkKey : 'art-orbit');
+    plate.setAttribute('aria-hidden', 'true');
+    var ring = document.createElement('span');
+    ring.className = 'art-plate__ring';
+    var dot = document.createElement('span');
+    dot.className = 'art-plate__dot';
+    plate.appendChild(ring);
+    plate.appendChild(dot);
+    host.appendChild(plate);
+  }
+
+  function formatAdminProductDate(value) {
+    if (value == null || value === '') return '—';
+    var date = new Date(Number(value) || value);
+    return isNaN(date.getTime()) ? '—' : date.toLocaleString('fa-IR');
+  }
+
+  function productMatchesSearch(product, term) {
+    if (!term) return true;
+    var translationText = product.translations && typeof product.translations === 'object'
+      ? ['fa', 'en'].map(function (language) {
+        var value = product.translations[language];
+        return value ? String(value.title || '') + ' ' + String(value.description || '') : '';
+      }).join(' ')
+      : '';
+    return (String(product.title || '') + ' ' + translationText).toLowerCase().indexOf(term) !== -1 ||
+      String(product.slug || '').toLowerCase().indexOf(term) !== -1;
+  }
+
+  // Search, two filters and one sort, all over the list the panel already fetched. Nothing here asks the server for a
+  // narrower set, so changing a filter cannot cost a request and the counts always describe the same cache.
+  function visibleAdminProducts() {
+    var term = adminProductSearchText();
+    var auction = productFilterValue('product-auction-filter');
+    var visibility = productFilterValue('product-visibility-filter');
+    var sort = productFilterValue('product-sort') || 'recent';
+    var products = adminProductsCache.filter(function (product) {
+      if (auction && product.status !== auction) return false;
+      if (visibility === 'hidden' && !product.hidden) return false;
+      if (visibility === 'listed' && product.hidden) return false;
+      return productMatchesSearch(product, term);
+    });
+    if (sort === 'order') return products;
+    var sorted = products.slice();
+    if (sort === 'name') {
+      sorted.sort(function (a, b) { return String(a.title || '').localeCompare(String(b.title || ''), 'fa'); });
+      return sorted;
+    }
+    var direction = sort === 'oldest' ? 1 : -1;
+    sorted.sort(function (a, b) {
+      var left = Number(a.updatedAt || a.createdAt || 0);
+      var right = Number(b.updatedAt || b.createdAt || 0);
+      if (left === right) return String(a.title || '').localeCompare(String(b.title || ''), 'fa');
+      return (left - right) * direction;
+    });
+    return sorted;
+  }
+
+  function appendProductAction(actions, product, action, label) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = action === 'delete' ? 'small-action danger' : 'button button-subtle';
+    button.dataset.productAction = action;
+    button.dataset.productId = String(product.id || '');
+    button.setAttribute('aria-label', label + ' ' + String(product.title || product.slug || ''));
+    button.textContent = label;
+    actions.appendChild(button);
+    return button;
+  }
+
   function renderAdminProducts() {
     var body = document.getElementById('product-rows');
     var count = document.getElementById('product-count');
     var empty = document.getElementById('products-empty');
     if (!body || !count || !empty || !Array.isArray(adminProductsCache)) return;
-    var term = adminProductSearchText();
-    var products = term
-      ? adminProductsCache.filter(function (product) {
-        var translationText = product.translations && typeof product.translations === 'object'
-          ? ['fa', 'en'].map(function (language) {
-            var value = product.translations[language];
-            return value ? String(value.title || '') + ' ' + String(value.description || '') : '';
-          }).join(' ')
-          : '';
-        return (String(product.title || '') + ' ' + translationText).toLowerCase().indexOf(term) !== -1 ||
-          String(product.slug || '').toLowerCase().indexOf(term) !== -1;
-      })
-      : adminProductsCache;
+    var products = visibleAdminProducts();
+    var filtersActive = !!adminProductSearchText()
+      || !!productFilterValue('product-auction-filter') || !!productFilterValue('product-visibility-filter');
 
     body.textContent = '';
-    count.textContent = new Intl.NumberFormat('fa-IR').format(products.length) + ' محصول';
+    count.textContent = new Intl.NumberFormat('fa-IR').format(products.length)
+      + (filtersActive ? ' اثر از ' + new Intl.NumberFormat('fa-IR').format(adminProductsCache.length) : '') + ' اثر';
     empty.hidden = products.length !== 0;
     var statusLabels = { draft: 'پیش‌نویس', open: 'باز', ended: 'پایان‌یافته' };
 
@@ -4283,63 +6120,199 @@
       var nameCell = document.createElement('td');
       var nameWrap = document.createElement('div');
       nameWrap.className = 'product-cell';
-      var thumb = document.createElement('span');
-      thumb.className = 'product-thumb';
-      thumb.setAttribute('aria-hidden', 'true');
-      thumb.textContent = '◎';
+      appendArtworkPlate(nameWrap, product.artworkKey);
       var textWrap = document.createElement('span');
       var title = document.createElement('strong');
       title.textContent = String(product.title || '—');
+      textWrap.appendChild(title);
+      var localized = product.translations && product.translations.fa && product.translations.fa.title;
+      if (localized && localized !== product.title) {
+        var faTitle = document.createElement('small');
+        faTitle.textContent = String(localized);
+        textWrap.appendChild(faTitle);
+      }
       var slug = document.createElement('small');
+      slug.className = 'product-slug';
       slug.dir = 'ltr';
       slug.textContent = String(product.slug || '');
-      textWrap.appendChild(title);
       textWrap.appendChild(slug);
-      nameWrap.appendChild(thumb);
       nameWrap.appendChild(textWrap);
       nameCell.appendChild(nameWrap);
       row.appendChild(nameCell);
 
-      var statusCell = document.createElement('td');
-      var status = document.createElement('span');
-      status.className = 'status-pill ' + (product.hidden ? 'hidden-status' : (['draft', 'open', 'ended'].indexOf(product.status) >= 0 ? product.status : ''));
-      status.textContent = product.hidden ? 'پنهان' : (statusLabels[product.status] || String(product.status || 'نامشخص'));
-      statusCell.appendChild(status);
-      row.appendChild(statusCell);
+      var listedCell = document.createElement('td');
+      var listed = document.createElement('span');
+      listed.className = 'status-pill ' + (product.hidden ? 'hidden-status' : 'listed-status');
+      listed.textContent = product.hidden ? 'پنهان' : 'در فهرست عمومی';
+      listedCell.appendChild(listed);
+      var order = document.createElement('small');
+      order.className = 'muted';
+      order.textContent = 'ترتیب ' + new Intl.NumberFormat('fa-IR').format(Number(product.displayOrder || 0));
+      listedCell.appendChild(order);
+      row.appendChild(listedCell);
 
-      [product.basePriceToman, product.entryFeeToman].forEach(function (amount) {
-        var cell = document.createElement('td');
-        cell.textContent = new Intl.NumberFormat('fa-IR').format(Number(amount || 0)) + ' تومان';
-        row.appendChild(cell);
-      });
-      var closesAt = document.createElement('td');
-      var closeDate = product.closesAt ? new Date(product.closesAt) : null;
-      closesAt.textContent = closeDate && !isNaN(closeDate.getTime()) ? closeDate.toLocaleString('fa-IR') : '—';
-      row.appendChild(closesAt);
+      var auctionCell = document.createElement('td');
+      var status = document.createElement('span');
+      status.className = 'status-pill ' + (['draft', 'open', 'ended'].indexOf(product.status) >= 0 ? product.status : '');
+      status.textContent = statusLabels[product.status] || String(product.status || 'نامشخص');
+      auctionCell.appendChild(status);
+      var windowText = product.opensAt || product.closesAt
+        ? 'از ' + formatAdminProductDate(product.opensAt) + ' تا ' + formatAdminProductDate(product.closesAt)
+        : 'بدون زمان‌بندی';
+      var windowNode = document.createElement('small');
+      windowNode.className = 'muted product-window';
+      windowNode.textContent = windowText;
+      auctionCell.appendChild(windowNode);
+      row.appendChild(auctionCell);
+
+      var editedCell = document.createElement('td');
+      var edited = document.createElement('span');
+      edited.textContent = formatAdminProductDate(product.updatedAt || product.createdAt);
+      editedCell.appendChild(edited);
+      row.appendChild(editedCell);
 
       var actionsCell = document.createElement('td');
       var actions = document.createElement('div');
       actions.className = 'row-actions';
-      var editButton = document.createElement('button');
-      editButton.type = 'button';
-      editButton.className = 'button button-subtle';
-      editButton.dataset.productAction = 'edit';
-      editButton.dataset.productId = String(product.id || '');
-      editButton.setAttribute('aria-label', 'ویرایش محصول ' + String(product.title || ''));
-      editButton.textContent = 'ویرایش';
-      var deleteButton = document.createElement('button');
-      deleteButton.type = 'button';
-      deleteButton.className = 'small-action danger';
-      deleteButton.dataset.productAction = 'delete';
-      deleteButton.dataset.productId = String(product.id || '');
-      deleteButton.setAttribute('aria-label', 'حذف محصول ' + String(product.title || ''));
-      deleteButton.textContent = 'حذف';
-      actions.appendChild(editButton);
-      actions.appendChild(deleteButton);
+      appendProductAction(actions, product, 'edit', 'ویرایش');
+      appendProductAction(actions, product, 'preview', 'پیش‌نمایش');
+      appendProductAction(actions, product, 'detail', 'جزئیات');
+      appendProductAction(actions, product, 'delete', 'حذف');
       actionsCell.appendChild(actions);
       row.appendChild(actionsCell);
       body.appendChild(row);
     });
+  }
+
+  function productDetailRows(product) {
+    var fa = product.translations && product.translations.fa;
+    var en = product.translations && product.translations.en;
+    var plateLabels = { 'art-orbit': 'مدار', 'art-fold': 'تاخوردگی', 'art-still': 'سکون' };
+    return [
+      ['نام مرجع', String(product.title || '—')],
+      ['شناسهٔ پیوند', String(product.slug || '—')],
+      ['نام فارسی', fa && fa.title ? String(fa.title) : '— (همان نام مرجع)'],
+      ['نام انگلیسی', en && en.title ? String(en.title) : '— (همان نام مرجع)'],
+      ['طرح نمایش', plateLabels[product.artworkKey] || String(product.artworkKey || '—')],
+      ['توضیح مرجع', String(product.description || '—')],
+      ['مشخصات', Array.isArray(product.specs) && product.specs.length
+        ? product.specs.map(function (spec) { return String(spec.label || '') + ': ' + String(spec.value || ''); }).join(' — ')
+        : '—'],
+      ['قیمت پایه', new Intl.NumberFormat('fa-IR').format(Number(product.basePriceToman || 0)) + ' تومان'],
+      ['هزینهٔ ورود', new Intl.NumberFormat('fa-IR').format(Number(product.entryFeeToman || 0)) + ' تومان'],
+      ['زمان آغاز', formatAdminProductDate(product.opensAt)],
+      ['زمان پایان', formatAdminProductDate(product.closesAt)],
+      ['وضعیت مزایده', String(product.status || 'نامشخص')],
+      ['نمایش عمومی', product.hidden ? 'پنهان' : 'در فهرست عمومی'],
+      ['ساخته‌شده', formatAdminProductDate(product.createdAt)],
+      ['آخرین ویرایش', formatAdminProductDate(product.updatedAt)]
+    ];
+  }
+
+  function closeProductDetail() {
+    var surface = document.getElementById('product-detail');
+    var host = document.getElementById('product-detail-rows');
+    if (host) host.textContent = '';
+    if (surface) surface.hidden = true;
+  }
+
+  function showProductDetail(product) {
+    var surface = document.getElementById('product-detail');
+    var heading = document.getElementById('product-detail-title');
+    var host = document.getElementById('product-detail-rows');
+    if (!surface || !heading || !host) return;
+    heading.textContent = 'جزئیات «' + String(product.title || product.slug || '') + '»';
+    host.textContent = '';
+    productDetailRows(product).forEach(function (pair) {
+      var term = document.createElement('dt');
+      term.textContent = pair[0];
+      var value = document.createElement('dd');
+      value.textContent = pair[1];
+      host.appendChild(term);
+      host.appendChild(value);
+    });
+    surface.hidden = false;
+    surface.scrollIntoView({ block: 'nearest' });
+  }
+
+  // The artwork preview is the same document the public page will render, framed at a device width: one component for
+  // the owner and for the visitor, so a preview cannot flatter a work the public surface would show differently.
+  function openArtworkPreview(product) {
+    var surface = document.getElementById('artwork-preview');
+    var frame = document.getElementById('artwork-preview-frame');
+    var title = document.getElementById('artwork-preview-title');
+    var note = document.getElementById('artwork-preview-note');
+    if (!surface || !frame) return;
+    var slug = String(product.slug || '');
+    if (!slug) {
+      showProductFormMessage('این اثر شناسهٔ پیوند ندارد، پس پیش‌نمایش عمومی ندارد.', true);
+      return;
+    }
+    title.textContent = 'پیش‌نمایش «' + String(product.title || slug) + '»';
+    note.textContent = product.hidden
+      ? 'این اثر پنهان است؛ پیش‌نمایش را همان قطعه‌بندی صفحهٔ اثر نشان می‌دهد، اما بازدیدکننده آن را در فهرست نمی‌بیند.'
+      : 'همان قطعه‌بندی که صفحهٔ عمومی یک اثر را می‌سازد.';
+    frame.src = '/studio/preview/artwork/' + encodeURIComponent(slug) + '/';
+    surface.hidden = false;
+    setArtworkDevice(artworkPreviewDevice);
+    surface.scrollIntoView({ block: 'nearest' });
+  }
+
+  // The whole artworks page is framed in the same surface as a single work, because it is the same renderer, the same
+  // stylesheet and the same device switch — a second preview component would be a second thing to keep honest. Opening
+  // it never publishes anything: the document is the owner-only preview route and says what side of the gate the
+  // catalogue is on.
+  function openShowcasePreview() {
+    var surface = document.getElementById('artwork-preview');
+    var frame = document.getElementById('artwork-preview-frame');
+    var title = document.getElementById('artwork-preview-title');
+    var note = document.getElementById('artwork-preview-note');
+    if (!surface || !frame || !title) return;
+    title.textContent = 'پیش‌نمایش صفحهٔ آثار عمومی';
+    if (note) {
+      note.textContent = 'همان قطعه‌بندی که صفحهٔ فهرست آثار خواهد داشت. تا وقتی سایت در حالت coming soon است، این صفحه عمومی نیست و فقط مدیر آن را می‌بیند.';
+    }
+    frame.src = '/studio/preview/showcase/';
+    surface.hidden = false;
+    setArtworkDevice(artworkPreviewDevice);
+    surface.scrollIntoView({ block: 'nearest' });
+  }
+
+  function closeArtworkPreview() {
+    var surface = document.getElementById('artwork-preview');
+    var frame = document.getElementById('artwork-preview-frame');
+    if (frame) frame.src = 'about:blank';
+    if (surface) surface.hidden = true;
+  }
+
+  function setArtworkDevice(device) {
+    var shell = document.getElementById('artwork-preview-shell');
+    if (!shell) return;
+    artworkPreviewDevice = device;
+    shell.className = 'preview-frame is-' + device;
+    ['desktop', 'tablet', 'mobile'].forEach(function (name) {
+      var button = document.getElementById('artwork-device-' + name);
+      if (!button) return;
+      var active = name === device;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    reportArtworkWidth();
+  }
+
+  function reportArtworkWidth() {
+    var node = document.getElementById('artwork-preview-width');
+    var frame = document.getElementById('artwork-preview-frame');
+    if (!node || !frame) return;
+    var width = 0;
+    try {
+      width = frame.contentWindow && frame.contentWindow.innerWidth ? frame.contentWindow.innerWidth : 0;
+    } catch (error) {
+      width = 0;
+    }
+    node.textContent = width
+      ? 'عرض کادر پیش‌نمایش ' + width + ' پیکسل است — همان عرضی که اثر در آن چیده می‌شود.'
+      : '';
   }
 
   function loadAdminProducts() {
@@ -4352,28 +6325,30 @@
     count.textContent = 'در حال بارگذاری...';
     empty.hidden = true;
     body.textContent = '';
+    closeProductDetail();
+    closeArtworkPreview();
     var loadingRow = document.createElement('tr');
     var loadingCell = document.createElement('td');
-    loadingCell.colSpan = 6;
-    loadingCell.textContent = 'در حال دریافت فهرست محصولات...';
+    loadingCell.colSpan = 5;
+    loadingCell.textContent = 'در حال دریافت فهرست آثار...';
     loadingRow.appendChild(loadingCell);
     body.appendChild(loadingRow);
 
     adminProductsRequest = adminSessionReady.then(function () {
       return api('/api/admin/products');
     }).then(function (data) {
-      if (!data || !Array.isArray(data.products)) throw new Error('ساختار پاسخ فهرست محصولات معتبر نیست.');
+      if (!data || !Array.isArray(data.products)) throw new Error('ساختار پاسخ فهرست آثار معتبر نیست.');
       adminProductsCache = data.products;
       renderAdminProducts();
       adminProductsLoaded = true;
       adminProductsRequest = null;
     }).catch(function (error) {
       body.textContent = '';
-      count.textContent = 'خطا در دریافت محصولات';
+      count.textContent = 'خطا در دریافت آثار';
       var errorRow = document.createElement('tr');
       var errorCell = document.createElement('td');
-      errorCell.colSpan = 6;
-      errorCell.textContent = error.message || 'فهرست محصولات دریافت نشد.';
+      errorCell.colSpan = 5;
+      errorCell.textContent = error.message || 'فهرست آثار دریافت نشد.';
       errorRow.appendChild(errorCell);
       body.appendChild(errorRow);
       adminProductsRequest = null;
@@ -4384,9 +6359,9 @@
   function deleteAdminProduct(product) {
     if (adminProductSavePending || !product || !product.id) return;
     var title = String(product.title || product.slug || product.id);
-    if (typeof window.confirm === 'function' && !window.confirm('محصول «' + title + '» حذف شود؟ حذف فقط برای محصول بدون ورودی و پرداخت ممکن است.')) return;
+    if (typeof window.confirm === 'function' && !window.confirm('اثر «' + title + '» حذف شود؟ حذف فقط برای اثری که ورودی یا پرداخت ندارد ممکن است.')) return;
     setProductFormBusy(true);
-    showProductFormMessage('در حال حذف محصول...', false);
+    showProductFormMessage('در حال حذف اثر...', false);
     adminSessionReady.then(function () {
       return api('/api/admin/products/' + encodeURIComponent(product.id), { method: 'DELETE' });
     }).then(function () {
@@ -4395,11 +6370,11 @@
       adminProductsCache = null;
       setProductFormBusy(false);
       return loadAdminProducts().then(function () {
-        showProductFormMessage(adminProductsLoaded ? 'محصول حذف شد.' : 'محصول حذف شد، اما تازه‌سازی فهرست ناموفق بود.', !adminProductsLoaded);
+        showProductFormMessage(adminProductsLoaded ? 'اثر حذف شد.' : 'اثر حذف شد، اما تازه‌سازی فهرست ناموفق بود.', !adminProductsLoaded);
       });
     }).catch(function (error) {
       setProductFormBusy(false);
-      showProductFormMessage(error && error.message ? error.message : 'حذف محصول انجام نشد.', true);
+      showProductFormMessage(error && error.message ? error.message : 'حذف اثر انجام نشد.', true);
     });
   }
 
@@ -4496,7 +6471,7 @@
     document.getElementById('p-hidden').checked = Boolean(product && product.hidden);
     setProductDateField('p-opens', product && product.opensAt);
     setProductDateField('p-closes', product && product.closesAt);
-    if (heading) heading.textContent = product ? 'ویرایش محصول' : 'محصول تازه';
+    if (heading) heading.textContent = product ? 'ویرایش اثر' : 'اثر تازه';
     editor.hidden = false;
     document.getElementById('p-title').focus();
   }
@@ -4509,7 +6484,7 @@
     var idField = document.getElementById('p-id');
     if (idField) idField.value = '';
     var heading = document.getElementById('product-form-heading');
-    if (heading) heading.textContent = 'محصول تازه';
+    if (heading) heading.textContent = 'اثر تازه';
     if (editor) editor.hidden = true;
   }
 
@@ -4531,7 +6506,10 @@
       if (!button || adminProductSavePending || !Array.isArray(adminProductsCache)) return;
       var product = adminProductsCache.find(function (item) { return String(item.id) === button.dataset.productId; });
       if (!product) return;
-      if (button.dataset.productAction === 'delete') deleteAdminProduct(product);
+      var action = button.dataset.productAction;
+      if (action === 'delete') deleteAdminProduct(product);
+      else if (action === 'preview') openArtworkPreview(product);
+      else if (action === 'detail') showProductDetail(product);
       else openProductEditor(product);
     });
     var searchInput = document.getElementById('product-search');
@@ -4540,6 +6518,23 @@
         if (Array.isArray(adminProductsCache)) renderAdminProducts();
       });
     }
+    ['product-auction-filter', 'product-visibility-filter', 'product-sort'].forEach(function (id) {
+      var field = document.getElementById(id);
+      if (!field) return;
+      field.addEventListener('change', function () {
+        if (Array.isArray(adminProductsCache)) renderAdminProducts();
+      });
+    });
+    var detailClose = document.getElementById('product-detail-close');
+    var showcaseButton = document.getElementById('showcase-preview');
+    if (showcaseButton) showcaseButton.addEventListener('click', openShowcasePreview);
+    if (detailClose) detailClose.addEventListener('click', closeProductDetail);
+    var previewClose = document.getElementById('artwork-preview-close');
+    if (previewClose) previewClose.addEventListener('click', closeArtworkPreview);
+    ['desktop', 'tablet', 'mobile'].forEach(function (name) {
+      var button = document.getElementById('artwork-device-' + name);
+      if (button) button.addEventListener('click', function () { setArtworkDevice(name); });
+    });
 
     form.addEventListener('submit', function (event) {
       event.preventDefault();
@@ -4616,9 +6611,9 @@
       var method = id ? 'PUT' : 'POST';
       var path = id ? '/api/admin/products/' + encodeURIComponent(id) : '/api/admin/products';
       setProductFormBusy(true);
-      showProductFormMessage('در حال ذخیرهٔ محصول...', false);
+      showProductFormMessage('در حال ذخیرهٔ اثر...', false);
       adminSessionReady.then(function () { return api(path, { method: method, body: payload }); }).then(function (data) {
-        if (!data || !data.product) throw new Error('پاسخ ذخیرهٔ محصول معتبر نیست.');
+        if (!data || !data.product) throw new Error('پاسخ ذخیرهٔ اثر معتبر نیست.');
         adminProductsLoaded = false;
         adminProductsRequest = null;
         adminProductsCache = null;
@@ -4626,14 +6621,14 @@
         closeProductEditor();
         return loadAdminProducts().then(function () {
           showProductFormMessage(adminProductsLoaded
-            ? (id ? 'محصول با موفقیت به‌روزرسانی شد.' : 'محصول با موفقیت ایجاد شد.')
-            : 'محصول ذخیره شد، اما تازه‌سازی فهرست ناموفق بود.', !adminProductsLoaded);
+            ? (id ? 'اثر به‌روزرسانی شد.' : 'اثر ساخته شد.')
+            : 'اثر ذخیره شد، اما تازه‌سازی فهرست ناموفق بود.', !adminProductsLoaded);
         });
       }).catch(function (error) {
         setProductFormBusy(false);
         var message = error && error.message ? error.message : '';
         if (/slug/i.test(message) && /(already in use|unique)/i.test(message)) message = 'این شناسهٔ پیوند قبلاً استفاده شده است؛ شناسهٔ دیگری انتخاب کنید.';
-        showProductFormMessage(message || 'ذخیرهٔ محصول انجام نشد.', true);
+        showProductFormMessage(message || 'ذخیرهٔ اثر انجام نشد.', true);
       });
     });
   }
@@ -5310,6 +7305,16 @@
   })();
 
   window.zarbangAdminPaymentModule = zarbangAdminPaymentModule;
+
+  // The tab boot is the last thing this script does, deliberately. admin.js is a deferred script, so its body runs
+  // while readyState is already "interactive" and the boot would otherwise fire in the middle of the file — before the
+  // `var` state that a panel binds against is assigned. A `bind*` that touches late state then throws at startup and no
+  // tab ever loads. Booting at the end means every declaration in this file has run before any listener is wired.
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initializeAdminTabs, { once: true });
+  } else {
+    initializeAdminTabs();
+  }
 })();
 })();
 

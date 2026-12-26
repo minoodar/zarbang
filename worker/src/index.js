@@ -21,6 +21,16 @@ import {
   readTermsDraft, readTermsVersion, renderTermsDocument, restoreTermsVersion, saveTermsDraft
 } from './terms-store.js';
 import { CONTENT_LANGUAGES, CONTENT_SETTING_KEYS, contentSchema, filterContentMap } from './content-schema.js';
+import {
+  STUDIO_ARTWORK_KEYS, STUDIO_DOC_MAX_BYTES, STUDIO_GROUPS, STUDIO_KINDS, STUDIO_MAX_BLOCKS,
+  STUDIO_RESERVED_SLUGS, STUDIO_SCHEMA_VERSION,
+  STUDIO_SLUG_PATTERN, STUDIO_STATUSES, emptyStudioDoc, studioSchema, validateStudioPageInput
+} from './studio-schema.js';
+import {
+  createStudioPage, deleteStudioPage, listStudioPages, listStudioRevisions, publishStudioPage,
+  readPublicStudioPage, readStudioPage, readStudioRevision, restoreStudioRevision, setStudioPageStatus,
+  studioCounts, updateStudioPage
+} from './studio-store.js';
 import { ZIBAL_DOCS_VERIFIED } from './gateways/zibal.js';
 import {
   constantTimeEqual, decryptSecret, encryptSecret, hashRecoveryCode, keyedHash, newTotpSecret,
@@ -57,18 +67,48 @@ const ENAMAD_DEFAULT = Object.freeze({ id: '26727', code: 'qnBLcFM2jMY3t8TbLl1y'
 // discovery the code may make on its own: nothing here reads a stored value, so the crawl policy cannot drift away
 // from the document it describes.
 const TERMS_IS_DRAFT = true;
+// The two shapes a studio preview document may take. A page id is the opaque token the store mints; an artwork slug is
+// a product slug. Anything else under /studio/ is not a document, and /studio/preview/ with no segment at all is not
+// either, so there is no directory to browse.
+const STUDIO_PAGE_DOCUMENT = /^\/studio\/preview\/[A-Za-z0-9_-]{1,80}\/?$/;
+const STUDIO_ARTWORK_DOCUMENT = /^\/studio\/preview\/artwork\/[a-z0-9][a-z0-9-]{0,79}\/?$/;
+// A draft may name at most one block's worth of works per probe, and the block limit is the server's own.
+const STUDIO_PREVIEW_WANT_LIMIT = 12;
+
+// The slugs an unsaved draft has just picked, read from a query parameter. Anything that is not a product slug is
+// dropped here rather than answered with an error: the list only ever adds works the caller could already resolve.
+function wantedWorkRefs(raw) {
+  if (typeof raw !== 'string' || !raw) return [];
+  const out = [];
+  for (const part of raw.split(',')) {
+    const slug = part.trim();
+    if (slug && STUDIO_SLUG_PATTERN.test(slug) && !out.includes(slug)) out.push(slug);
+    if (out.length >= STUDIO_PREVIEW_WANT_LIMIT) break;
+  }
+  return out;
+}
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), { status, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, headers) });
 }
 
-function applySecurity(response, isAdmin = false) {
+// The blanket header set refuses framing anywhere, which is right for every surface except the studio preview: the
+// panel embeds that one document to show the owner a real rendering at real widths. The exception is the narrowest one
+// that works — 'self' instead of 'none' for that document alone, so only this same origin may frame it, and no other
+// response in the Worker ever gets this override.
+function applySecurity(response, isAdmin = false, options = {}) {
   const headers = new Headers(response.headers);
-  Object.entries(SECURITY_HEADERS).forEach(([key, value]) => headers.set(key, value));
+  const csp = options.frameSameOrigin === true
+    ? SECURITY_HEADERS['Content-Security-Policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+    : SECURITY_HEADERS['Content-Security-Policy'];
+  Object.entries(SECURITY_HEADERS).forEach(([key, value]) => headers.set(key, key === 'Content-Security-Policy' ? csp : value));
+  if (options.frameSameOrigin === true) headers.set('X-Frame-Options', 'SAMEORIGIN');
   headers.set('Vary', appendVary(headers.get('Vary'), 'Origin'));
   if (isAdmin) headers.set('X-Robots-Tag', 'noindex, nofollow');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
+
+function isStudioPreviewPath(pathname) { return pathname.startsWith('/studio/preview/'); }
 
 function appendVary(existing, value) {
   const list = (existing || '').split(',').map((item) => item.trim()).filter(Boolean);
@@ -126,6 +166,9 @@ function productFromRow(row) {
     translations,
     artworkKey: row.artwork_key, basePriceToman: row.base_price_toman, entryFeeToman: row.entry_fee_toman,
     opensAt: row.opens_at, closesAt: row.closes_at, status: row.status,
+    // The admin list has to show when a work was made and last touched, which is the row's own bookkeeping. The public
+    // projection builds its object field by field, so these two names can never reach a visitor.
+    createdAt: row.created_at ?? null, updatedAt: row.updated_at ?? null,
     hidden: Boolean(row.hidden), displayOrder: row.display_order
   };
 }
@@ -179,6 +222,43 @@ function maskPhone(phone) {
 // User-Agent header is free to forge. The admin endpoints read listProducts directly, so closing the public catalogue
 // leaves the owner's own catalog, orders and payment configuration untouched.
 function catalogClosed(siteMode) { return siteMode.mode !== 'full_site'; }
+
+// The public projection of one studio page. It carries the published document, the bilingual metadata and the works
+// that document names — resolved through the same listProducts(env, true) and toPublicProduct pair the shipped
+// catalogue uses, so a hidden product, a draft product and an auction state can never reach a visitor through a page
+// that happens to name them. Requested order wins over catalogue order because the owner arranged the row; a slug that
+// resolves to nothing is dropped rather than replaced.
+//
+// `wanted` exists for the owner preview alone: the builder edits a document that has not been saved, so a work picked
+// a second ago is not in the stored refs yet. Each name is resolved through the very same authorized map, so asking
+// for a hidden or draft work by name answers nothing — the preview and the public route cannot disagree.
+async function publicStudioPayload(env, found, wanted) {
+  const requested = [];
+  for (const block of found.doc.blocks) {
+    const refs = block.props && block.props.artworks;
+    if (Array.isArray(refs)) refs.forEach((slug) => { if (!requested.includes(slug)) requested.push(slug); });
+  }
+  const need = requested.concat((Array.isArray(wanted) ? wanted : []).filter((slug) => !requested.includes(slug)));
+  let works = [];
+  if (need.length) {
+    const visible = await listProducts(env, true);
+    const bySlug = new Map(visible.map((product) => [product.slug, toPublicProduct(product)]));
+    works = need.map((slug) => bySlug.get(slug)).filter(Boolean);
+  }
+  const page = found.page;
+  return {
+    slug: page.slug,
+    kind: page.kind,
+    title: page.title,
+    summary: page.summary,
+    seoTitle: page.seoTitle,
+    metaDescription: page.metaDescription,
+    revision: page.publishedRevision,
+    publishedAt: page.publishedAt,
+    doc: found.doc,
+    works
+  };
+}
 
 async function handlePublic(request, env, url) {
   const path = url.pathname;
@@ -247,6 +327,19 @@ async function handlePublic(request, env, url) {
   if (request.method === 'GET' && publicAuctionMatch) {
     if (catalogClosed(await readSiteMode(env))) throw new HttpError(404, 'Not found');
     return json(await publicLotDisclosure(env, publicAuctionMatch[1]));
+  }
+  // Studio pages are the only public surface that serves an owner-authored document. Two independent conditions must
+  // hold: the site must be open (the same gate as the catalogue and the legal pages, so a closed site answers this
+  // exactly as it answers a page that never existed and never queries studio_pages at all), and the page must carry a
+  // published document. Drafts are unreachable here by construction — readPublicStudioPage selects on
+  // status = 'published' and reads published_doc, a column no draft save can write.
+  if (request.method === 'GET' && path.startsWith('/api/public/studio/pages/')) {
+    if (catalogClosed(await readSiteMode(env))) throw new HttpError(404, 'Page not found');
+    const slug = path.slice('/api/public/studio/pages/'.length);
+    if (!STUDIO_SLUG_PATTERN.test(slug)) throw new HttpError(404, 'Page not found');
+    const found = await readPublicStudioPage(env, slug);
+    if (!found) throw new HttpError(404, 'Page not found');
+    return json(await publicStudioPayload(env, found), 200, { 'Cache-Control': 'public, max-age=15, stale-while-revalidate=60' });
   }
   if (request.method === 'GET' && path === '/api/public/csrf') return issueCsrf(request, env, { setCookie: false });
   if (request.method === 'POST' && path === '/api/public/visitor-stats') return recordVisitorPresence(request, env);
@@ -524,6 +617,113 @@ function isDuplicateSlugError(error) {
   return /UNIQUE constraint failed: products\.slug/i.test(String((error && error.message) || ''));
 }
 
+// The studio control plane. Reads answer the panel's own questions (what exists, what is live, what changed since it
+// was published); writes are the only way a document moves, and each one records an audit event with an opaque page id
+// and no content, so a page title or an owner's draft text never enters the audit log.
+async function handleAdminStudio(request, env, url) {
+  const method = request.method, path = url.pathname;
+  if (method === 'GET' && path === '/api/admin/studio/schema') {
+    return json({
+      version: STUDIO_SCHEMA_VERSION, blocks: studioSchema(), artworkKeys: STUDIO_ARTWORK_KEYS, kinds: STUDIO_KINDS,
+      maxBlocks: STUDIO_MAX_BLOCKS, statuses: STUDIO_STATUSES, groups: STUDIO_GROUPS,
+      slugPattern: STUDIO_SLUG_PATTERN.source, reservedSlugs: STUDIO_RESERVED_SLUGS
+    });
+  }
+  if (method === 'GET' && path === '/api/admin/studio/counts') return json(await studioCounts(env));
+  if (method === 'GET' && path === '/api/admin/studio/pages') {
+    const kind = url.searchParams.get('kind') === 'artwork' ? 'artwork' : 'page';
+    const pages = await listStudioPages(env, { kind, status: url.searchParams.get('status'), query: url.searchParams.get('q') });
+    return json({ pages, kind });
+  }
+  if (method === 'POST' && path === '/api/admin/studio/pages') {
+    // Only the two routes that store a document lift the transport cap; a body-size rejection here would otherwise
+    // arrive as the generic English error instead of the schema's own «Page document is too large».
+    const page = await createStudioPage(env, await readJson(request, STUDIO_DOC_MAX_BYTES));
+    await auditAction(env, 'studio.page.create', 'studio', page.id);
+    return json({ page }, 201);
+  }
+  // The preview payload is the public payload. One builder, one projection, so a preview cannot show a work, a price
+  // or a field that the public route would not itself serve — with a draft document swapped in for the published one,
+  // and with a work that is hidden or still a draft dropping out of `works` exactly as it does for a visitor.
+  const previewMatch = /^\/api\/admin\/studio\/pages\/([A-Za-z0-9_-]{1,80})\/preview$/.exec(path);
+  if (previewMatch && method === 'GET') {
+    const slot = url.searchParams.get('slot') === 'published' ? 'published' : 'draft';
+    const page = await readStudioPage(env, previewMatch[1]);
+    const doc = slot === 'published' ? (page.publishedDoc || emptyStudioDoc()) : page.draftDoc;
+    const payload = await publicStudioPayload(env, { page, doc }, wantedWorkRefs(url.searchParams.get('want')));
+    return json({ slot, page, payload });
+  }
+  if (method === 'GET' && path.startsWith('/api/admin/studio/preview/artwork/')) {
+    const slug = path.slice('/api/admin/studio/preview/artwork/'.length);
+    if (!STUDIO_SLUG_PATTERN.test(slug)) throw new HttpError(404, 'Work not found');
+    const rows = await env.DB.prepare('SELECT * FROM products WHERE slug = ?').bind(slug).first();
+    if (!rows) throw new HttpError(404, 'Work not found');
+    // The owner sees the work as its public projection will look, including the fields a hidden or draft product keeps
+    // from a visitor: the projection itself is the one production uses, so the preview cannot invent a layout.
+    return json({ work: toPublicProduct(productFromRow(rows)), status: rows.status, hidden: Boolean(rows.hidden) });
+  }
+  // The artworks page, laid out from the catalogue as it stands. The list is the same listProducts(env, true) and
+  // toPublicProduct pair the public route uses, so a hidden work, a draft work, a participant or an order can never
+  // appear in it. The two extra fields describe the gate rather than the work: while the site is closed this page is a
+  // preparation surface, and the preview says so instead of pretending the door is open.
+  if (method === 'GET' && path === '/api/admin/studio/preview/showcase') {
+    const siteMode = await readSiteMode(env);
+    const works = (await listProducts(env, true)).map((product) => toPublicProduct(product));
+    return json({ works, siteMode: siteMode.mode, catalogOpen: !catalogClosed(siteMode) });
+  }
+  const pageMatch = /^\/api\/admin\/studio\/pages\/([A-Za-z0-9_-]{1,80})$/.exec(path);
+  if (pageMatch) {
+    const id = pageMatch[1];
+    if (method === 'GET') return json({ page: await readStudioPage(env, id), revisions: await listStudioRevisions(env, id), schema: studioSchema() });
+    if (method === 'PUT') {
+      const page = await updateStudioPage(env, id, await readJson(request, STUDIO_DOC_MAX_BYTES));
+      await auditAction(env, 'studio.page.update', 'studio', page.id);
+      return json({ page });
+    }
+    if (method === 'DELETE') {
+      const removed = await deleteStudioPage(env, id, Number(url.searchParams.get('rev')));
+      await auditAction(env, 'studio.page.delete', 'studio', removed.id);
+      return json({ ok: true, page: removed });
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+  const publishMatch = /^\/api\/admin\/studio\/pages\/([A-Za-z0-9_-]{1,80})\/publish$/.exec(path);
+  if (publishMatch && method === 'POST') {
+    const result = await publishStudioPage(env, publishMatch[1], await readJson(request));
+    await auditAction(env, 'studio.page.publish', 'studio', result.page.id);
+    return json(result);
+  }
+  const statusMatch = /^\/api\/admin\/studio\/pages\/([A-Za-z0-9_-]{1,80})\/status$/.exec(path);
+  if (statusMatch && method === 'POST') {
+    const input = validateStudioPageInput(await readJson(request), { partial: true });
+    if (input.confirm !== true) throw new HttpError(400, 'Changing a page status must be confirmed');
+    if (!input.status) throw new HttpError(400, 'A new page status is required');
+    // Taking a page off the public surface is the operation an owner is most likely to want to undo, so it is recorded
+    // separately from a rename: a status change is a visibility decision.
+    const page = await setStudioPageStatus(env, statusMatch[1], input.status, input.rev);
+    await auditAction(env, page.publishedRevision ? 'studio.page.unpublish' : 'studio.page.status', 'studio', page.id);
+    return json({ page });
+  }
+  const revisionsMatch = /^\/api\/admin\/studio\/pages\/([A-Za-z0-9_-]{1,80})\/revisions$/.exec(path);
+  if (revisionsMatch && method === 'GET') {
+    return json({ revisions: await listStudioRevisions(env, revisionsMatch[1]) });
+  }
+  const revisionMatch = /^\/api\/admin\/studio\/pages\/([A-Za-z0-9_-]{1,80})\/revisions\/([1-9][0-9]{0,5})$/.exec(path);
+  if (revisionMatch && method === 'GET') {
+    const revision = await readStudioRevision(env, revisionMatch[1], revisionMatch[2]);
+    return json({ revision, page: await readStudioPage(env, revisionMatch[1]) });
+  }
+  const restoreMatch = /^\/api\/admin\/studio\/pages\/([A-Za-z0-9_-]{1,80})\/revisions\/([1-9][0-9]{0,5})\/restore$/.exec(path);
+  if (restoreMatch && method === 'POST') {
+    const input = validateStudioPageInput(await readJson(request), { partial: true });
+    if (input.confirm !== true) throw new HttpError(400, 'Restoring a version must be confirmed');
+    const result = await restoreStudioRevision(env, restoreMatch[1], restoreMatch[2], input.rev);
+    await auditAction(env, 'studio.page.restore', 'studio', result.page.id);
+    return json(result);
+  }
+  throw new HttpError(404, 'Not found');
+}
+
 async function handleAdmin(request, env, url, session) {
   const method = request.method, path = url.pathname;
   // The auction control plane lives in its own module. It inherits this function's session, Origin and CSRF checks,
@@ -616,6 +816,10 @@ async function handleAdmin(request, env, url, session) {
     if (!result.meta || result.meta.changes !== 1) throw new HttpError(404, 'Product not found');
     await auditAction(env, 'product.delete', 'product', id); return json({ ok: true });
   }
+  // Phase D — the design studio. Every route here inherits this function's session, Origin and CSRF checks, and every
+  // one of them works on the draft slot or on history; the only writer of published_doc is publishStudioPage, and the
+  // only thing that makes a page visible to a visitor is the published row this same handler created behind `confirm`.
+  if (path.startsWith('/api/admin/studio/')) return await handleAdminStudio(request, env, url);
   if (method === 'GET' && path.startsWith('/api/admin/pages/')) {
     const key = validatePageKey(path.slice('/api/admin/pages/'.length));
     const row = await env.DB.prepare('SELECT page_key, title, markdown, updated_at FROM site_pages WHERE page_key = ?').bind(key).first();
@@ -1335,6 +1539,25 @@ async function serveAssets(request, env) {
     if (path === '/login/') response.headers.set('Cache-Control', 'no-store');
     return response;
   }
+  // The studio preview surface (Phase D). Everything under /studio/ is owner-only: the same session check that guards
+  // /admin/ runs before a single byte is read, and the document it serves fetches its data from /api/admin/*, so a
+  // draft is unreachable to a visitor, a crawler or a logged-out browser. Four asset names and two document shapes are
+  // the whole surface — there is no /studio/ index and no way to enumerate a page id from it.
+  if (path === '/studio' || path.startsWith('/studio/')) {
+    const session = await getAdminSession(request, env);
+    if (!session) return Response.redirect(new URL('/login/', request.url), 302);
+    const assets = new Set(['/studio/preview.css', '/studio/studio-blocks.css', '/studio/studio-render.js', '/studio/preview.js']);
+    const isDocument = STUDIO_PAGE_DOCUMENT.test(path) || STUDIO_ARTWORK_DOCUMENT.test(path);
+    if (!isDocument && !assets.has(path)) return json({ error: 'Not found' }, 404);
+    const assetPath = isDocument ? '/studio/preview.html' : path;
+    const asset = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), request));
+    const response = new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers: new Headers(asset.headers) });
+    response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    // The document reflects a draft the owner may save a second later, and its presence depends on a session; neither
+    // may be stored. The assets keep the asset revalidation the asset layer gives them.
+    if (isDocument) response.headers.set('Cache-Control', 'no-store');
+    return response;
+  }
   if (path === '/admin/' || path.startsWith('/admin/')) {
     const session = await getAdminSession(request, env);
     if (!session) return Response.redirect(new URL('/login/', request.url), 302);
@@ -1446,7 +1669,9 @@ export default {
     // exempted from the blanket noindex, nofollow that covers /login/, /admin/ and /account/. The exemption only ever
     // reaches a document that passed the publication gate; a gated Terms path sets noindex, nofollow for itself.
     const termsSurface = finalPath === '/terms' || finalPath.startsWith('/terms/');
-    return applySecurity(response, (adminSurface && !termsSurface) || finalPath.startsWith('/api/admin/'));
+    return applySecurity(response, (adminSurface && !termsSurface) || finalPath.startsWith('/api/admin/'), {
+      frameSameOrigin: isStudioPreviewPath(finalPath)
+    });
   },
 
   // The only path that drains the customer email outbox. It exists solely as a cron entry point: no route in

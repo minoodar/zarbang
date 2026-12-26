@@ -71,7 +71,7 @@ function runAdminScript(fetchImpl) {
     'save-settings': saveButton,
     toast
   };
-  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console };
+  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console, addEventListener() {} };
   const document = {
     readyState: 'complete',
     getElementById(id) { return elements[id] || null; },
@@ -269,10 +269,28 @@ function runProductSearchScript(fetchImpl) {
     'product-count': count,
     'products-empty': empty,
     'product-search': search,
+    'product-auction-filter': makeElement('product-auction-filter'),
+    'product-visibility-filter': makeElement('product-visibility-filter'),
+    'product-sort': makeElement('product-sort'),
+    'product-detail': makeTreeElement('product-detail', { hidden: true, scrollIntoView() {} }),
+    'product-detail-title': makeElement('product-detail-title'),
+    'product-detail-rows': makeTreeElement('product-detail-rows'),
+    'product-detail-close': makeElement('product-detail-close'),
+    'artwork-preview': makeTreeElement('artwork-preview', { hidden: true, scrollIntoView() {} }),
+    'artwork-preview-title': makeElement('artwork-preview-title'),
+    'artwork-preview-note': makeElement('artwork-preview-note'),
+    'artwork-preview-shell': makeElement('artwork-preview-shell', { className: 'preview-frame is-mobile' }),
+    'artwork-preview-frame': makeElement('artwork-preview-frame', { src: '', contentWindow: { innerWidth: 390 } }),
+    'artwork-preview-close': makeElement('artwork-preview-close'),
+    'artwork-preview-width': makeElement('artwork-preview-width'),
+    'artwork-device-desktop': makeElement('artwork-device-desktop'),
+    'artwork-device-tablet': makeElement('artwork-device-tablet'),
+    'artwork-device-mobile': makeElement('artwork-device-mobile'),
     'product-form': makeElement('product-form', { dataset: {} }),
-    'product-editor': makeElement('product-editor', { querySelectorAll() { return []; } })
+    'product-editor': makeElement('product-editor', { querySelectorAll() { return []; } }),
+    'toast': makeElement('toast', { hidden: true })
   };
-  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console };
+  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console, addEventListener() {} };
   const document = {
     readyState: 'complete',
     getElementById(id) { return elements[id] || null; },
@@ -285,7 +303,7 @@ function runProductSearchScript(fetchImpl) {
     window, document, fetch: fetchImpl, Promise, Intl, Date, Number, String, Object, Array, Boolean, Error,
     URLSearchParams, setTimeout, clearTimeout, console, isFinite, isNaN, encodeURIComponent
   });
-  return { rows, count, empty, search };
+  return { rows, count, empty, search, elements };
 }
 
 test('product search filters the cached list without another request', async () => {
@@ -305,13 +323,14 @@ test('product search filters the cached list without another request', async () 
   await settle();
   await settle();
   assert.equal(rows.children.length, 2, 'all cached products are rendered first');
-  assert.equal(count.textContent, new Intl.NumberFormat('fa-IR').format(2) + ' محصول');
+  assert.equal(count.textContent, new Intl.NumberFormat('fa-IR').format(2) + ' اثر');
   assert.equal(empty.hidden, true);
 
   search.value = 'gla';
   search.handlers.input();
   assert.equal(rows.children.length, 1, 'search matches the slug');
-  assert.equal(count.textContent, new Intl.NumberFormat('fa-IR').format(1) + ' محصول');
+  assert.equal(count.textContent, new Intl.NumberFormat('fa-IR').format(1) + ' اثر از ' + new Intl.NumberFormat('fa-IR').format(2) + ' اثر',
+    'a narrowed count says what it was narrowed from');
   assert.equal(empty.hidden, true);
 
   search.value = 'ساعت';
@@ -327,6 +346,119 @@ test('product search filters the cached list without another request', async () 
   search.handlers.input();
   assert.equal(rows.children.length, 2);
   assert.deepEqual(calls, ['/api/auth/me', '/api/admin/products'], 'filtering must not refetch the product list');
+});
+
+function studioActionButtons(rows) {
+  const found = [];
+  const walk = (node) => {
+    (node.children || []).forEach((child) => {
+      if (child.dataset && child.dataset.productAction) found.push(child);
+      walk(child);
+    });
+  };
+  walk(rows);
+  return found;
+}
+
+function clickStudioAction(rows, button) {
+  rows.handlers.click({ target: { closest: () => button } });
+}
+
+test('the artwork studio lists, narrows, details and previews the stored product without inventing fields', async () => {
+  const calls = [];
+  const fixtures = [
+    {
+      id: 'p1', title: 'Glasses', slug: 'glasses', artworkKey: 'art-fold', status: 'open', hidden: false,
+      displayOrder: 2, basePriceToman: 1200, entryFeeToman: 300, createdAt: 1690000000000, updatedAt: 1700000000000,
+      translations: { fa: { title: 'عینک آفتابی' } }
+    },
+    {
+      id: 'p2', title: 'Watch', slug: 'watch', artworkKey: 'art-unknown', status: 'draft', hidden: true,
+      displayOrder: 1, basePriceToman: 2400, entryFeeToman: 0, createdAt: 1680000000000
+    },
+    {
+      id: 'p3', title: 'Unfiled', slug: '', artworkKey: 'art-still', status: 'ended', hidden: false,
+      displayOrder: 0, basePriceToman: 900, entryFeeToman: 100
+    }
+  ];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url === '/api/auth/me') return { status: 200, ok: true, json: async () => ({ authenticated: true, csrfToken: 'csrf-token' }) };
+    if (url === '/api/admin/products') return { status: 200, ok: true, json: async () => ({ products: fixtures }) };
+    throw new Error(`Unexpected product fetch: ${url}`);
+  };
+
+  const { rows, count, elements } = runProductSearchScript(fetchImpl);
+  await settle();
+  await settle();
+  const nameCell = (index) => rows.children[index].children[0].children[0];
+  const plate = (index) => nameCell(index).children[0];
+  const detailHost = elements['product-detail-rows'];
+  const frame = elements['artwork-preview-frame'];
+
+  assert.equal(rows.children.length, 3, 'every stored work is listed');
+  assert.equal(count.textContent, new Intl.NumberFormat('fa-IR').format(3) + ' اثر');
+  assert.equal(plate(0).className, 'art-plate art-plate--art-fold', 'the thumbnail is the stored artwork plate, not a fake photo');
+  assert.equal(plate(0).attributes['aria-hidden'], 'true', 'the decorative plate is hidden from assistive tech');
+  assert.equal(plate(1).className, 'art-plate art-plate--art-orbit', 'an unknown key falls back the way the renderer does');
+  assert.equal(nameCell(0).children[1].children[0].textContent, 'Glasses', 'the reference title is the row name');
+  assert.equal(nameCell(0).children[1].children[1].textContent, 'عینک آفتابی', 'the Persian title rides along when it differs');
+  assert.equal(rows.children[0].children.length, 5, 'the row carries name, listing, auction, edit time and actions');
+  assert.deepEqual(studioActionButtons(rows).filter((button) => button.dataset.productId === 'p1')
+    .map((button) => button.dataset.productAction), ['edit', 'preview', 'detail', 'delete']);
+
+  elements['product-auction-filter'].value = 'draft';
+  elements['product-auction-filter'].handlers.change();
+  assert.equal(rows.children.length, 1, 'the auction filter narrows the cached list');
+  assert.match(count.textContent, /از/, 'and the count says what it was narrowed from');
+
+  elements['product-auction-filter'].value = '';
+  elements['product-auction-filter'].handlers.change();
+  elements['product-visibility-filter'].value = 'hidden';
+  elements['product-visibility-filter'].handlers.change();
+  assert.equal(rows.children.length, 1);
+  assert.equal(rows.children[0].children[1].children[0].textContent, 'پنهان', 'the listing column states the public truth');
+
+  elements['product-visibility-filter'].value = '';
+  elements['product-visibility-filter'].handlers.change();
+  elements['product-sort'].value = 'name';
+  elements['product-sort'].handlers.change();
+  assert.deepEqual([0, 1, 2].map((index) => nameCell(index).children[1].children[0].textContent),
+    ['Glasses', 'Unfiled', 'Watch'], 'the name sort is stable over the same cache');
+  assert.deepEqual(calls, ['/api/auth/me', '/api/admin/products'], 'filtering and sorting never refetch the list');
+
+  clickStudioAction(rows, studioActionButtons(rows).find((button) => button.dataset.productAction === 'detail'
+    && button.dataset.productId === 'p1'));
+  assert.equal(elements['product-detail'].hidden, false, 'the detail surface opens in place');
+  const pairs = {};
+  for (let i = 0; i < detailHost.children.length; i += 2) pairs[detailHost.children[i].textContent] = detailHost.children[i + 1].textContent;
+  assert.equal(pairs['قیمت پایه'], new Intl.NumberFormat('fa-IR').format(1200) + ' تومان', 'money comes from the stored product record');
+  assert.equal(pairs['طرح نمایش'], 'تاخوردگی', 'the plate key is shown as the plate it renders');
+  assert.equal(pairs['شناسهٔ پیوند'], 'glasses');
+  assert.notEqual(pairs['آخرین ویرایش'], '—', 'an edited work reports its edit time');
+  assert.equal(Object.keys(pairs).some((label) => /هنرمند|دسته|تصویر|عکس|زبان/.test(label)), false,
+    'the studio states no field the product model does not store');
+  elements['product-detail-close'].handlers.click();
+  assert.equal(elements['product-detail'].hidden, true, 'the detail surface closes');
+
+  clickStudioAction(rows, studioActionButtons(rows).find((button) => button.dataset.productAction === 'preview'
+    && button.dataset.productId === 'p1'));
+  assert.equal(frame.src, '/studio/preview/artwork/glasses/', 'the preview is the shared artwork document');
+  assert.equal(elements['artwork-preview'].hidden, false);
+  assert.equal(frame.attributes.style, undefined, 'the frame width comes from the sheet, not from script');
+  assert.match(elements['artwork-preview-width'].textContent, /390/, 'the caption reports the width actually drawn');
+
+  elements['artwork-device-tablet'].handlers.click();
+  assert.equal(elements['artwork-preview-shell'].className, 'preview-frame is-tablet');
+  assert.equal(elements['artwork-device-tablet'].attributes['aria-pressed'], 'true');
+  assert.equal(elements['artwork-device-mobile'].attributes['aria-pressed'], 'false');
+  assert.equal(frame.src, '/studio/preview/artwork/glasses/', 'resizing does not reload the preview');
+  assert.equal(calls.length, 2, 'no filter, detail or device change costs a request');
+
+  clickStudioAction(rows, studioActionButtons(rows).find((button) => button.dataset.productAction === 'preview'
+    && button.dataset.productId === 'p3'));
+  assert.equal(frame.src, '/studio/preview/artwork/glasses/', 'a work with no slug loads nothing into the frame');
+  assert.match(elements['toast'].textContent, /شناسهٔ پیوند/, 'and the panel says why in Persian');
 });
 
 function runAdminAppearanceScript(fetchImpl) {
@@ -354,7 +486,7 @@ function runAdminAppearanceScript(fetchImpl) {
     'save-settings': saveSettings,
     toast
   };
-  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console };
+  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console, addEventListener() {} };
   const document = {
     readyState: 'complete',
     getElementById(id) { return elements[id] || null; },
@@ -474,7 +606,7 @@ function runOutboxScript(payloads) {
     }
     throw new Error(`Unexpected outbox fetch: ${url}`);
   };
-  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console };
+  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console, addEventListener() {} };
   const document = {
     readyState: 'complete',
     getElementById(id) { return elements[id] || null; },

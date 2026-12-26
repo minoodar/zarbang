@@ -17,7 +17,8 @@ const storeTables = [
   'customers', 'customer_sessions', 'customer_rate_limits', 'customer_audit_logs',
   'customer_email_tokens', 'customer_email_outbox', 'terms_versions',
   'auction_tariffs', 'auction_participation', 'auction_bids', 'auction_results', 'settlements', 'settlement_ledger',
-  'fulfilment_orders', 'fulfilment_delivery', 'fulfilment_events', 'fulfilment_erasure'
+  'fulfilment_orders', 'fulfilment_delivery', 'fulfilment_events', 'fulfilment_erasure',
+  'studio_pages', 'studio_revisions'
 ];
 const visitorTables = ['public_visitors', 'public_visitor_rate_limits'];
 
@@ -76,7 +77,8 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0015_bid_status_one_way.sql',
     '0016_operational_switches.sql',
     '0017_order_fulfilment.sql',
-    '0018_fulfilment_delivery_erasure.sql'
+    '0018_fulfilment_delivery_erasure.sql',
+    '0019_studio_pages.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {
@@ -502,6 +504,130 @@ test('0018 makes a delivery record erasable only through its tombstone', async (
     assert.equal(tombstone.actor, 'owner');
     assert.equal(tombstone.erased_at, 15);
     assert.equal(tombstone.delivery_revision, 3, 'the tombstone remembers which revision was destroyed and nothing else');
+  } finally {
+    db.close();
+  }
+});
+
+// 0019 gives the studio its storage. The properties that matter are the ones the panel cannot enforce by itself: a
+// published revision must survive every later edit, so the history table rejects UPDATE and DELETE at the database;
+// a slug must not be able to escape into a path a route would mis-parse; and the file must be additive and re-appliable,
+// because it will one day run against a real database alongside 0001-0018.
+test('0019 stores studio pages with an append-only publish history', async () => {
+  const allNames = await migrationNames(storeUrl);
+  const studioObjects = [
+    'studio_pages', 'studio_revisions',
+    'studio_pages_public', 'studio_pages_kind', 'studio_revisions_page_revision', 'studio_revisions_created',
+    'studio_revisions_immutable_update', 'studio_revisions_immutable_delete'
+  ];
+  const db = new DatabaseSync(':memory:');
+  const page = (overrides = {}) => ({
+    id: 'page-1', slug: 'home', status: 'draft', kind: 'page',
+    title_fa: '', title_en: '', summary_fa: '', summary_en: '',
+    seo_title_fa: '', seo_title_en: '', meta_description_fa: '', meta_description_en: '',
+    draft_doc: '{"blocks":[]}', published_doc: null, published_revision: null, published_at: null,
+    rev: 1, created_at: 1, updated_at: 2, ...overrides
+  });
+  try {
+    await applyMigrations(db, storeUrl, allNames.filter((name) => name !== '0019_studio_pages.sql'));
+    assert.equal(tableNames(db).has('studio_pages'), false, '0019 must be the only source of the studio tables');
+    const before = storeSchema(db);
+    const gatesBefore = JSON.stringify(db.prepare('SELECT setting_key, setting_value FROM site_settings ORDER BY setting_key').all());
+
+    // 1. Additive and idempotent: every earlier object keeps its exact definition and a second apply changes nothing.
+    await applyMigrations(db, storeUrl, ['0019_studio_pages.sql']);
+    const after = storeSchema(db);
+    const beforeByName = new Map(before.map((row) => [row.name, row.sql]));
+    const added = [];
+    for (const row of after) {
+      if (row.name.startsWith('sqlite_autoindex_')) continue;
+      if (beforeByName.has(row.name)) {
+        assert.equal(row.sql, beforeByName.get(row.name), `${row.name} must not be rewritten by 0019`);
+      } else {
+        added.push(row.name);
+      }
+    }
+    assert.deepEqual(added.sort(), [...studioObjects].sort(), '0019 must add exactly its own objects');
+    await applyMigrations(db, storeUrl, ['0019_studio_pages.sql']);
+    assert.deepEqual(storeSchema(db), after, 're-applying 0019 must be a no-op');
+
+    // 2. Shape. No blob, no customer reference, no money column: the studio stores documents, so it cannot quietly
+    //    become a second source of assets or commercial state.
+    assert.deepEqual([...columnNames(db, 'studio_pages')].sort(), [
+      'created_at', 'draft_doc', 'id', 'kind', 'meta_description_en', 'meta_description_fa', 'published_at',
+      'published_doc', 'published_revision', 'rev', 'seo_title_en', 'seo_title_fa', 'slug', 'status',
+      'summary_en', 'summary_fa', 'title_en', 'title_fa', 'updated_at'
+    ]);
+    assert.deepEqual([...columnNames(db, 'studio_revisions')].sort(), [
+      'block_count', 'created_at', 'doc', 'doc_sha256', 'id', 'page_id', 'revision', 'source'
+    ]);
+    for (const column of columnNames(db, 'studio_pages')) {
+      assert.equal(/customer|email|price|toman|deposit|amount|phone/.test(column), false,
+        `studio_pages.${column} must not hold customer or money data`);
+    }
+    const insertPage = db.prepare(`INSERT INTO studio_pages(id, slug, status, kind, title_fa, title_en, summary_fa, summary_en,
+      seo_title_fa, seo_title_en, meta_description_fa, meta_description_en, draft_doc, published_doc, published_revision,
+      published_at, rev, created_at, updated_at)
+      VALUES (@id, @slug, @status, @kind, @title_fa, @title_en, @summary_fa, @summary_en, @seo_title_fa, @seo_title_en,
+      @meta_description_fa, @meta_description_en, @draft_doc, @published_doc, @published_revision, @published_at,
+      @rev, @created_at, @updated_at)`);
+
+    // 3. A slug is a path segment, so it is constrained to the lowercase form the route matcher accepts.
+    insertPage.run(page());
+    let rejected = 0;
+    for (const bad of ['Home', 'has space', 'slash/es', '../../etc', '-leading', 'ünïcode', 'x'.repeat(81)]) {
+      assert.throws(() => insertPage.run(page({ id: 'bad-' + rejected++, slug: bad })),
+        /CHECK constraint failed/i, `slug "${bad}" must be refused`);
+    }
+    assert.throws(() => insertPage.run(page({ id: 'page-empty', draft_doc: '' })), /CHECK constraint failed/i);
+    assert.throws(() => insertPage.run(page({ id: 'page-huge', draft_doc: 'x'.repeat(60001) })), /CHECK constraint failed/i);
+    assert.throws(() => insertPage.run(page({ id: 'page-dup-slug', slug: 'home' })), /UNIQUE constraint failed/i);
+    assert.throws(() => insertPage.run(page({ id: 'page-status', status: 'live' })), /CHECK constraint failed/i);
+    assert.throws(() => insertPage.run(page({ id: 'page-kind', kind: 'system' })), /CHECK constraint failed/i,
+      'a system page must never be creatable as editable content');
+    assert.throws(() => insertPage.run(page({ id: 'page-rev', rev: 0 })), /CHECK constraint failed/i);
+    assert.ok(insertPage.run(page({ id: 'page-art', kind: 'artwork', slug: 'art-piece' })), 'an artwork document has the same shape');
+
+    const insertRevision = db.prepare(`INSERT INTO studio_revisions(page_id, revision, doc, doc_sha256, block_count, source, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    // 4. Publishing is a pointer move plus one history row, and the published text is a copy of the draft.
+    insertRevision.run('page-1', 1, '{"blocks":[]}', 'a'.repeat(64), 0, 'publish', 3);
+    db.prepare('UPDATE studio_pages SET published_doc = draft_doc, published_revision = 1, published_at = 3, status = \'published\' WHERE id = \'page-1\'').run();
+    const published = db.prepare('SELECT draft_doc, published_doc, published_revision, status FROM studio_pages WHERE id = ?').get('page-1');
+    assert.equal(published.published_revision, 1);
+    assert.equal(published.status, 'published');
+    assert.equal(published.published_doc, published.draft_doc, 'a publish copies the draft text into the published slot');
+
+    // 5. The history is append-only at the database level, not by convention in the store code.
+    assert.throws(() => db.prepare('UPDATE studio_revisions SET doc = \'{}\' WHERE page_id = \'page-1\' AND revision = 1').run(),
+      /a published studio revision is immutable/i);
+    assert.throws(() => db.prepare('DELETE FROM studio_revisions WHERE page_id = \'page-1\'').run(),
+      /a published studio revision is immutable/i);
+    assert.throws(() => insertRevision.run('page-1', 1, '{}', 'b'.repeat(64), 0, 'publish', 4), /UNIQUE constraint failed/i,
+      'one revision number may be written once');
+    assert.throws(() => insertRevision.run('page-1', 2, '{}', 'short', 0, 'publish', 4), /CHECK constraint failed/i,
+      'a revision must carry a full digest');
+    assert.throws(() => insertRevision.run('page-1', 2, '{}', 'c'.repeat(64), 0, 'restore', 4), /CHECK constraint failed/i,
+      'only a publish may enter the history, because a restore never leaves the draft slot');
+    assert.throws(() => insertRevision.run('page-1', 0, '{}', 'c'.repeat(64), 0, 'publish', 4), /CHECK constraint failed/i);
+    assert.throws(() => insertRevision.run('page-1', 2, '{}', 'c'.repeat(64), -1, 'publish', 4), /CHECK constraint failed/i);
+    insertRevision.run('page-1', 2, '{"blocks":[]}', 'd'.repeat(64), 0, 'publish', 5);
+    assert.deepEqual(db.prepare('SELECT revision, source FROM studio_revisions WHERE page_id = ? ORDER BY revision').all('page-1')
+      .map((row) => row.revision + ':' + row.source), ['1:publish', '2:publish'],
+      'the history is the ordered list of what was served');
+
+    // 6. A retired page leaves its history readable, which is why page_id is not a foreign key.
+    db.prepare('UPDATE studio_pages SET status = \'disabled\', published_doc = NULL, published_revision = NULL WHERE id = \'page-1\'').run();
+    db.prepare('DELETE FROM studio_pages WHERE id = \'page-1\'').run();
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM studio_revisions WHERE page_id = ?').get('page-1').count, 2,
+      'deleting a page must not erase the record of what was served');
+
+    // 7. No gate moves: a studio row never writes the site mode, an operational switch or any commercial table.
+    assert.equal(JSON.stringify(db.prepare('SELECT setting_key, setting_value FROM site_settings ORDER BY setting_key').all()), gatesBefore,
+      '0019 must not add or change a site-mode or operational-switch row');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM entries').get().count, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM products').get().count, 0, 'a studio document is not a product');
   } finally {
     db.close();
   }

@@ -9,9 +9,13 @@ const ACTIONS = new Set([
   'auction.decision.record', 'auction.settlement.compute', 'auction.settlement.reconcile', 'auction.capture.record',
   'auction.deposit.credit', 'auction.refund.record', 'auction.join', 'auction.bid',
   'fulfilment.order.create', 'fulfilment.order.prepare', 'fulfilment.order.ship', 'fulfilment.order.deliver',
-  'fulfilment.order.cancel', 'fulfilment.delivery.save', 'fulfilment.delivery.erase'
+  'fulfilment.order.cancel', 'fulfilment.delivery.save', 'fulfilment.delivery.erase',
+  'studio.page.create', 'studio.page.update', 'studio.page.publish', 'studio.page.unpublish',
+  'studio.page.status', 'studio.page.restore', 'studio.page.delete'
 ]);
-const TYPES = new Set(['admin', 'product', 'page', 'settings', 'gateway', 'entry', 'session', 'terms', 'auction', 'fulfilment']);
+// 'page' is the shipped markdown page surface and 'studio' is the Phase D document store; keeping them apart means an
+// audit reader can tell a legal-text edit from a layout publish without parsing the action name.
+const TYPES = new Set(['admin', 'product', 'page', 'settings', 'gateway', 'entry', 'session', 'terms', 'auction', 'fulfilment', 'studio']);
 
 /** Only fixed action names and opaque internal IDs are accepted. Never pass request bodies here. */
 export async function audit(env, action, entityType, entityId = null) {

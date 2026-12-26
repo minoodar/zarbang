@@ -17,7 +17,7 @@
         <span><strong>زربانگ</strong><small>پنل مدیریت</small></span>
       </a>
       <div class="topbar-actions">
-        <span class="env-badge"><i aria-hidden="true"></i> محیط آزمایشی</span>
+        <span class="env-badge" id="env-badge"><i aria-hidden="true"></i><span id="env-badge-text">وضعیت محیط خوانده نشده</span></span>
         <button class="button button-subtle" type="button" id="logout">خروج</button>
         <button class="avatar" type="button" aria-label="حساب مدیر">م</button>
       </div>
@@ -27,47 +27,65 @@
       <aside class="sidebar" aria-label="ناوبری پنل">
         <p class="nav-label">فضای کاری</p>
         <nav class="nav-list" role="tablist" aria-orientation="vertical">
-          <button class="nav-item" type="button" role="tab" id="nav-orders" aria-controls="panel-orders" aria-selected="false" data-tab="orders"><span aria-hidden="true">◈</span> سفارش‌ها</button>
           <button class="nav-item is-active" type="button" role="tab" id="nav-dashboard" aria-controls="panel-dashboard" aria-selected="true" data-tab="dashboard"><span aria-hidden="true">⌂</span> نمای کلی</button>
-          <button class="nav-item" type="button" role="tab" id="nav-products" aria-controls="panel-products" aria-selected="false" data-tab="products"><span aria-hidden="true">◈</span> محصولات</button>
-          <button class="nav-item" type="button" role="tab" id="nav-entries" aria-controls="panel-entries" aria-selected="false" data-tab="entries"><span aria-hidden="true">◎</span> شرکت‌کنندگان</button>
+          <p class="nav-group" aria-hidden="true">استودیو</p>
+          <button class="nav-item" type="button" role="tab" id="nav-studio" aria-controls="panel-studio" aria-selected="false" data-tab="studio"><span aria-hidden="true">✦</span> استودیوی طراحی</button>
+          <button class="nav-item" type="button" role="tab" id="nav-studio-pages" aria-controls="panel-studio-pages" aria-selected="false" data-tab="studio-pages"><span aria-hidden="true">▤</span> صفحات سایت</button>
+          <p class="nav-group" aria-hidden="true">آثار و فروش</p>
+          <button class="nav-item" type="button" role="tab" id="nav-products" aria-controls="panel-products" aria-selected="false" data-tab="products"><span aria-hidden="true">◈</span> آثار هنری</button>
           <button class="nav-item" type="button" role="tab" id="nav-auction" aria-controls="panel-auction" aria-selected="false" data-tab="auction"><span aria-hidden="true">◐</span> مزایده</button>
+          <button class="nav-item" type="button" role="tab" id="nav-entries" aria-controls="panel-entries" aria-selected="false" data-tab="entries"><span aria-hidden="true">◎</span> شرکت‌کنندگان</button>
+          <button class="nav-item" type="button" role="tab" id="nav-orders" aria-controls="panel-orders" aria-selected="false" data-tab="orders"><span aria-hidden="true">◈</span> سفارش‌ها</button>
           <button class="nav-item" type="button" role="tab" id="nav-fulfilment" aria-controls="panel-fulfilment" aria-selected="false" data-tab="fulfilment"><span aria-hidden="true">◈</span> تحویل سفارش</button>
-          <button class="nav-item" type="button" role="tab" id="nav-pages" aria-controls="panel-pages" aria-selected="false" data-tab="pages"><span aria-hidden="true">▤</span> محتوای سایت</button>
+          <p class="nav-group" aria-hidden="true">محتوای سایت</p>
+          <button class="nav-item" type="button" role="tab" id="nav-pages" aria-controls="panel-pages" aria-selected="false" data-tab="pages"><span aria-hidden="true">▤</span> صفحات حقوقی</button>
           <button class="nav-item" type="button" role="tab" id="nav-content" aria-controls="panel-content" aria-selected="false" data-tab="content"><span aria-hidden="true">✎</span> مدیریت محتوای سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-terms" aria-controls="panel-terms" aria-selected="false" data-tab="terms"><span aria-hidden="true">§</span> قوانین و شرایط</button>
+          <button class="nav-item" type="button" role="tab" id="nav-enamad" aria-controls="panel-enamad" aria-selected="false" data-tab="enamad"><span aria-hidden="true">◉</span> مدیریت اینماد</button>
+          <p class="nav-group" aria-hidden="true">عملیات و وضعیت</p>
           <button class="nav-item" type="button" role="tab" id="nav-status" aria-controls="panel-status" aria-selected="false" data-tab="status"><span aria-hidden="true">◑</span> وضعیت سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-ops" aria-controls="panel-ops" aria-selected="false" data-tab="ops"><span aria-hidden="true">⚗</span> کنترل‌های عملیاتی</button>
-          <button class="nav-item" type="button" role="tab" id="nav-enamad" aria-controls="panel-enamad" aria-selected="false" data-tab="enamad"><span aria-hidden="true">◉</span> مدیریت اینماد</button>
           <button class="nav-item" type="button" role="tab" id="nav-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings"><span aria-hidden="true">⚙</span> تنظیمات و درگاه</button>
           <button class="nav-item" type="button" role="tab" id="nav-security" aria-controls="panel-security" aria-selected="false" data-tab="security"><span aria-hidden="true">◇</span> امنیت حساب</button>
         </nav>
-        <div class="sidebar-foot"><span class="status-dot"></span><span>اتصال محلی برقرار است</span></div>
+        <div class="sidebar-foot"><span class="status-dot" id="connection-dot" aria-hidden="true"></span><span id="connection-state">وضعیت اتصال خوانده نشده</span></div>
       </aside>
 
       <main class="main-content">
+        <nav class="breadcrumb" aria-label="مسیر بخش فعلی"><ol id="breadcrumb-path"><li aria-current="step">نمای کلی</li></ol></nav>
         <section class="page-panel" id="panel-dashboard" role="tabpanel" aria-labelledby="nav-dashboard">
-          <div class="page-heading"><div><p class="eyebrow">یکشنبه، ۱۶ آذر ۱۴۰۵</p><h1>نمای کلی</h1><p class="muted">وضعیت مزایده‌ها و ورودی‌های زربانگ</p></div><button class="button button-subtle" type="button" data-open-tab="products">مدیریت محصولات <span aria-hidden="true">←</span></button></div>
+          <div class="page-heading"><div><p class="eyebrow" id="dashboard-date">—</p><h1>نمای کلی</h1><p class="muted">وضعیت مزایده‌ها و ورودی‌های زربانگ</p></div><button class="button button-subtle" type="button" data-open-tab="products">مدیریت آثار <span aria-hidden="true">←</span></button></div>
           <div class="stats-grid">
-            <article class="stat-card"><span class="stat-icon violet" aria-hidden="true">◈</span><span class="stat-label">محصولات نمایش‌داده‌شده</span><strong id="stat-products">۰</strong><small>در فهرست عمومی</small></article>
-            <article class="stat-card"><span class="stat-icon blue" aria-hidden="true">◎</span><span class="stat-label">ورودی‌های این دوره</span><strong id="stat-entries">۰</strong><small>همه وضعیت‌ها</small></article>
-            <article class="stat-card"><span class="stat-icon green" aria-hidden="true">✓</span><span class="stat-label">پرداخت‌های تأییدشده</span><strong id="stat-paid">۰</strong><small>مجموع مبلغ ورودی</small></article>
-            <article class="stat-card"><span class="stat-icon gold" aria-hidden="true">◷</span><span class="stat-label">درگاه پیش‌فرض</span><strong class="stat-word">زیبال</strong><small>درگاه در حال حاضر غیرفعال</small></article>
+            <article class="stat-card"><span class="stat-icon violet" aria-hidden="true">◈</span><span class="stat-label">آثار نمایش‌داده‌شده</span><strong id="stat-products">—</strong><small>در فهرست عمومی</small></article>
+            <article class="stat-card"><span class="stat-icon blue" aria-hidden="true">◎</span><span class="stat-label">ورودی‌های این دوره</span><strong id="stat-entries">—</strong><small>همه وضعیت‌ها</small></article>
+            <article class="stat-card"><span class="stat-icon green" aria-hidden="true">✓</span><span class="stat-label">پرداخت‌های تأییدشده</span><strong id="stat-paid">—</strong><small>مجموع مبلغ ورودی</small></article>
+            <article class="stat-card"><span class="stat-icon gold" aria-hidden="true">◷</span><span class="stat-label">درگاه پیش‌فرض</span><strong class="stat-word" id="stat-gateway">—</strong><small id="stat-gateway-note">وضعیت پیکربندی در دسترس نیست</small></article>
           </div>
+          <div class="studio-stats">
+            <article class="stat-card"><span class="stat-icon violet" aria-hidden="true">✦</span><span class="stat-label">صفحات استودیو</span><strong id="stat-studio-pages">—</strong><small>شمارش از پایگاه‌داده</small></article>
+            <article class="stat-card"><span class="stat-icon gold" aria-hidden="true">▲</span><span class="stat-label">صفحات منتشرشده</span><strong id="stat-studio-published">—</strong><small>نسخهٔ زنده دارد</small></article>
+            <article class="stat-card"><span class="stat-icon blue" aria-hidden="true">✎</span><span class="stat-label">پیش‌نویس‌ها</span><strong id="stat-studio-drafts">—</strong><small>منتشر نشده</small></article>
+            <article class="stat-card"><span class="stat-icon green" aria-hidden="true">◇</span><span class="stat-label">سفارش‌های در انتظار</span><strong id="stat-orders-pending">—</strong><small>سفارش‌های تحویل</small></article>
+          </div>
+          <div class="gate-strip" id="gate-strip" role="group" aria-label="وضعیت درگاه‌های عملیاتی"><p class="gate-line" id="gate-line">وضعیت درگاه‌ها خوانده نشده است.</p></div>
           <div class="content-grid">
             <article class="surface"><div class="section-heading"><div><h2>آخرین ورودی‌ها</h2><p class="muted">ثبت‌های اخیر در مزایده‌ها</p></div><button class="text-button" type="button" data-open-tab="entries">مشاهده همه</button></div><div class="empty-state"><span class="empty-orbit" aria-hidden="true">◎</span><strong>هنوز ورودی‌ای ثبت نشده</strong><p>با آغاز مزایده، شرکت‌کنندگان اینجا نمایش داده می‌شوند.</p></div></article>
-            <article class="surface side-note"><span class="note-icon" aria-hidden="true">✦</span><h2>یک فضای آرام برای کار دقیق</h2><p>تغییرات این پنل از راه API انجام می‌شود. پیش‌نمایش محلی فقط برای بررسی رابط است و با بارگذاری دوباره پاک می‌شود.</p><span class="note-rule"></span><small>آخرین همگام‌سازی <b>همین حالا</b></small></article>
+            <article class="surface side-note"><span class="note-icon" aria-hidden="true">✦</span><h2>یک فضای آرام برای کار دقیق</h2><p>تغییرات این پنل از راه API انجام می‌شود. پیش‌نمایش محلی فقط برای بررسی رابط است و با بارگذاری دوباره پاک می‌شود.</p><span class="note-rule"></span><small id="dashboard-sync-note">وضعیت همگام‌سازی خوانده نشده</small></article>
           </div>
         </section>
 
         <section class="page-panel" id="panel-products" role="tabpanel" aria-labelledby="nav-products" hidden>
-          <div class="page-heading"><div><p class="eyebrow">فهرست و زمان‌بندی</p><h1>محصولات</h1><p class="muted">محصول را بسازید، ویرایش کنید یا از نمایش عمومی پنهان کنید.</p></div><button class="button button-primary" type="button" id="new-product">＋ محصول تازه</button></div>
-          <div class="surface form-surface" id="product-editor" hidden><div class="section-heading"><div><h2 id="product-form-heading">محصول تازه</h2><p class="muted">مبالغ به تومان وارد می‌شوند.</p></div><button type="button" class="icon-button" id="close-product" aria-label="بستن فرم">×</button></div>
+          <div class="page-heading"><div><p class="eyebrow">فهرست و زمان‌بندی</p><h1>آثار هنری</h1><p class="muted">نام، متن دوزبانه، طرح نمایش و وضعیت مزایده را همین‌جا تنظیم کنید. مبلغ‌ها و زمان‌ها به همان فهرست محصولات می‌روند؛ قواعد قیمت‌گذاری و ودیعه در لایهٔ مزایده می‌ماند.</p></div><button class="button button-primary" type="button" id="new-product">＋ اثر تازه</button></div>
+          <div class="surface form-surface" id="product-editor" hidden><div class="section-heading"><div><h2 id="product-form-heading">اثر تازه</h2><p class="muted">مبالغ به تومان وارد می‌شوند.</p></div><button type="button" class="icon-button" id="close-product" aria-label="بستن فرم">×</button></div>
             <form id="product-form" class="form-grid" novalidate>
               <input type="hidden" id="p-id">
-              <label>نام محصول<input id="p-title" name="title" required maxlength="120" autocomplete="off"></label>
+              <fieldset class="field-group field-wide"><legend>هویت اثر</legend><div class="form-grid">
+              <label>نام اثر<input id="p-title" name="title" required maxlength="120" autocomplete="off"></label>
               <label>شناسهٔ پیوند (slug)<input id="p-slug" name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="80" dir="ltr" autocomplete="off" aria-describedby="slug-hint"><small id="slug-hint">فقط حروف کوچک لاتین، عدد و خط تیره</small></label>
-              <label class="field-wide">توضیحات<textarea id="p-description" name="description" rows="4" maxlength="3000"></textarea></label><label class="field-wide">مشخصات، هر مورد در یک خط با قالب «نام: مقدار»<textarea id="p-specs" rows="3"></textarea></label>
+              <label>ترتیب نمایش<input id="p-order" type="number" min="0" step="1" value="0"></label><label>طرح نمایش<select id="p-artwork"><option value="art-orbit">مدار</option><option value="art-fold">تاخوردگی</option><option value="art-still">سکون</option></select></label>
+              </div></fieldset>
+              <fieldset class="field-group field-wide"><legend>متن</legend>
+              <label class="field-wide">توضیح کوتاه<textarea id="p-description" name="description" rows="3" maxlength="3000"></textarea></label><label class="field-wide">مشخصات، هر مورد در یک خط با قالب «نام: مقدار»<textarea id="p-specs" rows="3"></textarea></label>
               <div class="field-wide translation-fields">
                 <p class="translation-hint">نام، توضیحات و مشخصات اصلی بالا مرجع و جایگزین هستند. ترجمه‌ها اختیاری‌اند؛ اگر زبانی ترجمه نداشته باشد، همان محتوای اصلی نمایش داده می‌شود.</p>
                 <div class="form-grid translation-grid">
@@ -79,17 +97,41 @@
                   <label>مشخصات انگلیسی (اختیاری)<textarea id="p-specs-en" rows="2" dir="ltr"></textarea></label>
                 </div>
               </div>
-              <label>ترتیب نمایش<input id="p-order" type="number" min="0" step="1" value="0"></label><label>طرح<select id="p-artwork"><option value="art-orbit">مدار</option><option value="art-fold">تاخوردگی</option><option value="art-still">سکون</option></select></label>
+              </fieldset>
+              <fieldset class="field-group field-wide"><legend>مزایده و مبلغ‌ها</legend>
+              <p class="field-note">این چهار فیلد همان رکورد محصولات است؛ قواعد قیمت، ودیعه و تسویه در لایهٔ مزایده می‌ماند و اینجا دوباره ساخته نمی‌شود.</p><div class="form-grid">
               <label>قیمت پایه (تومان)<input id="p-base" name="basePriceToman" type="number" min="0" step="1" required inputmode="numeric"></label>
               <label>هزینهٔ ورود (تومان)<input id="p-fee" name="entryFeeToman" type="number" min="0" step="1" required inputmode="numeric"></label>
               <label>زمان آغاز<input id="p-opens" name="opensAt" type="datetime-local"></label>
               <label>زمان پایان<input id="p-closes" name="closesAt" type="datetime-local"></label>
-              <label>وضعیت<select id="p-status" name="status"><option value="draft">پیش‌نویس</option><option value="open">باز</option><option value="ended">پایان‌یافته</option></select></label>
+              </div></fieldset>
+              <fieldset class="field-group field-wide"><legend>نمایش</legend><div class="form-grid">
+              <label>وضعیت مزایده<select id="p-status" name="status"><option value="draft">پیش‌نویس</option><option value="open">باز</option><option value="ended">پایان‌یافته</option></select></label>
               <label class="check-field"><input id="p-hidden" name="hidden" type="checkbox"> از فهرست عمومی پنهان باشد</label>
-              <div class="form-actions field-wide"><button class="button button-primary" type="submit">ذخیرهٔ محصول</button><button class="button button-subtle" type="button" id="cancel-product">انصراف</button></div>
+              </div></fieldset>
+              <div class="form-actions field-wide"><button class="button button-primary" type="submit">ذخیرهٔ اثر</button><button class="button button-subtle" type="button" id="cancel-product">انصراف</button></div>
             </form>
           </div>
-          <div class="surface table-surface"><div class="table-toolbar"><div><h2>همهٔ محصولات</h2><p class="muted" id="product-count">۰ محصول</p></div><label class="search-box"><span class="visually-hidden">جست‌وجوی محصول</span><span aria-hidden="true">⌕</span><input id="product-search" type="search" placeholder="جست‌وجو"></label></div><div class="table-wrap"><table><thead><tr><th scope="col">محصول</th><th scope="col">وضعیت</th><th scope="col">قیمت پایه</th><th scope="col">هزینهٔ ورود</th><th scope="col">زمان پایان</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="product-rows"></tbody></table></div><div class="empty-state compact" id="products-empty"><strong>محصولی پیدا نشد</strong><p>برای شروع، یک محصول تازه اضافه کنید.</p></div></div>
+          <div class="surface table-surface"><div class="table-toolbar"><div class="toolbar-head"><div><h2>همهٔ آثار</h2><p class="muted" id="product-count">۰ اثر</p></div><button class="button button-subtle" type="button" id="showcase-preview">پیش‌نمایش صفحهٔ آثار</button></div><div class="filters">
+            <label class="search-box"><span class="visually-hidden">جست‌وجوی اثر</span><span aria-hidden="true">⌕</span><input id="product-search" type="search" placeholder="جست‌وجو در نام، متن یا شناسه"></label>
+            <label>وضعیت مزایده<select id="product-auction-filter"><option value="">همه</option><option value="draft">پیش‌نویس</option><option value="open">باز</option><option value="ended">پایان‌یافته</option></select></label>
+            <label>نمایش عمومی<select id="product-visibility-filter"><option value="">همه</option><option value="listed">در فهرست</option><option value="hidden">پنهان</option></select></label>
+            <label>ترتیب<select id="product-sort"><option value="recent">تازه‌ترین ویرایش</option><option value="oldest">کهنه‌ترین ویرایش</option><option value="order">ترتیب نمایش</option><option value="name">نام (الفبا)</option></select></label>
+          </div></div><div class="table-wrap"><table><thead><tr><th scope="col">اثر</th><th scope="col">نمایش</th><th scope="col">مزایده</th><th scope="col">آخرین ویرایش</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="product-rows"></tbody></table></div><div class="empty-state compact" id="products-empty"><strong>اثری پیدا نشد</strong><p>یا یک اثر تازه بسازید، یا فیلترها را کنار بگذارید.</p></div></div>
+          <div class="surface detail-surface" id="product-detail" hidden>
+            <div class="section-heading"><div><h2 id="product-detail-title">جزئیات اثر</h2><p class="muted">فقط خواندنی؛ برای تغییر، ویرایش را بزنید.</p></div><button type="button" class="icon-button" id="product-detail-close" aria-label="بستن جزئیات">×</button></div>
+            <dl class="detail-list" id="product-detail-rows"></dl>
+          </div>
+          <div class="surface preview-surface" id="artwork-preview" hidden>
+            <div class="section-heading"><div><h2 id="artwork-preview-title">پیش‌نمایش اثر</h2><p class="muted" id="artwork-preview-note">همان قطعه‌بندی که صفحهٔ عمومی یک اثر را می‌سازد.</p></div><button type="button" class="icon-button" id="artwork-preview-close" aria-label="بستن پیش‌نمایش">×</button></div>
+            <div class="device-switch" role="group" aria-label="اندازهٔ پیش‌نمایش">
+              <button type="button" class="button button-subtle" id="artwork-device-desktop" aria-pressed="false">دسکتاپ</button>
+              <button type="button" class="button button-subtle" id="artwork-device-tablet" aria-pressed="false">تبلت</button>
+              <button type="button" class="button button-subtle is-active" id="artwork-device-mobile" aria-pressed="true">موبایل</button>
+            </div>
+            <div class="preview-frame is-mobile" id="artwork-preview-shell"><iframe id="artwork-preview-frame" title="پیش‌نمایش اثر" loading="lazy" referrerpolicy="no-referrer"></iframe></div>
+            <p class="preview-width" id="artwork-preview-width"></p>
+          </div>
         </section>
 
         <section class="page-panel" id="panel-orders" role="tabpanel" aria-labelledby="nav-orders" hidden>
@@ -260,7 +302,7 @@
         </section>
 
         <section class="page-panel" id="panel-pages" role="tabpanel" aria-labelledby="nav-pages" hidden>
-          <div class="page-heading"><div><p class="eyebrow">محتوای عمومی</p><h1>صفحه‌های سایت</h1><p class="muted">قواعد، حریم خصوصی، بازپرداخت و راه‌های تماس</p></div><button class="button button-primary" type="button" id="save-page">ذخیرهٔ صفحه</button></div>
+          <div class="page-heading"><div><p class="eyebrow">محتوای عمومی</p><h1>صفحه‌های حقوقی</h1><p class="muted">قواعد، حریم خصوصی، بازپرداخت و راه‌های تماس — صفحه‌های ساختاریافته در «صفحات سایت» و استودیو ساخته می‌شوند.</p></div><button class="button button-primary" type="button" id="save-page">ذخیرهٔ صفحه</button></div>
           <div class="surface editor-surface"><div class="page-picker"><label>صفحهٔ مورد ویرایش<select id="page-key"><option value="rules">قواعد</option><option value="privacy">حریم خصوصی</option><option value="refunds">بازپرداخت</option><option value="contact">تماس</option></select></label><span class="draft-pill">پیش‌نویس</span></div><label for="page-content">متن صفحه</label><textarea id="page-content" rows="16" spellcheck="true" aria-describedby="markdown-hint"></textarea><div class="editor-foot"><p id="markdown-hint">قالب مجاز: متن ساده، تیتر با # و ##، فهرست با - و پیوند با [متن](https://...). کد HTML پذیرفته نمی‌شود.</p><span id="page-status" role="status" aria-live="polite"></span></div></div>
           <div class="info-callout"><span aria-hidden="true">i</span><p>متن قواعد، حریم خصوصی و بازپرداخت همچنان جای‌نگهدار است تا مالک محتوای نهایی را ارائه کند.</p></div>
         </section>
@@ -409,6 +451,122 @@
           <div class="security-grid"><section class="surface settings-card"><div class="section-heading"><div><h2>تغییر گذرواژه</h2><p class="muted">از گذرواژهٔ طولانی و یکتا استفاده کنید.</p></div><span class="settings-icon" aria-hidden="true">⌑</span></div><form id="password-form"><label>گذرواژهٔ فعلی<input id="current-password" type="password" required autocomplete="current-password"></label><label>گذرواژهٔ تازه<input id="new-password" type="password" required minlength="14" autocomplete="new-password" aria-describedby="password-hint"></label><small id="password-hint">حداقل ۱۴ نویسه</small><label>تکرار گذرواژهٔ تازه<input id="confirm-password" type="password" required minlength="14" autocomplete="new-password"></label><label>کد تأیید دومرحله‌ای<input id="password-totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code"></label><p class="form-error" id="password-error" role="alert" hidden></p><button class="button button-primary" type="submit">به‌روزرسانی گذرواژه</button></form></section>
             <section class="surface settings-card"><div class="section-heading"><div><h2>تأیید دومرحله‌ای</h2><p class="muted">برای ورود مدیر الزامی است.</p></div><span class="settings-icon" aria-hidden="true">◉</span></div><p>برنامهٔ تأیید هویت را با کلید راه‌اندازی پیوند دهید و یک کد یک‌بارمصرف وارد کنید. برای شروع راه‌اندازی یا چرخش کلید، کد فعلی برنامه را وارد کنید.</p><label>کد فعلی برنامه<input id="totp-reauth-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label><button class="button button-subtle" type="button" id="setup-totp">راه‌اندازی یا چرخش TOTP</button><div id="totp-setup-details" hidden><p>کلید تازه را فقط یک‌بار در برنامهٔ احراز هویت ثبت کنید؛ کلید قبلی تا تأیید کلید تازه فعال می‌ماند.</p><p>کلید: <code id="totp-secret"></code></p><p>پیوند: <code id="totp-uri"></code></p></div><label class="totp-field" hidden>کد کلید تازه<input id="totp-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label><button class="button button-primary" type="button" id="confirm-totp" hidden>تأیید کلید تازه</button><button class="text-button" type="button" id="recovery-codes">ساخت دوبارهٔ کدهای بازیابی</button><div id="recovery-output" class="recovery-output" hidden><p>این کدها فقط یک بار نمایش داده می‌شوند؛ آن‌ها را امن نگه دارید.</p><ul id="recovery-list"></ul></div><p class="muted" id="security-status" role="status" aria-live="polite"></p></section>
             <section class="surface settings-card session-card"><div class="section-heading"><div><h2>نشست‌های فعال</h2><p class="muted">دستگاه‌هایی که به حساب دسترسی دارند. خروج از همهٔ نشست‌ها به کد فعلی برنامه نیاز دارد.</p></div><button class="button button-danger-outline" type="button" id="logout-all">خروج از همهٔ نشست‌ها</button></div><div id="session-list" class="session-list"></div></section></div>
+        </section>
+
+        <section class="page-panel" id="panel-studio-pages" role="tabpanel" aria-labelledby="nav-studio-pages" hidden>
+          <div class="page-heading">
+            <div><p class="eyebrow">استودیو</p><h1>صفحات سایت</h1><p class="muted">صفحه بسازید، تیتر و ابرهای SEO را دوزبانه بنویسید و فقط با یک اقدام آشکار منتشر کنید.</p></div>
+            <div class="heading-actions"><button class="button button-subtle" type="button" id="studio-refresh-pages">تازه‌سازی</button><button class="button button-primary" type="button" id="studio-new-page">＋ صفحهٔ تازه</button></div>
+          </div>
+          <div class="surface studio-unavailable" id="studio-unavailable" hidden>
+            <div class="section-heading"><div><h2>استودیو در این پایگاه‌داده فعال نیست</h2><p class="muted" id="studio-unavailable-note">—</p></div><span class="settings-icon" aria-hidden="true">◍</span></div>
+            <p class="security-hint">جدول‌های استودیو با یک migration ساخته می‌شوند. تا وقتی آن migration اجرا نشده، این پنل فهرستی را خالی نشان نمی‌دهد؛ خالی بودن و نبودنِ جدول دو چیز مختلف‌اند.</p>
+          </div>
+          <section class="surface settings-card studio-create-card" id="studio-create-card" aria-labelledby="studio-create-title" hidden>
+            <div class="section-heading"><div><h2 id="studio-create-title">صفحهٔ تازه</h2><p class="muted" id="studio-create-sub">یک صفحه همیشه با وضعیت «پیش‌نویس» ساخته می‌شود و تا انتشار، هیچ جایی عمومی نیست.</p></div><button class="icon-button" type="button" id="studio-create-cancel" aria-label="بستن فرم ساخت صفحه">×</button></div>
+            <form id="studio-create-form">
+              <div class="form-grid">
+                <label>نامک (latین، کوچک)<input id="studio-new-slug" type="text" maxlength="80" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="studio-create-hint" required></label>
+                <label>نوع<select id="studio-new-kind"><option value="page">صفحه</option><option value="artwork">نمایش اثر</option></select></label>
+                <label>تیتر فارسی<input id="studio-new-title-fa" type="text" maxlength="160" dir="auto"></label>
+                <label>تیتر انگلیسی<input id="studio-new-title-en" type="text" maxlength="160" dir="ltr"></label>
+              </div>
+              <p class="muted studio-create-hint" id="studio-create-hint" dir="ltr"></p>
+              <p class="form-error" id="studio-create-error" role="alert" hidden></p>
+              <div class="form-actions">
+                <button class="button button-primary" type="submit" id="studio-create-submit">ساخت صفحه</button>
+                <button class="button button-subtle" type="button" id="studio-create-dismiss">انصراف</button>
+              </div>
+            </form>
+          </section>
+          <div class="surface table-surface" id="studio-pages-surface">
+            <div class="table-toolbar">
+              <div><h2>همهٔ صفحات</h2><p class="muted" id="studio-page-count">—</p></div>
+              <div class="filters">
+                <label><span class="visually-hidden">فیلتر وضعیت صفحه</span><select id="studio-page-filter"><option value="">همهٔ وضعیت‌ها</option><option value="draft">پیش‌نویس</option><option value="ready">آمادهٔ انتشار</option><option value="published">منتشرشده</option><option value="disabled">از کار افتاده</option></select></label>
+                <label><span class="visually-hidden">جست‌وجوی صفحه</span><span aria-hidden="true">⌕</span><input id="studio-page-search" type="search" placeholder="نامک یا تیتر" maxlength="80"></label>
+              </div>
+            </div>
+            <div class="table-wrap"><table><thead><tr><th scope="col">صفحه</th><th scope="col">نامک</th><th scope="col">وضعیت</th><th scope="col">نسخهٔ منتشرشده</th><th scope="col">نسبت به نسخهٔ زنده</th><th scope="col">ویرایش</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="studio-page-rows"></tbody></table></div>
+            <div class="empty-state compact" id="studio-pages-empty" hidden><strong>صفحه‌ای نیست</strong><p>برای شروع، یک صفحهٔ تازه بسازید.</p></div>
+          </div>
+          <section class="surface settings-card studio-meta-card" id="studio-meta-card" aria-labelledby="studio-meta-title" hidden>
+            <div class="section-heading"><div><h2 id="studio-meta-title">تنظیمات صفحه</h2><p class="muted" id="studio-meta-sub">—</p></div><button class="icon-button" type="button" id="studio-close-meta" aria-label="بستن تنظیمات صفحه">×</button></div>
+            <form id="studio-meta-form">
+              <div class="form-grid">
+                <label>نامک (latین، کوچک)<input id="studio-slug" type="text" maxlength="80" dir="ltr" autocomplete="off" required></label>
+                <label>نوع<select id="studio-kind"><option value="page">صفحه</option><option value="artwork">نمایش اثر</option></select></label>
+                <label>وضعیت<select id="studio-status-choice"><option value="draft">پیش‌نویس</option><option value="ready">آمادهٔ انتشار</option><option value="published" disabled>منتشرشده</option><option value="disabled">از کار افتاده</option></select></label>
+                <label>تیتر فارسی<input id="studio-title-fa" type="text" maxlength="160" dir="auto"></label>
+                <label>تیتر انگلیسی<input id="studio-title-en" type="text" maxlength="160" dir="ltr"></label>
+                <label>خلاصه فارسی<textarea id="studio-summary-fa" rows="2" maxlength="500" dir="auto"></textarea></label>
+                <label>خلاصه انگلیسی<textarea id="studio-summary-en" rows="2" maxlength="500" dir="ltr"></textarea></label>
+                <label>تیتر SEO فارسی<input id="studio-seo-fa" type="text" maxlength="160" dir="auto"></label>
+                <label>تیتر SEO انگلیسی<input id="studio-seo-en" type="text" maxlength="160" dir="ltr"></label>
+                <label>توضیح متا فارسی<textarea id="studio-meta-fa" rows="2" maxlength="320" dir="auto"></textarea></label>
+                <label>توضیح متا انگلیسی<textarea id="studio-meta-en" rows="2" maxlength="320" dir="ltr"></textarea></label>
+              </div>
+              <p class="security-hint">ذخیرهٔ پیش‌نویس هیچ چیزی را عمومی نمی‌کند. انتشار یک اقدام جدا، آشکار و نیازمند تأیید است؛ پیش‌نمایش در مسیر <span dir="ltr">/studio/preview/</span> و فقط برای نشست مدیر باز می‌شود.</p>
+              <p class="form-error" id="studio-meta-error" role="alert" hidden></p>
+              <div class="form-actions">
+                <button class="button button-primary" type="submit" id="studio-save-meta">ذخیرهٔ تنظیمات</button>
+                <button class="button button-subtle" type="button" id="studio-open-builder">باز کردن در استودیو</button>
+                <button class="button button-subtle" type="button" id="studio-publish-page">انتشار</button>
+                <a class="button button-subtle" id="studio-preview-link" href="/studio/preview/" target="_blank" rel="noopener">پیش‌نمایش در تب تازه</a>
+              </div>
+            </form>
+            <h3>نسخه‌ها</h3>
+            <div class="table-wrap"><table><thead><tr><th scope="col">نسخه</th><th scope="col">بلوک‌ها</th><th scope="col">زمان</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="studio-revision-rows"></tbody></table></div>
+            <p class="studio-revisions-empty" id="studio-revisions-empty" hidden>هنوز نسخه‌ای منتشر نشده است.</p>
+            <p class="muted" id="studio-pages-status" role="status" aria-live="polite"></p>
+          </section>
+        </section>
+
+        <section class="page-panel" id="panel-studio" role="tabpanel" aria-labelledby="nav-studio">
+          <div class="page-heading">
+            <div><p class="eyebrow">استودیو</p><h1>استودیوی طراحی</h1><p class="muted">ده بلوک مشخص، پیش‌نمایش زنده، و ذخیره در سه اندازهٔ نمایشگر. این یک سازندهٔ بی‌حدومرز نیست.</p></div>
+            <div class="heading-actions">
+              <label class="studio-picker"><span class="visually-hidden">صفحهٔ در حال ویرایش</span><select id="studio-page-select"></select></label>
+              <button class="button button-subtle" type="button" id="studio-reload">بازخوانی</button>
+              <button class="button button-primary" type="button" id="studio-save">ذخیرهٔ پیش‌نویس</button>
+            </div>
+          </div>
+          <div class="studio-empty" id="studio-no-page"><strong>صفحه‌ای برای ویرایش نیست</strong><p>اول از بخش «صفحات سایت» یک صفحه بسازید.</p><div class="form-actions"><button class="button button-subtle" type="button" data-open-tab="studio-pages">رفتن به صفحات سایت</button></div></div>
+          <div class="studio-workspace" id="studio-workspace" hidden>
+            <section class="surface studio-palette" aria-labelledby="studio-palette-title">
+              <div class="section-heading"><div><h2 id="studio-palette-title">بلوک‌ها</h2><p class="muted">برای افزودن، یکی را انتخاب کنید.</p></div></div>
+              <div class="palette-list" id="studio-palette"></div>
+            </section>
+            <section class="surface studio-canvas" aria-labelledby="studio-canvas-title">
+              <div class="section-heading"><div><h2 id="studio-canvas-title">چیدمان صفحه</h2><p class="muted" id="studio-canvas-note">—</p></div><span class="studio-changed" id="studio-changed" hidden>تغییر ذخیره‌نشده</span></div>
+              <ol class="block-list" id="studio-canvas"></ol>
+              <p class="block-list-empty" id="studio-canvas-empty">صفحه خالی است؛ از فهرست بلوک‌ها یکی اضافه کنید.</p>
+              <p class="studio-legend">با ↑/↓ بین بلوک‌ها جابه‌جا شوید، با Ctrl+↑/↓ ترتیب را عوض کنید و با Delete بلوک انتخابی را بردارید.</p>
+            </section>
+            <section class="surface studio-inspector" aria-labelledby="studio-inspector-title">
+              <div class="section-heading"><div><h2 id="studio-inspector-title">تنظیمات بلوک</h2><p class="muted" id="studio-inspector-note">بلوکی انتخاب نشده است.</p></div></div>
+              <div class="inspector-fields" id="studio-inspector"></div>
+              <div class="form-actions">
+                <button class="button button-subtle" type="button" id="studio-block-up">بالا</button>
+                <button class="button button-subtle" type="button" id="studio-block-down">پایین</button>
+                <button class="button button-subtle" type="button" id="studio-block-duplicate">تکثیر</button>
+                <button class="button button-danger-outline" type="button" id="studio-block-delete">حذف بلوک</button>
+              </div>
+            </section>
+            <section class="surface studio-preview" aria-labelledby="studio-preview-title">
+              <div class="section-heading"><div><h2 id="studio-preview-title">پیش‌نمایش زنده</h2><p class="muted">همین سند، همان رندرکنندهٔ سایت، فقط با نشانهٔ پیش‌نمایش.</p></div>
+                <div class="device-switch" role="group" aria-label="اندازهٔ نمایشگر">
+                  <button class="button button-subtle is-active" type="button" id="studio-device-desktop" aria-pressed="true">دسکتاپ</button>
+                  <button class="button button-subtle" type="button" id="studio-device-tablet" aria-pressed="false">تبلت</button>
+                  <button class="button button-subtle" type="button" id="studio-device-mobile" aria-pressed="false">موبایل</button>
+                </div>
+              </div>
+              <div class="preview-frame" id="studio-preview-shell"><iframe id="studio-preview-frame" title="پیش‌نمایش صفحه" dir="rtl"></iframe></div>
+              <p class="preview-width" id="studio-preview-width"></p>
+              <p class="studio-legend">تغییر اندازه هیچ‌چیز را ذخیره یا منتشر نمی‌کند. پیش‌نمایش محلی است و با بارگذاری دوبارهٔ پنل از نو ساخته می‌شود.</p>
+            </section>
+          </div>
+          <p class="muted" id="studio-status" role="status" aria-live="polite"></p>
         </section>
         <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
         <footer class="admin-footer"><span>زربانگ · پنل مدیریت</span><span>فقط برای مدیران مجاز</span></footer>

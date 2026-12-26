@@ -1,0 +1,115 @@
+/* The studio block layer (Phase D). This is the stylesheet the rendered page uses, in the preview and in production,
+   so it is the only place a block's visual contract lives. Rules are one-liners throughout: the project pins the admin
+   stylesheet to a single-level brace depth and the same discipline keeps this file reviewable.
+
+   Identity: the shipped Zarbang ground (#101318) and brand gold (#d8b878), sparse spacing, no glass, no capsule
+   storms. Every offset is a logical property, so the same file serves dir="rtl" and dir="ltr" without a second
+   stylesheet. Nothing here is scoped to a host document: the studio canvas and a public page may both mount it. */
+:root {
+  --zb-ground: #101318;
+  --zb-raise: #141922;
+  --zb-line: #232a35;
+  --zb-ink: #e9ebef;
+  --zb-ink-muted: #98a1b0;
+  --zb-ink-dim: #6b7482;
+  --zb-gold: #d8b878;
+  --zb-gold-soft: rgba(216, 184, 120, 0.14);
+  --zb-measure: 62ch;
+  --zb-flow: clamp(2.25rem, 5vw, 4.5rem);
+}
+
+.zb-page { inline-size: 100%; margin-block: 0; padding-block-end: var(--zb-flow); color: var(--zb-ink); background: var(--zb-ground); font-size: 1rem; line-height: 1.8; }
+.zb-block { max-inline-size: 76rem; margin-inline: auto; padding-inline: clamp(1.1rem, 4vw, 3rem); }
+.zb-eyebrow { margin-block: 0 0.65rem; color: var(--zb-gold); font-size: 0.72rem; letter-spacing: 0.22em; text-transform: uppercase; }
+.zb-title, .zb-heading__title, .zb-collection__title, .zb-featured__title, .zb-gallery__title, .zb-cta__title, .zb-artwork__title, .zb-showcase__title { margin-block: 0; color: var(--zb-ink); font-weight: 600; letter-spacing: -0.01em; line-height: 1.25; text-wrap: balance; }
+.zb-title { font-size: clamp(2rem, 5.2vw, 3.4rem); }
+.zb-heading__title, .zb-collection__title, .zb-featured__title, .zb-gallery__title, .zb-cta__title { font-size: clamp(1.35rem, 2.6vw, 2rem); }
+.zb-lede, .zb-prose { margin-block: 1rem 0; max-inline-size: var(--zb-measure); color: var(--zb-ink-muted); white-space: pre-line; }
+.zb-caption { margin-block: 0.85rem 0; color: var(--zb-ink-dim); font-size: 0.85rem; }
+
+.zb-hero { display: grid; gap: clamp(1.5rem, 4vw, 3.5rem); padding-block-start: var(--zb-flow); }
+@media (min-width: 60rem) { .zb-hero { grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); align-items: center; } }
+.zb-hero__copy { order: 1; }
+.zb-hero__plate { order: 2; }
+.zb-hero--compact { padding-block-start: clamp(1.25rem, 3vw, 2rem); }
+.zb-hero--tall { padding-block-start: clamp(4rem, 12vw, 9rem); }
+
+.zb-heading--center { text-align: center; }
+.zb-heading--center .zb-prose { margin-inline: auto; }
+.zb-text--narrow .zb-prose { max-inline-size: var(--zb-measure); }
+.zb-text--wide .zb-prose { max-inline-size: 76rem; }
+
+.zb-plate { position: relative; display: block; inline-size: 100%; aspect-ratio: 4 / 5; border: 1px solid var(--zb-line); border-radius: 2px; background: radial-gradient(circle at 50% 42%, #1b2130 0%, #12161d 58%, #0d1016 100%); overflow: hidden; }
+.zb-plate__ring { position: absolute; inset-block-start: 12%; inset-inline-start: 12%; inline-size: 76%; aspect-ratio: 1; border: 1px solid var(--zb-gold-soft); border-radius: 50%; }
+.zb-plate__ring::after { content: ""; position: absolute; inset: 22%; border: 1px dashed rgba(233, 235, 239, 0.08); border-radius: 50%; }
+.zb-plate__dot { position: absolute; inset-block-start: 50%; inset-inline-start: 50%; inline-size: 6px; aspect-ratio: 1; margin-block-start: -3px; margin-inline-start: -3px; border-radius: 50%; background: var(--zb-gold); box-shadow: 0 0 0 6px rgba(216, 184, 120, 0.1); }
+.zb-plate--art-fold { background: radial-gradient(ellipse at 30% 20%, #1d2433 0%, #10141b 62%, #0c0f14 100%); }
+.zb-plate--art-fold .zb-plate__ring { border-style: double; border-width: 3px; }
+.zb-plate--art-still { background: radial-gradient(circle at 62% 68%, #1a2029 0%, #11151b 60%, #0b0e13 100%); }
+.zb-plate--art-still .zb-plate__ring { inset-block-start: 26%; inset-inline-start: 20%; inline-size: 60%; }
+.zb-image--square .zb-plate { aspect-ratio: 1; }
+.zb-image--portrait .zb-plate { aspect-ratio: 3 / 4; max-inline-size: 34rem; }
+.zb-image--landscape .zb-plate { aspect-ratio: 16 / 10; }
+.zb-image, .zb-collection, .zb-featured, .zb-gallery, .zb-heading, .zb-text, .zb-cta { padding-block: clamp(1.75rem, 4vw, 3.25rem); }
+
+.zb-gallery__grid, .zb-featured__grid { display: grid; gap: clamp(1rem, 2.6vw, 2rem); margin-block: 1.75rem 0; padding-inline: 0; list-style: none; grid-template-columns: repeat(1, minmax(0, 1fr)); }
+@media (min-width: 40rem) { .zb-gallery__grid, .zb-featured__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 64rem) { .zb-gallery__grid, .zb-featured__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 64rem) { .zb-grid--two { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.zb-work { min-width: 0; }
+.zb-work__card { display: block; color: inherit; text-decoration: none; }
+.zb-work__card:focus-visible, .zb-button:focus-visible, .zb-textlink:focus-visible { outline: 2px solid var(--zb-gold); outline-offset: 3px; }
+.zb-work__plate { aspect-ratio: 1 / 1; transition: transform 420ms ease, border-color 420ms ease; }
+.zb-work__card:hover .zb-work__plate { transform: translateY(-3px); border-color: rgba(216, 184, 120, 0.45); }
+.zb-work__copy { padding-block-start: 0.9rem; }
+.zb-work__name { margin-block: 0; font-size: 1.02rem; font-weight: 600; line-height: 1.5; }
+.zb-work__status, .zb-work__price { margin-block: 0.3rem 0; color: var(--zb-ink-dim); font-size: 0.82rem; }
+.zb-work__price { color: var(--zb-gold); }
+
+.zb-button { display: inline-block; margin-block-start: 1.6rem; padding-block: 0.72rem; padding-inline: 1.9rem; border: 1px solid var(--zb-gold); border-radius: 2px; color: var(--zb-ground); background: var(--zb-gold); font-size: 0.86rem; letter-spacing: 0.08em; text-decoration: none; }
+.zb-button:hover { background: #e6c98d; border-color: #e6c98d; }
+.zb-textlink { display: inline-block; margin-block-start: 1.1rem; color: var(--zb-gold); font-size: 0.86rem; letter-spacing: 0.04em; text-decoration: none; border-block-end: 1px solid transparent; }
+.zb-textlink:hover { border-block-end-color: var(--zb-gold); }
+
+.zb-spacer--small { padding-block: clamp(0.75rem, 2vw, 1.5rem); }
+.zb-spacer--medium { padding-block: clamp(1.5rem, 4vw, 3rem); }
+.zb-spacer--large { padding-block: clamp(3rem, 8vw, 6rem); }
+.zb-spacer__rule { display: block; inline-size: min(22rem, 60%); margin-inline: auto; border-block-start: 1px solid var(--zb-line); }
+
+.zb-footer { margin-block-start: clamp(2.5rem, 6vw, 5rem); padding-block: 2.2rem; border-block-start: 1px solid var(--zb-line); }
+.zb-footer__note { margin-block: 0; color: var(--zb-ink-dim); font-size: 0.85rem; }
+.zb-footer__links { display: flex; flex-wrap: wrap; gap: 1.4rem; margin-block-start: 1rem; }
+.zb-footer__link { color: var(--zb-ink-muted); font-size: 0.85rem; text-decoration: none; }
+.zb-footer__link:hover { color: var(--zb-gold); }
+
+.zb-empty { color: var(--zb-ink-dim); font-size: 0.9rem; }
+.zb-empty__text { margin-block: 0; }
+.zb-empty--page { padding-block: clamp(3rem, 9vw, 7rem); text-align: center; }
+
+.zb-artwork { display: grid; gap: clamp(1.5rem, 4vw, 3.5rem); max-inline-size: 68rem; margin-inline: auto; padding-block: var(--zb-flow); padding-inline: clamp(1.1rem, 4vw, 3rem); }
+@media (min-width: 56rem) { .zb-artwork { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); align-items: start; } }
+.zb-artwork__plate { aspect-ratio: 3 / 4; }
+.zb-artwork__copy { min-inline-size: 0; }
+.zb-artwork__specs { display: grid; grid-template-columns: minmax(0, 0.6fr) minmax(0, 1fr); gap: 0.45rem 1.25rem; margin-block: 1.8rem 0; padding-block-start: 1.4rem; border-block-start: 1px solid var(--zb-line); }
+.zb-artwork__spec-label { color: var(--zb-ink-dim); font-size: 0.82rem; }
+.zb-artwork__spec-value { margin-inline-start: 0; color: var(--zb-ink); font-size: 0.9rem; }
+.zb-artwork__facts { display: flex; flex-wrap: wrap; gap: 1.4rem; margin-block-start: 1.8rem; }
+.zb-artwork__price { margin-block: 0; color: var(--zb-gold); }
+.zb-artwork__entry, .zb-artwork__status { margin-block: 0; color: var(--zb-ink-muted); }
+
+@media (prefers-reduced-motion: reduce) {
+  .zb-work__plate, .zb-work__card:hover .zb-work__plate { transition: none; transform: none; }
+}
+
+/* The artworks page (Phase D5). Same tile, same plate, same breakpoints as a featured block: what differs is the
+   measure and the whitespace, because a page of works breathes wider than a band inside another page. */
+.zb-showcase { max-inline-size: 76rem; margin-inline: auto; padding-block: var(--zb-flow); padding-inline: clamp(1.1rem, 4vw, 3rem); color: var(--zb-ink); background: var(--zb-ground); }
+.zb-showcase__head { max-inline-size: var(--zb-measure); }
+.zb-showcase__title { font-size: clamp(1.9rem, 4.6vw, 2.9rem); }
+.zb-showcase__intro { margin-block-start: 1.15rem; }
+.zb-showcase__grid { display: grid; gap: clamp(1.35rem, 3.2vw, 2.75rem); margin-block: clamp(2.4rem, 5.5vw, 4rem) 0; padding-inline: 0; list-style: none; grid-template-columns: repeat(1, minmax(0, 1fr)); }
+@media (min-width: 40rem) { .zb-showcase__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 64rem) { .zb-showcase__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.zb-showcase__count { grid-column: 1 / -1; margin-block-end: -0.6rem; color: var(--zb-ink-dim); font-size: 0.82rem; letter-spacing: 0.04em; }
+.zb-showcase__grid .zb-work__plate { aspect-ratio: 4 / 5; }
+.zb-showcase__grid .zb-empty { grid-column: 1 / -1; padding-block: clamp(2.5rem, 8vw, 5.5rem); text-align: center; }

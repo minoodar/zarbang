@@ -111,7 +111,7 @@ async function bootAuctionPanel({ lot = LOT, overrides = {} } = {}) {
   const tab = getElement('nav-auction');
   tab.setAttribute('data-tab', 'auction');
   tab.setAttribute('aria-controls', 'panel-auction');
-  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console, confirm: () => true };
+  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console, confirm: () => true, addEventListener() {} };
   const document = {
     readyState: 'complete',
     getElementById: (id) => (id === 'nav-auction' || id === 'panel-auction' || String(id).startsWith('auction-') ? getElement(id) : null),

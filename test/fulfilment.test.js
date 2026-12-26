@@ -1425,7 +1425,8 @@ function fulfilmentPanel(fixture = {}) {
     clearTimeout,
     location: { replace() {} },
     console,
-    confirm(message) { calls.confirms.push(message); return fixture.confirm !== false; }
+    confirm(message) { calls.confirms.push(message); return fixture.confirm !== false; },
+    addEventListener() {}
   };
   vm.runInNewContext(adminPanelSource, {
     window, document, fetch: fetchImpl, Promise, Intl, Date, Number, String, Object, Array, Boolean, Error,
