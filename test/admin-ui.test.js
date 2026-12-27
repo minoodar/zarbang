@@ -1051,3 +1051,77 @@ test('the product form states the ceilings and the fallback order the API actual
     'and no longer claims that a missing translation jumps straight to the reference');
   assert.ok(css.includes('#panel-products .field-note{') || css.includes('.field-note{'), 'the notes are styled');
 });
+
+// Audit item 11: the export button had to keep downloading while the panel started reporting the row cap.
+async function runEntriesExportScript(responseFields) {
+  const button = makeElement('export-csv');
+  const product = makeElement('entry-product');
+  const payment = makeElement('entry-payment');
+  const status = makeElement('entry-status');
+  const toast = makeElement('toast');
+  const tab = makeElement('nav-settings', { attributes: { 'data-tab': 'settings', 'aria-controls': 'panel-settings', 'aria-selected': 'true' } });
+  tab.tabIndex = 0;
+  const elements = {
+    'export-csv': button, 'entry-product': product, 'entry-payment': payment, 'entry-status': status, toast,
+    'nav-settings': tab, 'panel-settings': makeElement('panel-settings', { querySelectorAll: () => [] })
+  };
+  const downloads = [];
+  const requests = [];
+  const createdLink = () => makeElement('a', { click() { downloads.push({ href: this.href, filename: this.download }); }, remove() {} });
+  const fetchImpl = async (url, options) => {
+    requests.push({ url, method: (options && options.method) || 'GET' });
+    if (url === '/api/auth/me') return { status: 200, ok: true, json: async () => ({ authenticated: true, csrfToken: 'csrf-token' }) };
+    if (url === '/api/admin/settings') return { status: 200, ok: true, json: async () => ({ settings: { phone: '', phoneMobile: '', addressEn: '', addressFa: '', defaultGateway: 'zibal', visitorsChooseGateway: false } }) };
+    if (url === '/api/admin/gateways') return { status: 200, ok: true, json: async () => ({ gateways: [] }) };
+    if (url.startsWith('/api/admin/entries.csv')) {
+      return Object.assign({ status: 200, ok: true, blob: async () => ({ __csv: true }) }, responseFields);
+    }
+    throw new Error(`Unexpected entries-export fetch: ${url}`);
+  };
+  const window = { fetch: fetchImpl, setTimeout, clearTimeout, location: { replace() {} }, console, addEventListener() {} };
+  const document = {
+    readyState: 'complete',
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => null,
+    querySelectorAll: (selector) => (selector === '[data-tab][aria-controls]' ? [tab] : []),
+    createElement: createdLink,
+    addEventListener() {},
+    body: { appendChild() {} }
+  };
+  const URL = { createObjectURL: () => 'blob:zarbang-export', revokeObjectURL() {} };
+  vm.runInNewContext(adminSource, {
+    window, document, fetch: fetchImpl, Promise, Intl, Date, Number, String, Object, Array, Boolean, Error,
+    URLSearchParams, URL, setTimeout, clearTimeout, console, isFinite, isNaN, encodeURIComponent
+  });
+  // Boot writes the toast itself while it loads the read-only settings, so the click is only issued once those
+  // rounds have drained and that line is cleared. In a browser the Owner cannot click before the panel is up.
+  for (let i = 0; i < 8; i += 1) await settle();
+  toast.textContent = '';
+  return { button, product, payment, status, toast, downloads, requests };
+}
+
+test('the entries export downloads as before and warns in Persian when the server says rows were dropped', async () => {
+  const complete = await runEntriesExportScript({ headers: new Headers({ 'X-Export-Limit': '5000', 'X-Export-Truncated': 'false' }) });
+  complete.button.handlers.click();
+  await settle(); await settle(); await settle();
+  assert.equal(complete.downloads.length, 1, 'an untruncated export still downloads the file');
+  assert.equal(complete.downloads[0].filename, 'zarbang-entries.csv');
+  assert.equal(complete.toast.textContent, 'خروجی CSV دریافت شد.');
+  assert.equal(complete.toast.classList.error, undefined);
+  assert.equal(complete.button.disabled, false, 'the button is released after the download');
+
+  const truncated = await runEntriesExportScript({ headers: new Headers({ 'X-Export-Limit': '5000', 'X-Export-Truncated': 'true' }) });
+  truncated.payment.value = 'paid';
+  truncated.button.handlers.click();
+  await settle(); await settle(); await settle();
+  assert.equal(truncated.downloads.length, 1, 'a truncated export is still handed to the Owner, not withheld');
+  assert.ok(truncated.toast.textContent.includes('۵۰۰۰ ردیف'), `the warning names the cap: ${truncated.toast.textContent}`);
+  assert.ok(truncated.toast.textContent.includes('جدیدتر'), `the warning says which rows survived: ${truncated.toast.textContent}`);
+  assert.ok(truncated.requests.some((entry) => entry.url.includes('payment=paid')), 'the active filters still reach the export');
+
+  const silent = await runEntriesExportScript({ headers: new Headers({}) });
+  silent.button.handlers.click();
+  await settle(); await settle(); await settle();
+  assert.equal(silent.downloads.length, 1);
+  assert.equal(silent.toast.textContent, 'خروجی CSV دریافت شد.', 'a server that reports nothing is treated as a complete export');
+});

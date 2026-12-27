@@ -72,6 +72,10 @@ const VISITOR_COOKIE_MAX_AGE = 365 * 24 * 60 * 60;
 const VISITOR_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
 const VISITOR_RATE_WINDOW_MS = 60 * 60 * 1000;
 const VISITOR_NEW_ID_LIMIT = 500;
+// The Owner's participant export is bounded so one click cannot pull an unbounded result set through the Worker. The
+// cap is a memory bound, not a data policy, so the route reports when it bites rather than returning a short file
+// that looks complete: the query asks for one row past it, and that extra row is the evidence of truncation.
+const ENTRIES_EXPORT_LIMIT = 5000;
 const ENAMAD_DEFAULT = Object.freeze({ id: '26727', code: 'qnBLcFM2jMY3t8TbLl1y', enabled: true });
 // The Terms text still holds pending clauses and the owner has not accepted it, so it must not be indexed while it is
 // a draft even though it stays publicly readable. Flipping this to false is the owner's acceptance step, not a
@@ -1667,11 +1671,18 @@ async function exportEntries(env, url) {
   if (status && !['active', 'cancelled'].includes(status)) throw new HttpError(400, 'Entry status filter is invalid');
   if (payment && !['pending', 'paid', 'failed', 'refunded'].includes(payment)) throw new HttpError(400, 'Payment filter is invalid');
   const rows = await env.DB.prepare(`SELECT e.full_name, e.phone, e.contact_method, e.postal_address, e.postal_code, p.title AS product_title, e.entry_status, e.payment_status, e.created_at, e.payment_reference
-    FROM entries e JOIN products p ON p.id=e.product_id WHERE (?='' OR e.product_id=?) AND (?='' OR e.entry_status=?) AND (?='' OR e.payment_status=?) ORDER BY e.created_at DESC LIMIT 5000`).bind(product, product, status, status, payment, payment).all();
+    FROM entries e JOIN products p ON p.id=e.product_id WHERE (?='' OR e.product_id=?) AND (?='' OR e.entry_status=?) AND (?='' OR e.payment_status=?) ORDER BY e.created_at DESC LIMIT ${ENTRIES_EXPORT_LIMIT + 1}`).bind(product, product, status, status, payment, payment).all();
+  const found = rows.results || [];
+  const truncated = found.length > ENTRIES_EXPORT_LIMIT;
   const headers = ['نام', 'تلفن', 'روش تماس', 'نشانی پستی', 'کد پستی', 'محصول', 'وضعیت ورودی', 'وضعیت پرداخت', 'زمان ثبت', 'کد پیگیری'];
   const lines = [headers.map(parseCsvCell).join(',')];
-  for (const row of rows.results || []) lines.push([row.full_name, row.phone, row.contact_method, row.postal_address, row.postal_code, row.product_title, row.entry_status, row.payment_status, new Date(row.created_at).toISOString(), row.payment_reference || ''].map(parseCsvCell).join(','));
-  return new Response('\ufeff' + lines.join('\r\n'), { headers: { 'Content-Type': 'text/csv;charset=utf-8', 'Content-Disposition': 'attachment; filename="zarbang-entries.csv"', 'Cache-Control': 'no-store' } });
+  for (const row of found.slice(0, ENTRIES_EXPORT_LIMIT)) lines.push([row.full_name, row.phone, row.contact_method, row.postal_address, row.postal_code, row.product_title, row.entry_status, row.payment_status, new Date(row.created_at).toISOString(), row.payment_reference || ''].map(parseCsvCell).join(','));
+  // The truncation is carried in response headers and not in the file body: the bytes stay a plain CSV so a
+  // spreadsheet, a script, or a re-upload reads the same rows it always did.
+  return new Response('\ufeff' + lines.join('\r\n'), { headers: {
+    'Content-Type': 'text/csv;charset=utf-8', 'Content-Disposition': 'attachment; filename="zarbang-entries.csv"', 'Cache-Control': 'no-store',
+    'X-Export-Limit': String(ENTRIES_EXPORT_LIMIT), 'X-Export-Truncated': truncated ? 'true' : 'false'
+  } });
 }
 
 async function handleApi(request, env) {

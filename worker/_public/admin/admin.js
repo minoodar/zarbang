@@ -8857,9 +8857,15 @@
         throw new Error('\u0646\u0634\u0633\u062a \u067e\u0627\u06cc\u0627\u0646 \u06cc\u0627\u0641\u062a\u0647 \u0627\u0633\u062a.');
       }
       if (!response.ok) throw new Error('\u062f\u0631\u06cc\u0627\u0641\u062a \u062e\u0631\u0648\u062c\u06cc CSV \u0646\u0627\u0645\u0648\u0641\u0642 \u0628\u0648\u062f.');
-      return response.blob();
-    }).then(function (blob) {
-      var downloadUrl = URL.createObjectURL(blob);
+      // Audit item 11: the row cap is carried in response headers, not in the file, so the bytes stay a plain CSV.
+      // A server that reports nothing is read as a complete export rather than guessed at.
+      var exportLimit = response.headers.get('X-Export-Limit') || '';
+      var exportTruncated = response.headers.get('X-Export-Truncated') === 'true';
+      return response.blob().then(function (blob) {
+        return { blob: blob, truncated: exportTruncated, limit: exportLimit };
+      });
+    }).then(function (result) {
+      var downloadUrl = URL.createObjectURL(result.blob);
       var link = document.createElement('a');
       link.href = downloadUrl;
       link.download = 'zarbang-entries.csv';
@@ -8868,7 +8874,11 @@
       link.remove();
       window.setTimeout(function () { URL.revokeObjectURL(downloadUrl); }, 0);
       if (toast) {
-        toast.textContent = '\u062e\u0631\u0648\u062c\u06cc CSV \u062f\u0631\u06cc\u0627\u0641\u062a \u0634\u062f.';
+        toast.textContent = result.truncated
+          ? 'خروجی CSV دریافت شد، اما سرور تنها '
+            + String(result.limit || '5000').replace(/\d/g, function (digit) { return '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]; })
+            + ' ردیف جدیدتر را صادر کرده و ردیف‌های قدیمی‌تر در این فایل نیستند؛ برای بقیه فیلتر زمانی یا محصولی بزنید.'
+          : '\u062e\u0631\u0648\u062c\u06cc CSV \u062f\u0631\u06cc\u0627\u0641\u062a \u0634\u062f.';
         toast.classList.remove('error');
         toast.hidden = false;
       }

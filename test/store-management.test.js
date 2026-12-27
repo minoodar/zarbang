@@ -111,13 +111,20 @@ async function createStoreEnv() {
       };
     }
     if (sql.includes('SELECT e.full_name, e.phone')) {
+      // The export orders newest-first and asks for one row past its cap, so the mock honours both. Without the sort
+      // and the slice, a test could not tell which rows the Worker chose to drop.
+      const cap = Number((sql.match(/LIMIT (\d+)/) || [])[1] || Infinity);
       return {
-        results: state.entries.map((entry) => ({
-          full_name: entry.full_name, phone: entry.phone, contact_method: entry.contact_method,
-          postal_address: 'address', postal_code: '12345', product_title: entry.product_title,
-          entry_status: entry.entry_status, payment_status: entry.payment_status,
-          created_at: entry.created_at, payment_reference: entry.payment_reference
-        }))
+        results: state.entries
+          .slice()
+          .sort((a, b) => b.created_at - a.created_at)
+          .slice(0, cap)
+          .map((entry) => ({
+            full_name: entry.full_name, phone: entry.phone, contact_method: entry.contact_method,
+            postal_address: 'address', postal_code: '12345', product_title: entry.product_title,
+            entry_status: entry.entry_status, payment_status: entry.payment_status,
+            created_at: entry.created_at, payment_reference: entry.payment_reference
+          }))
       };
     }
     throw new Error(`Unexpected store-test all() query: ${sql}`);
@@ -364,6 +371,66 @@ test('participant list omits unused personal fields and CSV applies the payment 
 
   const invalid = await worker.fetch(request('/api/admin/entries.csv?payment=bogus'), env);
   assert.equal(invalid.status, 400);
+});
+
+// Audit item 11. The export silently stopped at five thousand rows, so a file from a busy lot looked exactly like a
+// complete one. The cap stays — it is what bounds the Worker's memory — but it is now reported.
+function seedEntries(state, count) {
+  for (let i = 1; i <= count; i += 1) {
+    state.entries.push({
+      id: 'e' + i, product_id: 'p1', full_name: 'شرکت‌کننده ' + i, phone: '+98912000000' + i, contact_method: 'phone',
+      entry_status: 'active', payment_status: 'paid', payment_reference: 'ZB-' + i, created_at: i,
+      product_slug: 'glasses', product_title: 'عینک'
+    });
+  }
+}
+
+// The byte-order mark and CRLF joins are what make the file open correctly in a spreadsheet, so every case below
+// reads the bytes back the way Excel would rather than as plain text.
+async function csvDataRows(response) {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  // Response.text() removes a leading BOM as part of UTF-8 decoding, so the mark a spreadsheet relies on is checked
+  // in the bytes themselves rather than in the decoded string.
+  assert.deepEqual(Array.from(bytes.slice(0, 3)), [0xEF, 0xBB, 0xBF], 'the export keeps the byte-order mark');
+  return new TextDecoder().decode(bytes).split('\r\n').slice(1);
+}
+
+test('an export below the row cap reports that nothing was truncated', async () => {
+  const { env, state } = await createStoreEnv();
+  seedEntries(state, 3);
+  const csv = await worker.fetch(request('/api/admin/entries.csv'), env);
+  assert.equal(csv.status, 200);
+  assert.equal(csv.headers.get('X-Export-Limit'), '5000');
+  assert.equal(csv.headers.get('X-Export-Truncated'), 'false');
+  assert.equal(csv.headers.get('Content-Disposition'), 'attachment; filename="zarbang-entries.csv"');
+  assert.equal((await csvDataRows(csv)).length, 3);
+});
+
+test('an export of exactly the cap is not reported as truncated', async () => {
+  const { env, state } = await createStoreEnv();
+  seedEntries(state, 5000);
+  const csv = await worker.fetch(request('/api/admin/entries.csv'), env);
+  assert.equal(csv.status, 200);
+  assert.equal(csv.headers.get('X-Export-Truncated'), 'false');
+  assert.equal((await csvDataRows(csv)).length, 5000);
+});
+
+test('an export past the cap keeps the newest rows and says so in its headers', async () => {
+  const { env, state } = await createStoreEnv();
+  seedEntries(state, 5002);
+  const csv = await worker.fetch(request('/api/admin/entries.csv'), env);
+  assert.equal(csv.status, 200);
+  assert.equal(csv.headers.get('X-Export-Truncated'), 'true');
+  assert.equal(csv.headers.get('X-Export-Limit'), '5000');
+  const rows = await csvDataRows(csv);
+  assert.equal(rows.length, 5000);
+  // Every cell is quoted, so the last column is matched as a quoted value rather than as bare text.
+  const exported = (reference) => rows.some((row) => row.endsWith(',"' + reference + '"'));
+  assert.ok(exported('ZB-5002'), 'the newest row is exported');
+  assert.ok(exported('ZB-3'), 'the row at the cap boundary is exported');
+  assert.ok(!exported('ZB-2'), 'the rows dropped past the cap are the oldest ones');
+  const csvQuery = state.queries.find((sql) => sql.includes('SELECT e.full_name, e.phone'));
+  assert.match(csvQuery, /LIMIT 5001/, 'the query asks for one row past the cap so truncation is provable');
 });
 
 test('participant status changes and deletion keep related records consistent', async () => {
