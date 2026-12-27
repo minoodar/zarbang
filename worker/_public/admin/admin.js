@@ -4857,6 +4857,7 @@
   var OUTBOX_AUCTION_ORDER = ['auction_joined', 'auction_outbid', 'auction_proposed', 'auction_confirmed', 'auction_refund_due'];
   var OUTBOX_DRAIN_REASONS = {
     'email-disabled': 'ارسال رایانامه در این محیط خاموش است؛ صندوق بررسی نشد',
+    'ops-disabled': 'کلید عملیاتی حساب مشتری خاموش است؛ صندوق بررسی نشد و هیچ پیامی ارسال نشد',
     'drain-failed': 'اجرا با خطا متوقف شد'
   };
 

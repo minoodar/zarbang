@@ -18,6 +18,7 @@ import { DatabaseSync } from 'node:sqlite';
 import worker from '../worker/src/index.js';
 import { createSession } from '../worker/src/auth.js';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
+import { openOps } from '../scripts/lib/ops-switches.mjs';
 import {
   EMAIL_DRAIN_REASONS, EMAIL_DRAIN_SETTING_KEY, EMAIL_OUTBOX_POLICY, EMAIL_OUTBOX_STATUSES, EMAIL_OUTBOX_TEMPLATES,
   processCustomerEmailOutbox, queueCustomerEmail, readEmailDrainSummary, summarizeCustomerEmailOutbox
@@ -296,6 +297,9 @@ test('a scheduled run leaves a counter-only record that the panel can read back'
 
     // With email on and one tokenless notice queued, the same path reports the work it did.
     env.CUSTOMER_EMAIL_ENABLED = 'true';
+    // Audit item 7: the environment ceiling alone no longer opens the drain. A scheduled invocation meets no HTTP
+    // gate, so the Owner's capability switch is the second half of the pair and has to say yes here too.
+    openOps(db, 'customer_accounts');
     assert.equal(await queueMessage(env, { template: 'password_changed' }), true);
     const secondRun = Date.now() + 3000;
     const drained = await runScheduled(env, secondRun);
@@ -316,7 +320,7 @@ test('a scheduled run leaves a counter-only record that the panel can read back'
     assert.deepEqual(Object.keys(JSON.parse(raw.setting_value)).sort(),
       ['at', 'deferred', 'delivered', 'failed', 'lost', 'reason', 'retried', 'skipped']);
     assert.equal(raw.updated_at, secondRun);
-    assert.deepEqual([...EMAIL_DRAIN_REASONS], ['email-disabled', 'drain-failed']);
+    assert.deepEqual([...EMAIL_DRAIN_REASONS], ['email-disabled', 'ops-disabled', 'drain-failed']);
 
     // The record is not a setting the owner can edit through the appearance/settings surface, so it can never be
     // written back or listed there.
@@ -463,4 +467,20 @@ test('the shipped panel draws the counts as text and offers no action at all', a
   assert.match(block, /function \(error\) \{\s*adminOutboxCache = null;/, 'a failed read clears the cache so the next visit retries');
   assert.match(script, /if \(selectedName === 'status'\) \{ loadAdminSiteMode\(\); loadAdminEmailOutbox\(\); \}/);
   assert.match(css, /#panel-status \.outbox-table \.outbox-count\{text-align:center;font-variant-numeric:tabular-nums\}/);
+});
+
+// Audit item 7 added a third reason code, and until now nothing joined the two ends: the writer allowlists its own
+// codes and the panel keeps its own Persian map, so a code the writer could emit but the panel never named would
+// silently fall back to «بدون هیچ اقدامی» on the Owner's screen. Same discipline as the audit-action vocabulary.
+test('every drain reason the writer can record has its own Persian label in the panel', async () => {
+  const script = await readFile(new URL('../worker/_public/admin/admin.js', import.meta.url), 'utf8');
+  const start = script.indexOf('var OUTBOX_DRAIN_REASONS = {');
+  const end = script.indexOf('};', start);
+  assert.ok(start > 0 && end > start, 'the panel declares its drain-reason labels');
+  const labelled = [...script.slice(start, end).matchAll(/'([a-z-]+)':\s*'([^']*)'/g)];
+  assert.deepEqual(labelled.map((entry) => entry[1]).sort(), [...EMAIL_DRAIN_REASONS].sort(),
+    'the panel labels exactly the reason codes the writer allowlists, in neither direction more');
+  for (const [, code, value] of labelled) {
+    assert.match(value, /[\u0600-\u06FF]/, code + ' must be named in Persian, never left blank');
+  }
 });

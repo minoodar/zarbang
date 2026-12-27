@@ -6,6 +6,7 @@
 // itself production-capable is refused outside ENVIRONMENT=local, so only an explicitly selected, approved
 // adapter can send.
 import { customerEmailEnabled } from './customer-flags.js';
+import { opsState } from './ops-switches.js';
 import { getEmailAdapter } from './email/registry.js';
 import { assertEmailKeyRing, decryptEmailSecret, encryptEmailPayload, randomToken, sha256 } from './security.js';
 import { HttpError } from './validation.js';
@@ -41,7 +42,7 @@ export const EMAIL_OUTBOX_TEMPLATES = Object.freeze([
 // running at all. The value holds counters and a fixed reason code only — never an address, customer id, token or
 // payload — so it is safe to read back through the admin surface.
 export const EMAIL_DRAIN_SETTING_KEY = 'email_drain_last';
-export const EMAIL_DRAIN_REASONS = Object.freeze(['email-disabled', 'drain-failed']);
+export const EMAIL_DRAIN_REASONS = Object.freeze(['email-disabled', 'ops-disabled', 'drain-failed']);
 const OUTBOX_MISSING_TABLE = 'Customer email outbox is unavailable; migrations 0008_customer_email_auth.sql, 0009_customer_email_hardening.sql and 0014_auction_notifications.sql have not been applied';
 
 // Exponential backoff, doubling from the 60-second base up to the four-hour cap, which attempt nine already
@@ -577,13 +578,20 @@ export async function readEmailDrainSummary(env) {
 
 // Entry point for the Worker's scheduled() handler. There is deliberately no HTTP route that drains the outbox, so
 // a queued message can only leave through a cron invocation that the owner has to enable separately. Two failure
-// modes are separated on purpose:
+// modes and one Owner action are separated on purpose:
 //   - email flag off (or any non-'true' value): the run does nothing and reports why. This is the expected steady
 //     state for every environment whose flags are unset, including production today, and must not appear as an
 //     error in the invocation logs.
 //   - email flag on but no resolvable adapter, no key ring or no canonical link origin: a genuine
 //     misconfiguration, so the 500 from requireEmailAdapter is allowed to propagate and the invocation visibly
 //     fails. Either way nothing is sent.
+//   - email flag on but the Owner's `customer_accounts` switch closed: the run does nothing and says so, below.
+// A scheduled invocation reaches none of the HTTP gates, so it has to consult the operational switch layer itself.
+// Every other customer surface is closed twice over — the environment ceiling and the Owner's `customer_accounts`
+// switch — and a cron that only read the flag would keep mailing for a capability the Owner had just closed in the
+// panel. A closed switch is skipped, not failed: the rows keep their queue position and their age budget, so
+// reopening the capability delivers what the closed switch held. The ceiling is tested first, because an unset flag
+// is the ordinary state of every environment today and must not read as though the Owner had acted.
 // The batch must be an explicit integer between 1 and the policy ceiling because a scheduled invocation has a
 // wall-clock budget; draining faster is a configuration change, not something a caller should be able to request.
 //
@@ -594,6 +602,11 @@ export async function readEmailDrainSummary(env) {
 export async function drainCustomerEmailOutbox(env, { now = Date.now(), limit = EMAIL_OUTBOX_BATCH } = {}) {
   if (!customerEmailEnabled(env)) {
     const skipped = toDrainRecord({ skipped: true, reason: 'email-disabled' }, now);
+    await recordEmailDrain(env, skipped);
+    return skipped;
+  }
+  if (!(await opsState(env, 'customer_accounts')).on) {
+    const skipped = toDrainRecord({ skipped: true, reason: 'ops-disabled' }, now);
     await recordEmailDrain(env, skipped);
     return skipped;
   }

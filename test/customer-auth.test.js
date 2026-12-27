@@ -23,7 +23,7 @@ import { getEmailAdapter, listEmailAdapters, registerEmailAdapter } from '../wor
 import { isEmailAdapter } from '../worker/src/email/contract.js';
 import { stubEmailAdapter } from '../worker/src/email/stub.js';
 import { customerEmailEnabled, customerRegistrationEnabled, customerSurfaceLive } from '../worker/src/customer-flags.js';
-import { openOps } from '../scripts/lib/ops-switches.mjs';
+import { closeOps, openOps } from '../scripts/lib/ops-switches.mjs';
 
 const root = 'https://zarbang.test';
 const hashKey = 'customer-test-hash-key-0123456789abcdef';
@@ -1379,6 +1379,44 @@ test('email subsystem fails closed when disabled and rejects any unregistered de
   await assert.rejects(processCustomerEmailOutbox({ ...enabled, EMAIL_KEY_VERSION: undefined }), (error) => error.status === 500);
   await assert.rejects(processCustomerEmailOutbox({ ...enabled, EMAIL_KEYS_JSON: undefined }), (error) => error.status === 500);
   await assert.rejects(queueCustomerEmail({ ...enabled, EMAIL_KEYS_JSON: undefined }, { customerId: 'x', template: 'verify_email', idempotencyKey: 'k2', message: { to: 'a@b.test' } }), (error) => error.status === 500);
+  db.close();
+});
+
+// Audit item 7: every other customer surface is gated twice — the environment ceiling and the Owner's operational
+// switch (customer-auth.js, auction-api.js, fulfilment-api.js, index.js) — but scheduled() calls the drain directly,
+// so it consulted only the flag. With the flag set to 'true' and the capability switched off in the panel, the cron
+// kept delivering mail for a surface the Owner had just closed, and the panel's own summary looked healthy. A closed
+// switch must stop the run the way a closed switch stops a route: nothing sent, the queue left waiting, and a fixed
+// reason code the operator can read.
+test('a closed customer-accounts switch stops the scheduled drain even with the email flag on', async () => {
+  const { env, db } = createEnv();
+  await register(env, 'ops-drain@example.test', customerPassword);
+  assert.equal(outboxRows(db).length, 1, 'registration queued one message while the capability was open');
+  assert.equal(env.CUSTOMER_EMAIL_ENABLED, 'true', 'the environment ceiling stays open in this case on purpose');
+
+  closeOps(db, 'customer_accounts');
+  const skipped = await drainCustomerEmailOutbox(env);
+  assert.equal(skipped.skipped, true);
+  assert.equal(skipped.reason, 'ops-disabled');
+  assert.deepEqual(
+    [skipped.delivered, skipped.retried, skipped.deferred, skipped.failed, skipped.lost],
+    [0, 0, 0, 0, 0],
+    'a switch-closed run reports no work in any bucket');
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, 0, 'a closed capability must deliver nothing');
+  assert.equal(outboxRows(db)[0].status, 'pending', 'the queued row waits for the switch instead of failing or expiring');
+  assert.deepEqual(await readEmailDrainSummary(env), skipped, 'the operator sees the closed-switch reason in the panel');
+
+  // The flag-off reason must stay the one reported when the ceiling is closed, so the two layers never blur: a
+  // disabled environment is the steady state today, and it must not read as an Owner switch.
+  const flagOff = createEnv({ email: false });
+  const flagSkip = await drainCustomerEmailOutbox(flagOff.env);
+  assert.equal(flagSkip.reason, 'email-disabled', 'the ceiling is checked before the switch');
+  flagOff.db.close();
+
+  openOps(db, 'customer_accounts');
+  const resumed = await drainCustomerEmailOutbox(env);
+  assert.equal(resumed.delivered, 1, 'reopening the capability drains what the closed switch held');
+  assert.equal(env.CUSTOMER_EMAIL_TEST_SINK.length, 1);
   db.close();
 });
 
