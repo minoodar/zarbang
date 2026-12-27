@@ -7,7 +7,7 @@
 // field whose value the renderer would have to interpolate into markup. Everything a page can hold is plain text or a
 // reference to something the server already owns (an artwork key, a product slug, a work group slug, a shipped route),
 // so a stored document can never carry an executable payload into a public page.
-import { HttpError } from './validation.js';
+import { HttpError, stripInvisibleMarks } from './validation.js';
 
 export const STUDIO_SCHEMA_VERSION = 1;
 export const STUDIO_DOC_MAX_LENGTH = 60000;
@@ -193,8 +193,9 @@ function cleanText(field, raw, at) {
   if (raw === undefined || raw === null) return '';
   if (typeof raw !== 'string') throw new HttpError(400, at + ' must be text');
   // Control characters are removed rather than rejected: a pasted document should not fail a save, and a stored
-  // control character has no legitimate use in a page. Line breaks survive only where the field allows them.
-  const value = raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+  // control character has no legitimate use in a page. Line breaks survive only where the field allows them. The
+  // invisible and directional marks go too — a public reader would see text the Owner never wrote, reordered.
+  const value = stripInvisibleMarks(raw).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
   const trimmed = (field.multiline ? value : value.replace(/\s+/g, ' ')).trim();
   if (trimmed.length > field.max) throw new HttpError(400, at + ' is longer than ' + field.max + ' characters');
   return trimmed;

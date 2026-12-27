@@ -489,6 +489,26 @@ test('product validation rejects invalid timing, prices and arbitrary artwork', 
   assert.throws(() => validateProduct({ ...base, closesAt: 3000, artworkKey: '../../private.svg' }), /Artwork key/);
 });
 
+// Audit item 4: the invisible-mark class that cleans a customer display name, a media label and a delivery address was
+// never applied to Owner-authored product copy. A stored U+202E reorders the public catalog line and the CSV export, and
+// the Owner cannot see or delete a character that renders as nothing — so the marks are stripped, not rejected.
+test('product copy loses the invisible marks that would reorder it', () => {
+  const clean = validateProduct({
+    slug: 'object-orbit', basePriceToman: 1000, entryFeeToman: 100, status: 'open',
+    title: 'Orbit\u202Edoc', description: 'cast\u200bresin\nsecond line',
+    specs: [{ label: 'Size\u200f', value: '40\u00ad×60\u{e0041}' }],
+    translations: { fa: { title: 'زرنگ\u202a\u2066', description: 'متن\u2060', specs: [] } }
+  });
+  assert.equal(clean.title, 'Orbitdoc');
+  assert.equal(clean.description, 'castresin\nsecond line', 'a description keeps its own line break and loses only the marks');
+  assert.deepEqual(clean.specs, [{ label: 'Size', value: '40×60' }]);
+  assert.equal(clean.translations.fa.title, 'زرنگ');
+  assert.equal(clean.translations.fa.description, 'متن');
+  // A mark is stripped; a value that was never text still fails as it did before, instead of being cleaned into a string.
+  assert.throws(() => validateProduct({ slug: 'object-orbit', title: 42, basePriceToman: 1, entryFeeToman: 0 }), /must be text/);
+  assert.throws(() => validateProduct({ slug: 'object-orbit', title: '\u202E\u200b', basePriceToman: 1, entryFeeToman: 0 }), /invalid length/);
+});
+
 test('public catalog maps D1 products into the static page contract without exposing hidden fields', () => {
   const result = toPublicProduct({
     id: 'internal-d1-id', slug: 'object-orbit', title: 'Orbit', description: 'A sample product',

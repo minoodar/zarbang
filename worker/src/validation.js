@@ -35,9 +35,19 @@ export const CUSTOMER_DISPLAY_NAME_MAX = 50;
 // survives; newlines are present because a single-line field has no business carrying one.
 const SINGLE_LINE_INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu;
 
+// The same invisible and directional marks with the control characters left out, for a field whose own whitespace
+// meaning is part of its contract. Product copy and studio text keep their line breaks and tabs, and lose only the
+// characters whose entire purpose is to change how other characters render.
+const INVISIBLE_MARKS = /[\u00ad\u061c\u200b\u200e-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu;
+
 /** NFC-normalise and remove the formatting marks a string can carry from a paste, without touching visible text. */
 export function stripInvisibleFormatting(value) {
   return String(value).normalize('NFC').replace(SINGLE_LINE_INVISIBLE, '');
+}
+
+/** NFC-normalise and remove only the invisible and directional marks, leaving whitespace exactly as it was. */
+export function stripInvisibleMarks(value) {
+  return String(value).normalize('NFC').replace(INVISIBLE_MARKS, '');
 }
 
 export function validateCustomerDisplayName(value) {
@@ -47,6 +57,11 @@ export function validateCustomerDisplayName(value) {
   if (clean === '') return null;
   if (Array.from(clean).length > CUSTOMER_DISPLAY_NAME_MAX) throw new HttpError(400, 'Display name is too long');
   return clean;
+}
+
+/** Clean a string without turning a non-string into one, so the field's own type error still surfaces. */
+function stripIfText(value) {
+  return typeof value === 'string' ? stripInvisibleMarks(value) : value;
 }
 
 export function validateSlug(value) {
@@ -60,7 +75,14 @@ function validateSpecs(value, label) {
   if (!Array.isArray(specs) || specs.length > 30) throw new HttpError(400, 'Specifications must be a short list');
   return specs.map((spec) => {
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new HttpError(400, 'Specification is invalid');
-    return { label: requireString(spec.label, 'Specification label', 1, 80), value: requireString(spec.value, 'Specification value', 1, 240) };
+    // Both halves of a specification are rendered side by side in the catalog and in the CSV export, so a mark that
+    // reorders one of them spoofs the pairing the Owner believes they stored.
+    const specLabel = stripIfText(spec.label);
+    const specValue = stripIfText(spec.value);
+    return {
+      label: requireString(specLabel, 'Specification label', 1, 80),
+      value: requireString(specValue, 'Specification value', 1, 240)
+    };
   });
 }
 
@@ -68,16 +90,16 @@ function validateProductTranslation(value, language) {
   if (typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'Product translation must be an object');
   const allowed = ['title', 'description', 'specs'];
   if (Object.keys(value).some((key) => !allowed.includes(key))) throw new HttpError(400, 'Product translation contains unsupported fields');
-  const title = value.title == null || value.title === '' ? '' : requireString(value.title, 'Translated title (' + language + ')', 0, 120);
-  const description = value.description == null || value.description === '' ? '' : requireString(value.description, 'Translated description (' + language + ')', 0, 5000);
+  const title = value.title == null || value.title === '' ? '' : requireString(stripIfText(value.title), 'Translated title (' + language + ')', 0, 120);
+  const description = value.description == null || value.description === '' ? '' : requireString(stripIfText(value.description), 'Translated description (' + language + ')', 0, 5000);
   return { title, description, specs: validateSpecs(value.specs, language) };
 }
 
 export function validateProduct(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Product must be an object');
-  const title = requireString(input.title, 'Title', 1, 120);
+  const title = requireString(stripIfText(input.title), 'Title', 1, 120);
   const slug = validateSlug(input.slug);
-  const description = input.description == null ? '' : requireString(input.description, 'Description', 0, 5000);
+  const description = input.description == null ? '' : requireString(stripIfText(input.description), 'Description', 0, 5000);
   const basePriceToman = Number(input.basePriceToman);
   const entryFeeToman = Number(input.entryFeeToman);
   if (!Number.isSafeInteger(basePriceToman) || basePriceToman < 0 || !Number.isSafeInteger(entryFeeToman) || entryFeeToman < 0) throw new HttpError(400, 'Prices must be non-negative whole Toman amounts');

@@ -301,6 +301,20 @@ test('a document is normalised, and nothing executable can be stored in one', ()
 // rules that matter here are the ones an editor cannot see: each side is cleaned by the identical ceiling, an
 // untranslated side stays empty instead of being filled with a copy, and a document written before this rule is read
 // in the current shape rather than refused.
+// Audit item 4, in the studio: the invisible marks a paste carries into a page block were stripped nowhere. A public
+// reader sees reordered text while the Owner sees nothing at all, so the marks are removed on the way in like every
+// other stored string, and the line breaks the field itself allows keep surviving.
+test('studio text loses the invisible marks that would reorder what a page renders', () => {
+  const doc = validateStudioDoc({ blocks: [
+    { type: 'heading', props: { title: 'Winter\u202Esale', body: 'line one\nline\u200b two', eyebrow: 'new\u00adarrivals' } },
+    { type: 'image', props: { caption: 'a\u2066fa\u2069 plate' } }
+  ] });
+  assert.equal(doc.blocks[0].props.title.fa, 'Wintersale', 'a bidi override is not text, it is a rendering trick');
+  assert.equal(doc.blocks[0].props.body.fa, 'line one\nline two', 'the break survives and the zero-width space does not');
+  assert.equal(doc.blocks[0].props.eyebrow.fa, 'newarrivals');
+  assert.equal(doc.blocks[1].props.caption.fa, 'afa plate', 'and an isolated language mark cannot hide inside a caption');
+});
+
 test('block text holds both served languages, and neither side gets a looser rule than the other', () => {
   const propsOf = (props, type = 'heading') => validateStudioDoc({ blocks: [{ id: 'b-1', type, props }] }).blocks[0].props;
 
