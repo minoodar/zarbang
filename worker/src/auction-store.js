@@ -150,7 +150,7 @@ export async function joinAuction(env, { productId, customerId }, { now = Date.n
   must(record, 404, 'Artwork not found');
   // An artwork the Owner has hidden is not an auction anyone may enter by guessing its id. The words are the ones an
   // absent product already gets, so a refused entry says nothing about whether the lot exists.
-
+  must(record.hidden !== 1, 404, 'Artwork not found');
   must(record.tariff_id, 409, 'This auction has no published fee rules yet');
   must(record.status === 'open' && record.auction_state === 'open', 409, 'This auction is not open for entries');
   const existing = await participation(env, productId, customerId);
@@ -545,7 +545,7 @@ export async function placeBid(env, { productId, customerId, amountToman, idempo
   must(record.closes_at == null || record.closes_at > now, 409, 'This auction has closed for bidding');
   // Visibility is checked after the replay lookup above, so a bid this server already committed stays committed, but
   // before any money rule: an artwork the Owner has hidden takes no new bids, even from an entry made while it showed.
-
+  must(record.hidden !== 1, 404, 'Artwork not found');
   const joined = await participation(env, productId, customerId);
   must(joined && joined.status === 'active', 409, 'An active entry with a held deposit is required to bid');
   const amount = BigInt(amountToman) * 10n;

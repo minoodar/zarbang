@@ -238,6 +238,63 @@ test('a closed catalog discloses no auction state through the customer surface e
   assert.equal(back.positions[0].productId, 'lot-1');
 });
 
+// Audit item 3: the single-lot routes honoured the catalog mode but not the artwork's own hidden flag. The lot list
+// filters p.hidden = 0 in SQL (worker/src/auction-store.js), while the single-lot read went through a lot() that
+// selects a product by id and nothing else — so an open lot the Owner had hidden stayed fully readable by id, and the
+// two 404 messages distinguished "hidden" from "never existed", which is an existence oracle for a stranger.
+test('a hidden artwork discloses nothing on the single-lot auction routes and answers like an absent one', async () => {
+  const site = await boot({ siteMode: 'full_site' });
+  await site.openLot();
+  const before = await read(await site.public('/api/public/auction/lots/lot-1'));
+  assert.equal(before.auctionState, 'open', 'the lot is readable while it is not hidden');
+
+  site.db.prepare("UPDATE products SET hidden = 1 WHERE id = 'lot-1'").run();
+
+  const absent = await site.public('/api/public/auction/lots/no-such-lot');
+  const absentBody = await absent.text();
+  assert.equal(absent.status, 404);
+  const hidden = await site.public('/api/public/auction/lots/lot-1');
+  const hiddenBody = await hidden.text();
+  assert.equal(hidden.status, 404, 'a hidden artwork is not readable by a stranger who knows its id');
+  assert.equal(hiddenBody, absentBody, 'a hidden lot and an absent lot give the identical answer');
+  assert.equal(hiddenBody, '{"error":"Not found"}', 'and neither answer names the reason');
+  assert.doesNotMatch(hiddenBody, /open|closed|toman|tariff|bid/i, 'the refused answer carries no bidding fact at all');
+
+  // A verified session is not a reason to read a lot the Owner hid: the customer lot view shares the same projection.
+  const alice = await site.customer('alice');
+  const view = await site.as(alice)('/api/customer/auction/lots/lot-1');
+  assert.equal(view.status, 404, 'the signed-in lot view is held to the same line');
+  assert.equal(await view.text(), '{"error":"Not found"}');
+
+  // Entry is refused the same way, so a hidden lot cannot be joined by id and then bid on through an existing entry.
+  const join = await site.as(alice)('/api/customer/auction/lots/lot-1/join', { method: 'POST' });
+  assert.equal(join.status, 404, 'a hidden lot is not enterable');
+  assert.equal(site.db.prepare('SELECT COUNT(*) AS n FROM auction_participation').get().n, 0, 'the refused join wrote nothing');
+  const bid = await site.as(alice)('/api/customer/auction/lots/lot-1/bids', {
+    method: 'POST', body: { amountToman: 11_000_000, idempotencyKey: 'hidden-lot-bid' }
+  });
+  assert.equal(bid.status, 404, 'the hidden lot rejects a bid before its money rule is consulted');
+  assert.equal(site.db.prepare('SELECT COUNT(*) AS n FROM auction_bids').get().n, 0);
+
+  // The Owner's own screen still describes the hidden lot, because un-hiding it is the Owner's act.
+  const ownerView = await read(await site.admin('/api/admin/auction/lots/lot-1'));
+  assert.equal(ownerView.snapshot.auctionState, 'open', 'the admin read is not gated by the hidden flag');
+  assert.equal(ownerView.snapshot.hidden, true, 'and it states the flag the customer routes act on');
+
+  site.db.prepare("UPDATE products SET hidden = 0 WHERE id = 'lot-1'").run();
+
+  // A lot read that fails outright stays a failure: the normalisation above is for 404s, never an excuse to answer a
+  // broken query with a partial disclosure. This lot is visible again, so the only thing wrong is the database.
+  site.db.exec('ALTER TABLE auction_tariffs RENAME TO auction_tariffs_gone');
+  const broken = await site.public('/api/public/auction/lots/lot-1');
+  assert.equal(broken.status, 500, 'an unreadable ruleset is reported as a server fault, not as a disclosure');
+  assert.doesNotMatch(await broken.text(), /tariff|entryFee|deposit|bid/i, 'and the failure names nothing from the lot');
+  site.db.exec('ALTER TABLE auction_tariffs_gone RENAME TO auction_tariffs');
+
+  const again = await read(await site.public('/api/public/auction/lots/lot-1'));
+  assert.equal(again.auctionState, 'open', 'un-hiding brings the same disclosure back');
+});
+
 test('a state change without CSRF, or from a foreign origin, is refused before anything is written', async () => {
   const site = await boot();
   const noCsrf = await worker.fetch(httpRequest('/api/admin/auction/tariffs', {

@@ -169,6 +169,61 @@ test('ending a lot proposes the top bidder and never confirms a winner by itself
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM settlements").get().n, 0, 'proposing must not create any invoice');
 });
 
+test('the lot snapshot carries its own auction settings and the hidden flag', async () => {
+  // Audit item 1: the Owner's form had no server figure to fill it from, so switching artworks kept the previous lot's
+  // money parameters on screen and wrote them onto the new lot. The snapshot is that figure, per lot.
+  const { db, env } = await harness();
+  const snapshot = await auctionSnapshot(env, 'lot-1', { now: START });
+  assert.equal(snapshot.minimumBidToman, 10_000_000);
+  assert.equal(snapshot.bidIncrementToman, 500_000);
+  assert.equal(snapshot.reservePriceToman, 15_000_000);
+  assert.equal(snapshot.antiSnipeSeconds, 120);
+  assert.equal(snapshot.tariffId, 'tariff-2026-1');
+  assert.equal(snapshot.hidden, false);
+
+  // A lot configured with only the base price states that floor, because that is the floor placeBid enforces; the
+  // form showing it and saving it back cannot therefore change what a bid must reach. An unset reserve stays unset
+  // rather than becoming zero. anti_snipe_seconds is NOT NULL, so only the nullable columns are nulled here.
+  db.prepare('UPDATE products SET minimum_bid_toman = NULL, reserve_price_toman = NULL WHERE id = \'lot-1\'').run();
+  const bare = await auctionSnapshot(env, 'lot-1', { now: START });
+  assert.equal(bare.minimumBidToman, 10_000_000,
+    'a null minimum reads back as the base price the bid rule already uses');
+  assert.equal(bare.reservePriceToman, null, 'an unset reserve is stated as unset, never as zero');
+  assert.equal(bare.bidIncrementToman, 500_000, 'and the fields that are set keep their own values');
+
+  db.prepare('UPDATE products SET hidden = 1 WHERE id = \'lot-1\'').run();
+  assert.equal((await auctionSnapshot(env, 'lot-1', { now: START })).hidden, true,
+    'the owner read states the flag the bidder routes act on');
+});
+
+test('a hidden artwork refuses entry and bidding while the owner can still prepare it', async () => {
+  // Audit item 3: only the lot list filtered hidden = 0. The single-lot reads and the entry path selected a product by
+  // id alone, so a hidden open lot stayed writable by anyone who knew its identifier.
+  const { db, env } = await harness();
+  // An entry made while the lot was still visible, paid the way the cycle requires.
+  await joinAuction(env, { productId: 'lot-1', customerId: 'bob' }, { now: START - 60_000 });
+  await recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'entry', amountToman: 500_000, idempotencyKey: 'entry-bob' }, { now: START - 60_000 });
+  await recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'deposit', amountToman: 2_000_000, idempotencyKey: 'dep-bob' }, { now: START - 60_000 });
+
+  db.prepare('UPDATE products SET hidden = 1 WHERE id = \'lot-1\'').run();
+  const refused = await asError(() => joinAuction(env, { productId: 'lot-1', customerId: 'alice' }, { now: START }));
+  assert.equal(refused.status, 404, 'a hidden lot is not enterable');
+  assert.equal(refused.message, 'Artwork not found', 'and the refusal is the words an absent lot already uses');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM auction_participation WHERE customer_id = 'alice'").get().n, 0);
+
+  // The entry bob made before the lot was hidden still cannot be used to bid on it.
+  const ledgerBefore = db.prepare('SELECT COUNT(*) AS n FROM settlement_ledger').get().n;
+  const bid = await asError(() => placeBid(env, { productId: 'lot-1', customerId: 'bob', amountToman: 12_000_000 }, { now: START }));
+  assert.equal(bid.status, 404, 'bidding follows the visibility of the artwork');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM auction_bids').get().n, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM settlement_ledger').get().n, ledgerBefore,
+    'the refused bid wrote no money row');
+
+  // Hiding is a visibility decision, not a lock on the Owner's own preparation of the lot.
+  await configureLotAuction(env, { productId: 'lot-1', tariffId: 'tariff-2026-1', minimumBidToman: 11_000_000, bidIncrementToman: 600_000, reservePriceToman: null, antiSnipeSeconds: 90 }, { now: START });
+  assert.equal((await auctionSnapshot(env, 'lot-1', { now: START })).minimumBidToman, 11_000_000);
+});
+
 test('a lot with no bids closes with nothing to decide', async () => {
   const { env } = await harness();
   const closed = await closeAndPropose(env, { productId: 'lot-1' }, { now: START });

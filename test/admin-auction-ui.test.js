@@ -101,7 +101,10 @@ async function bootAuctionPanel({ lot = LOT, overrides = {}, recordDom = false }
     if (url === '/api/auth/me') return { status: 200, ok: true, json: async () => ({ authenticated: true, csrfToken: 'csrf-token' }) };
     if (Object.prototype.hasOwnProperty.call(overrides, String(url))) {
       const answer = overrides[String(url)];
-      const result = typeof answer === 'function' ? answer(body) : answer;
+      const meta = { method: options.method || 'GET', url: String(url) };
+      const result = typeof answer === 'function' ? answer(body, meta) : answer;
+      // A pending override never settles, so a test can pin what the panel does while a read is still running.
+      if (result && result.pending) return new Promise(() => {});
       return { status: result.status || 200, ok: (result.status || 200) < 400, json: async () => result.json, text: async () => JSON.stringify(result.json) };
     }
     if (String(url).endsWith('/api/admin/products')) {
@@ -309,6 +312,117 @@ test('a closed lot is described as awaiting the owner decision, and no undecided
   api.getElement('auction-load-settlements').handlers.click();
   await settle(12);
   assert.ok(api.callsTo('/settlements/cust-1').length >= 1, 'the owner can read the settlement history for one pair');
+});
+
+// Audit item 1: the four money fields of the lot form are the write body for «ذخیرهٔ تنظیمات مزایده», and before this
+// test nothing ever put a value into them. Selecting lot B after lot A therefore left A's floor, step, reserve and
+// anti-snipe on screen, and the save wrote them onto B — a silent transfer of auction money parameters between
+// artworks, with no test to catch it.
+const LOT_A = {
+  ...LOT,
+  snapshot: {
+    ...LOT.snapshot, productId: 'lot-1', minimumBidToman: 12_000_000, bidIncrementToman: 1_000_000,
+    reservePriceToman: 20_000_000, antiSnipeSeconds: 90
+  }
+};
+const LOT_B = {
+  ...LOT,
+  snapshot: {
+    ...LOT.snapshot, productId: 'lot-2', tariffId: '', minimumBidToman: null, bidIncrementToman: null,
+    reservePriceToman: null, antiSnipeSeconds: null
+  },
+  participants: [], bids: [], ledger: [], attempts: []
+};
+const LOT_CONFIG_FIELDS = ['auction-minimum-bid', 'auction-increment', 'auction-reserve', 'auction-anti-snipe'];
+
+async function selectAuctionLot(api, id) {
+  const select = api.getElement('auction-lot-select');
+  select.value = id;
+  if (select.handlers.change) select.handlers.change();
+  await settle(12);
+}
+
+test('reading a lot fills the auction form with that lot’s own money settings', async () => {
+  const api = await bootAuctionPanel({
+    lot: LOT_A,
+    overrides: { '/api/admin/auction/lots/lot-2': { json: LOT_B } }
+  });
+  await settle();
+  api.tab.handlers.click();
+  await settle(10);
+  await selectAuctionLot(api, 'lot-1');
+  assert.ok(api.callsTo('/api/admin/auction/lots/lot-1').length >= 1, 'the lot was read');
+  assert.equal(api.getElement('auction-minimum-bid').value, '12000000');
+  assert.equal(api.getElement('auction-increment').value, '1000000');
+  assert.equal(api.getElement('auction-reserve').value, '20000000');
+  assert.equal(api.getElement('auction-anti-snipe').value, '90');
+  assert.equal(api.getElement('auction-lot-tariff').value, 'tariff-2027-1', 'and the attached rules are shown as attached');
+
+  await selectAuctionLot(api, 'lot-2');
+  const painted = LOT_CONFIG_FIELDS.map((id) => api.getElement(id).value);
+  assert.deepEqual(painted, ['', '', '', ''],
+    'a lot with no settings paints empty fields, not the previous lot’s figures');
+});
+
+// The lot route answers both verbs: the read that paints the form and the write that saves it. A write must be
+// answered the way the Worker answers it, or the panel reports a malformed response instead of saving.
+const lotBAnswers = function (body, meta) {
+  if (meta.method !== 'PUT') return { json: LOT_B };
+  return { json: { lot: { productId: 'lot-2', tariffId: body.tariffId, minimumBidToman: body.minimumBidToman,
+    bidIncrementToman: body.bidIncrementToman, reservePriceToman: body.reservePriceToman,
+    antiSnipeSeconds: body.antiSnipeSeconds } } };
+};
+
+test('switching lots cannot write one lot’s money settings onto another', async () => {
+  const api = await bootAuctionPanel({ lot: LOT_A, overrides: { '/api/admin/auction/lots/lot-2': lotBAnswers } });
+  await settle();
+  api.tab.handlers.click();
+  await settle(10);
+  await selectAuctionLot(api, 'lot-1');
+  // The Owner tunes lot A on screen. Whether painted by the read or typed by hand, these figures belong to A, and
+  // before the fix they survived the switch and were written onto whatever artwork was selected next.
+  api.getElement('auction-minimum-bid').value = '13000000';
+  api.getElement('auction-increment').value = '2000000';
+  api.getElement('auction-reserve').value = '21000000';
+  api.getElement('auction-anti-snipe').value = '120';
+  await selectAuctionLot(api, 'lot-2');
+  assert.deepEqual(LOT_CONFIG_FIELDS.map((id) => api.getElement(id).value), ['', '', '', ''],
+    'lot B’s own empty settings are on screen before the save, not A’s edited figures');
+  api.getElement('auction-lot-tariff').value = 'tariff-2027-1';
+  api.getElement('auction-save-lot').handlers.click();
+  await settle(12);
+  const writes = api.calls.filter((call) => call.method === 'PUT' && /\/lots\/lot-2$/.test(call.url));
+  assert.equal(writes.length, 1, 'the save still writes the lot on screen');
+  assert.equal(api.calls.filter((call) => call.method === 'PUT' && /\/lots\/lot-1$/.test(call.url)).length, 0,
+    'and never the lot it replaced');
+  assert.deepEqual(writes[0].body, {
+    tariffId: 'tariff-2027-1', minimumBidToman: null, bidIncrementToman: null, reservePriceToman: null,
+    antiSnipeSeconds: null
+  }, 'and it carries lot B’s own settings, never lot A’s');
+});
+
+test('the lot form refuses to save before the selected lot has been read', async () => {
+  // The read for lot 2 never settles, so the window the Owner actually falls into — save pressed while the new lot is
+  // still loading, with lot 1’s figures on screen — is pinned rather than raced against a timer.
+  const api = await bootAuctionPanel({
+    lot: LOT_A,
+    overrides: { '/api/admin/auction/lots/lot-2': { pending: true } }
+  });
+  await settle();
+  api.tab.handlers.click();
+  await settle(10);
+  await selectAuctionLot(api, 'lot-1');
+  assert.equal(api.getElement('auction-minimum-bid').value, '12000000', 'lot 1’s floor is on screen');
+  const select = api.getElement('auction-lot-select');
+  select.value = 'lot-2';
+  if (select.handlers.change) select.handlers.change();
+  api.getElement('auction-lot-tariff').value = 'tariff-2027-1';
+  api.getElement('auction-save-lot').handlers.click();
+  await settle(6);
+  const writes = api.calls.filter((call) => call.method === 'PUT' && /\/lots\//.test(call.url));
+  assert.equal(writes.length, 0, 'an unread lot is not configured from another lot’s fields');
+  assert.match(api.getElement('auction-status').textContent, /خوانده نشده|خوانده نشد/,
+    'and the panel says why instead of accepting the click');
 });
 
 test('the panel paints a masked address and has no path that reads a whole one from the lot payload', () => {

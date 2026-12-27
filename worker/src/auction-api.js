@@ -351,7 +351,7 @@ async function lotDisclosure(env, productId) {
     if (error instanceof HttpError && error.status === 404) throw new HttpError(404, 'Not found');
     throw error;
   }
-
+  if (snapshot.hidden) throw new HttpError(404, 'Not found');
   const row = await env.DB.prepare('SELECT rules_json FROM auction_tariffs WHERE tariff_id = ?').bind(snapshot.tariffId).first();
   if (!row) throw new HttpError(404, 'Not found');
   const disclosure = asWire(discloseEntryCosts(reviveTariff(JSON.parse(row.rules_json))));

@@ -252,7 +252,7 @@
 
   // The lot form and the artwork it will be saved onto are one fact. Emptying the fields is what makes a later save
   // refuse rather than carry another lot's floor, step, reserve or anti-snipe window across.
-  function clearAdminAuctionLotConfig() { return;
+  function clearAdminAuctionLotConfig() {
     adminAuctionConfigKey = '';
     AUCTION_LOT_CONFIG_FIELDS.forEach(function (id) {
       var field = auctionEl(id);
@@ -260,7 +260,7 @@
     });
   }
 
-  function paintAdminAuctionLotConfig(productId, snapshot) { return;
+  function paintAdminAuctionLotConfig(productId, snapshot) {
     var row = snapshot && typeof snapshot === 'object' ? snapshot : null;
     if (!row) {
       clearAdminAuctionLotConfig();
@@ -741,7 +741,10 @@
     if (adminAuctionLotPending) return;
     // The form is only trustworthy for the artwork it was read for. Without this the fields of lot A, still on screen
     // after a switch to lot B, were written onto B — the auction money parameters moved between artworks.
-
+    if (adminAuctionConfigKey !== productId) {
+      setAuctionStatus('تنظیمات مزایدهٔ این اثر خوانده نشده است؛ فهرست یا وضعیت همین اثر را تازه کنید و دوباره ذخیره کنید.', true);
+      return;
+    }
     var tariffId = (auctionEl('auction-lot-tariff') || {}).value || '';
     if (!auctionSafeId(tariffId)) { setAuctionStatus('برای تنظیم مزایده، یک نسخهٔ قواعد انتخاب کنید.', true); return; }
     var body;
@@ -9179,12 +9182,14 @@
     // so it must name the file the Owner pointed at, not the one whose read happens to be in flight.
     mediaSelectedId = id;
     renderMediaRows();
-    if (mediaDetailRequest) return mediaDetailRequest;
+    if (mediaDetailRequest && mediaDetailRequestId === id) return mediaDetailRequest;
     mediaDetail = null;
     mediaDetailRequestId = id;
+    paintMediaLoading(id);
     var request = api('/api/admin/media/assets/' + encodeURIComponent(id)).then(function (data) {
       // A later selection owns the card. An answer for the file before it is dropped rather than painted, and it
       // must not clear the marker of the read that is now the current one.
+      if (mediaDetailRequestId !== id) return null;
       mediaDetailRequest = null;
       mediaDetailRequestId = '';
       mediaDetail = data && data.asset ? data : null;
@@ -9192,6 +9197,7 @@
       if (!mediaDetail) setMediaMessage('media-detail-status', 'پاسخ سرور قابل خواندن نبود.', true);
       return mediaDetail;
     }, function (error) {
+      if (mediaDetailRequestId !== id) return null;
       mediaDetailRequest = null;
       mediaDetailRequestId = '';
       mediaDetail = null;
