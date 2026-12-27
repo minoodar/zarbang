@@ -5,10 +5,11 @@ import vm from 'node:vm';
 
 // The Owner's auction screen, run the way the shipped admin tests run it: the real admin.js inside a fake DOM, with
 // the network stubbed. These tests exist because the panel is the only place a human can misrepresent the money.
-// They pin the four things that must not regress: the auction code runs inside the panel's own authenticated
+// They pin the five things that must not regress: the auction code runs inside the panel's own authenticated
 // module (so every call carries the session and CSRF handling rather than a second client), integer toman goes out
-// and server figures come back with no browser arithmetic, an undecided amount is never shown as zero, and a closed
-// lot is always described as awaiting the Owner's decision. Local evidence only: the panel talks to routes that are
+// and server figures come back with no browser arithmetic, an undecided amount is never shown as zero, a closed
+// lot is always described as awaiting the Owner's decision, and a collection that has only been attempted is
+// shown as an attempt — never as money, and never closable as a success from the panel. Local evidence only: the panel talks to routes that are
 // inert until the Owner applies the auction migrations.
 
 const adminSource = await readFile(new URL('../worker/_public/admin/admin.js', import.meta.url), 'utf8');
@@ -60,9 +61,13 @@ const LOT = {
     awaitingOwnerDecision: false,
     tariffId: 'tariff-2027-1'
   },
-  participants: [{ participationId: 'p-1', customerId: 'cust-1', email: 'someone@example.test', displayName: 'Alias', tariffId: 'tariff-2027-1', status: 'active', depositStatus: 'held', entryFeeToman: 500_000, depositToman: 2_000_000, joinedAt: 1_800_000_000_000 }],
+  participants: [{ participationId: 'p-1', customerId: 'cust-1', emailMasked: 's••••@example.test', displayName: 'Alias', tariffId: 'tariff-2027-1', status: 'active', depositStatus: 'held', entryFeeToman: 500_000, depositToman: 2_000_000, joinedAt: 1_800_000_000_000 }],
   bids: [{ bidId: 'bid-1', customerId: 'cust-1', amountToman: 16_000_000, status: 'active', placedAt: 1_800_000_000_000, closesAtOverridden: null }],
-  ledger: [{ ledgerId: 'led-1', customerId: 'cust-1', kind: 'deposit', direction: 'capture', amountRial: 20_000_000, providerReference: 'ref-9' }]
+  ledger: [{ ledgerId: 'led-1', customerId: 'cust-1', kind: 'deposit', direction: 'capture', amountRial: 20_000_000, providerReference: 'ref-9' }],
+  attempts: [
+    { attemptId: 'att-1', customerId: 'cust-1', participationId: 'p-1', kind: 'deposit', state: 'pending', amountToman: 2_000_000, provider: 'zalpu', providerReference: null, failureReason: null, startedAt: 1_800_010_000_000, resolvedAt: null },
+    { attemptId: 'att-2', customerId: 'cust-1', participationId: 'p-1', kind: 'entry', state: 'failed', amountToman: 500_000, provider: null, providerReference: null, failureReason: 'کد یکبارمصرف منقضی شد', startedAt: 1_800_011_000_000, resolvedAt: 1_800_011_600_000 }
+  ]
 };
 
 function settle(times = 6) {
@@ -71,11 +76,23 @@ function settle(times = 6) {
   return chain;
 }
 
+function attachChildren(node) {
+  node.children = [];
+  node.appendChild = function (child) { this.children.push(child); if (!this.firstChild) this.firstChild = child; return child; };
+  node.removeChild = function (child) {
+    const at = this.children.indexOf(child);
+    if (at >= 0) this.children.splice(at, 1);
+    this.firstChild = this.children[0] || null;
+    return child;
+  };
+  return node;
+}
+
 /**
  * Boots admin.js against a stub API. `overrides` answers particular routes, and every request is recorded with its
  * parsed body so a test can assert what the panel actually sent rather than what it meant to send.
  */
-async function bootAuctionPanel({ lot = LOT, overrides = {} } = {}) {
+async function bootAuctionPanel({ lot = LOT, overrides = {}, recordDom = false } = {}) {
   const calls = [];
   const elements = new Map();
   const fetchImpl = async (url, options = {}) => {
@@ -104,6 +121,9 @@ async function bootAuctionPanel({ lot = LOT, overrides = {} } = {}) {
     }
     return { status: 200, ok: true, json: async () => ({}) };
   };
+  // The shared stub throws away every appended node, which is fine until a test has to read a rendered table.
+  // recordDom opts a boot into a stub that keeps children, so clearAuctionNode also stops being a no-op there.
+  const makeNode = (tag) => (recordDom ? attachChildren(makeElement(tag)) : makeElement(tag));
   const getElement = (id) => {
     if (!elements.has(id)) elements.set(id, makeElement(id));
     return elements.get(id);
@@ -117,14 +137,18 @@ async function bootAuctionPanel({ lot = LOT, overrides = {} } = {}) {
     getElementById: (id) => (id === 'nav-auction' || id === 'panel-auction' || String(id).startsWith('auction-') ? getElement(id) : null),
     querySelector: () => null,
     querySelectorAll: (selector) => (selector === '[data-tab][aria-controls]' ? [tab] : []),
-    createElement: (tag) => makeElement(tag),
+    createElement: (tag) => makeNode(tag),
     addEventListener() {}
   };
   vm.runInNewContext(adminSource, {
     window, document, fetch: fetchImpl, Promise, Intl, Date, Number, String, Object, Array, Boolean, Error,
     URLSearchParams, setTimeout, clearTimeout, console, isFinite, isNaN, encodeURIComponent
   });
-  const api = { calls, fetchImpl, getElement, tab, callsTo: (fragment) => calls.filter((call) => call.url.includes(fragment)) };
+  const api = {
+    calls, fetchImpl, getElement, tab,
+    callsTo: (fragment) => calls.filter((call) => call.url.includes(fragment)),
+    record: (id) => attachChildren(getElement(id))
+  };
   return api;
 }
 
@@ -285,6 +309,189 @@ test('a closed lot is described as awaiting the owner decision, and no undecided
   api.getElement('auction-load-settlements').handlers.click();
   await settle(12);
   assert.ok(api.callsTo('/settlements/cust-1').length >= 1, 'the owner can read the settlement history for one pair');
+});
+
+test('the panel paints a masked address and has no path that reads a whole one from the lot payload', () => {
+  assert.match(adminSource, /row\.emailMasked/, 'the participants table and the settlement picker use the masked value');
+  assert.equal(/row\.email\b/.test(adminSource), false, 'no line of the panel may fall back to an unmasked address');
+  assert.match(adminHtml, /رایانامه \(پنهان\)/, 'the column says what it holds instead of promising a contact address');
+});
+
+test('a revealed address is asked for by a confirmed post and lands in its own cell only', async () => {
+  const revealUrl = AUCTION_ROUTE + 'lots/lot-1/participants/cust-1/reveal-email';
+  const api = await bootAuctionPanel({
+    overrides: { [revealUrl]: { json: { contact: { customerId: 'cust-1', participationId: 'p-1', email: 'someone@example.test' } } } }
+  });
+  await openAuctionTab(api);
+  const cell = makeElement('td');
+  cell.children = [];
+  cell.appendChild = function (node) { this.children.push(node); return node; };
+  const button = makeElement('button');
+  button.dataset.auctionCustomer = 'cust-1';
+  button.parentNode = cell;
+  const rows = api.getElement('auction-participant-rows');
+  assert.ok(rows.handlers.click, 'the participant table listens for its own row actions');
+  rows.handlers.click({ target: { closest: (selector) => (selector === 'button[data-auction-action="reveal"]' ? button : null) } });
+  await settle(12);
+  const asked = api.callsTo('reveal-email').find((call) => call.method === 'POST');
+  assert.ok(asked, 'revealing posts, it is not a link that leaks the address in a referrer');
+  assert.deepEqual(asked.body, { confirm: true }, 'the request carries the owner confirmation the route requires');
+  assert.ok(cell.children.some((node) => node.textContent === 'someone@example.test'), 'the address is written into the row it belongs to');
+  assert.equal(button.disabled, true, 'the button is spent once used, so a repaint from the masked list is the only way back');
+  assert.equal(api.callsTo('reveal-email').length, 1, 'one click sends one request');
+});
+
+test('a replayed capture is reported as the payment that exists, never as a failure to retry', async () => {
+  const captureUrl = AUCTION_ROUTE + 'lots/lot-1/captures';
+  const api = await bootAuctionPanel({
+    overrides: { [captureUrl]: { json: { capture: { replayed: true, kind: 'deposit', amountToman: 2_000_000 } } } }
+  });
+  await openAuctionTab(api);
+  api.getElement('auction-customer').value = 'cust-1';
+  api.getElement('auction-capture-kind').value = 'deposit';
+  api.getElement('auction-amount').value = '2000000';
+  api.getElement('auction-idempotency-key').value = 'deposit-cust-1-0001';
+  api.getElement('auction-record-capture').handlers.click();
+  await settle(12);
+  assert.equal(api.callsTo('/captures').filter((call) => call.method === 'POST').length, 1, 'one click sent one request');
+  assert.equal(api.getElement('auction-idempotency-key').value, '', 'and the spent key is cleared rather than left to be pressed again');
+  // The status line is overwritten by the lot reload that follows, so the replay wording is pinned where it is written.
+  for (const path of ['/captures', '/refunds', '/attempts']) {
+    const block = adminSource.slice(adminSource.indexOf("runAdminAuctionMoneyAction('" + path + "'"));
+    const describe = block.slice(0, block.indexOf('\n  }'));
+    assert.match(describe, /\.replayed/, 'the ' + path + ' answer distinguishes a replay from a fresh booking');
+    assert.match(describe, /دوباره نوشته نشد/, 'and says in words that nothing was written twice');
+  }
+});
+
+test('the attempts table shows a live collection as a request, never as money received', async () => {
+  const api = await bootAuctionPanel({ recordDom: true });
+  await openAuctionTab(api);
+  const rows = api.record('auction-attempt-rows');
+  api.getElement('auction-lot-select').handlers.change();
+  await settle(12);
+  assert.equal(api.getElement('auction-attempts-wrap').hidden, false, 'a lot with attempts shows the table');
+  assert.equal(rows.children.length, 2, 'one row per attempt the server returned, and no leftovers from the last paint');
+  const flat = (row) => {
+    const out = [];
+    const descend = (list) => list.forEach((node) => { out.push(node); if (node.children) descend(node.children); });
+    descend(row.children);
+    return out;
+  };
+  const open = flat(rows.children[0]);
+  const closed = flat(rows.children[1]);
+  const openPill = open.find((node) => node.id === 'span' && String(node.className).includes('auction-state-pill'));
+  assert.equal(openPill.textContent, 'در جریان', 'an in-flight collection is labelled as in flight');
+  assert.match(openPill.className, /decision/, 'and uses the waiting colour, not the open or settled one');
+  assert.ok(open.some((node) => /تومان$/.test(String(node.textContent))), 'the amount is the server figure with its unit');
+  assert.ok(open.some((node) => node.id === 'button' && node.dataset.auctionAction === 'attempt-fail'), 'a pending row carries its own failure control');
+  assert.ok(open.some((node) => node.id === 'button' && node.dataset.auctionAction === 'attempt-abandon'), 'and its own abandon control');
+  const reason = open.find((node) => node.id === 'input');
+  assert.ok(reason, 'the reason is written in the row it belongs to');
+  assert.equal(reason.maxLength, 200, 'and bounded to what the store will accept');
+  assert.equal(closed.some((node) => node.id === 'button'), false, 'a resolved attempt is history and carries no control');
+  assert.ok(closed.some((node) => String(node.textContent).trim() === 'کد یکبارمصرف منقضی شد'), 'a closed attempt keeps the reason it failed for');
+  const closedActions = rows.children[1].children[rows.children[1].children.length - 1];
+  assert.match(closedActions.children.map((node) => String(node.textContent)).join(' '), / UTC$/, 'and the moment it closed');
+  const declared = (adminHtml.match(/id="auction-attempts-wrap"[\s\S]*?<\/thead>/) || [''])[0];
+  assert.equal(rows.children[0].children.length, (declared.match(/<th /g) || []).length, 'the attempt row fills exactly the columns the markup declares');
+});
+
+test('the attempt surface has markup and styling the script can actually reach', async () => {
+  const css = await readFile(new URL('../worker/_public/admin/admin.css', import.meta.url), 'utf8');
+  assert.match(adminHtml, /id="auction-attempts-wrap" hidden><table class="auction-table"><caption class="visually-hidden">[^<]*پول جابه‌جا‌شده نیست/,
+    'the table announces that it holds no moved money before it holds a row');
+  assert.match(adminHtml, /id="auction-begin-attempt"/, 'the button the panel binds exists');
+  assert.match(adminHtml, /<label>برچسب درگاه برای تلاش دریافت[^<]*<input id="auction-attempt-provider" type="text" maxlength="40"/,
+    'and its optional provider label is a bounded text field');
+  assert.match(css, /#panel-auction \.auction-state-pill\.failed\{/, 'the failed pill has its own colour, not the settled one');
+  assert.match(css, /#panel-auction \.row-actions input\{/, 'and the per-row reason field is laid out inside the row');
+});
+
+test('no path in the panel can declare an attempt succeeded, and only the two closings exist', () => {
+  const outcomes = [...adminSource.matchAll(/resolveAdminAuctionAttempt\(button, '([a-z]+)'\)/g)].map((match) => match[1]);
+  assert.deepEqual([...new Set(outcomes)].sort(), ['abandoned', 'failed'], 'the panel offers exactly the two honest closings');
+  assert.equal(/outcome:\s*'succeeded'/.test(adminSource), false, 'success is never asserted by the panel');
+  assert.match(adminSource, /function beginAdminAuctionAttempt\(\)[\s\S]{0,2000}runAdminAuctionMoneyAction\('\/attempts'/, 'and opening one goes to the attempts route, not the ledger');
+});
+
+test('opening an attempt sends the typed key and writes no ledger money', async () => {
+  const api = await bootAuctionPanel({
+    overrides: { [AUCTION_ROUTE + 'lots/lot-1/attempts']: { status: 201, json: { attempt: { attemptId: 'att-3', kind: 'deposit', state: 'pending', amountToman: 2_000_000, replayed: false } } } }
+  });
+  await openAuctionTab(api);
+  api.getElement('auction-customer').value = 'cust-1';
+  api.getElement('auction-capture-kind').value = 'deposit';
+  api.getElement('auction-amount').value = '2000000';
+  api.getElement('auction-attempt-provider').value = 'zalpu';
+  api.getElement('auction-provider-ref').value = 'res-77';
+  api.getElement('auction-idempotency-key').value = 'attempt-cust-1-0001';
+  api.getElement('auction-begin-attempt').handlers.click();
+  await settle(12);
+  const opened = api.callsTo('/attempts').find((call) => call.method === 'POST');
+  assert.ok(opened, 'the owner records the intent to collect');
+  assert.deepEqual(opened.body, {
+    customerId: 'cust-1', kind: 'deposit', amountToman: 2000000, idempotencyKey: 'attempt-cust-1-0001',
+    provider: 'zalpu', providerReference: 'res-77'
+  });
+  assert.equal(api.callsTo('/captures').length, 0, 'an attempt is not a capture, so no ledger route is called');
+  assert.equal(api.getElement('auction-idempotency-key').value, '', 'the key is cleared rather than left to be pressed again');
+  assert.equal(api.getElement('auction-begin-attempt').disabled, false, 'a finished write releases the button');
+});
+
+test('an attempt without a whole amount or a usable key is stopped in the panel', async () => {
+  const api = await bootAuctionPanel();
+  await openAuctionTab(api);
+  api.getElement('auction-customer').value = 'cust-1';
+  api.getElement('auction-capture-kind').value = 'deposit';
+  api.getElement('auction-amount').value = '2000000';
+  api.getElement('auction-idempotency-key').value = 'short';
+  api.getElement('auction-begin-attempt').handlers.click();
+  await settle(6);
+  assert.equal(api.callsTo('/attempts').find((call) => call.method === 'POST'), undefined, 'a short key opens nothing');
+  assert.match(api.getElement('auction-status').textContent, /کلید یکتاسازی/);
+  api.getElement('auction-amount').value = '';
+  api.getElement('auction-idempotency-key').value = 'attempt-cust-1-0002';
+  api.getElement('auction-begin-attempt').handlers.click();
+  await settle(6);
+  assert.equal(api.callsTo('/attempts').find((call) => call.method === 'POST'), undefined, 'and an empty amount opens nothing either');
+  assert.match(api.getElement('auction-status').textContent, /مبلغ تلاش دریافت/);
+});
+
+test('a pending attempt is closed from its own row, with the reason from that same row', async () => {
+  const resolveUrl = AUCTION_ROUTE + 'lots/lot-1/attempts/att-1/resolve';
+  const api = await bootAuctionPanel({
+    overrides: { [resolveUrl]: { json: { attempt: { attemptId: 'att-1', kind: 'deposit', state: 'failed', amountToman: 2_000_000, failureReason: 'کد یکبارمصرف منقضی شد' } } } }
+  });
+  await openAuctionTab(api);
+  const rows = api.getElement('auction-attempt-rows');
+  assert.ok(rows.handlers.click, 'the attempts table listens for its own row actions');
+  const build = (value) => {
+    const input = makeElement('input');
+    input.value = value;
+    const actions = makeElement('div');
+    actions.querySelector = (selector) => (selector === 'input' ? input : null);
+    const button = makeElement('button');
+    button.dataset.auctionAction = 'attempt-fail';
+    button.dataset.auctionAttempt = 'att-1';
+    button.parentNode = actions;
+    return button;
+  };
+  const fire = (button) => rows.handlers.click({ target: { closest: (selector) => (selector === 'button[data-auction-action]' ? button : null) } });
+  fire(build('ab'));
+  await settle(6);
+  assert.equal(api.callsTo('/resolve').length, 0, 'a two-character reason is not a reason');
+  assert.match(api.getElement('auction-status').textContent, /دلیل را در همین ردیف بنویسید/);
+  fire(build('کد یکبارمصرف منقضی شد'));
+  await settle(12);
+  const closed = api.callsTo('/resolve').find((call) => call.method === 'POST');
+  assert.ok(closed, 'the row action posts, it is not a link');
+  assert.equal(closed.url, resolveUrl, 'and it addresses the attempt in that row, not whichever one is topmost');
+  assert.deepEqual(closed.body, { outcome: 'failed', reason: 'کد یکبارمصرف منقضی شد' });
+  assert.equal(api.callsTo('/captures').length, 0, 'closing an attempt as failed writes no ledger row');
+  assert.equal(api.getElement('auction-begin-attempt').disabled, false, 'a finished close releases the money controls');
+  const closer = adminSource.slice(adminSource.indexOf('function resolveAdminAuctionAttempt('));
+  assert.match(closer.slice(0, closer.indexOf('\n  }')), /هیچ وجهی در دفتر ثبت نشد/, 'the close says in words that no money was booked');
 });
 
 test('the auction additions touch no storage, no inline markup and no browser money maths', () => {

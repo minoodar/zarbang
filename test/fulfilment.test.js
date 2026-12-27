@@ -209,6 +209,9 @@ const adminDelivery = (api, id, body) => api.admin('/api/admin/fulfilment/orders
 const adminErase = (api, id) => api.admin('/api/admin/fulfilment/orders/' + id + '/delivery', { method: 'DELETE' });
 const customerErase = (api, identity, id) => api.as(identity)('/api/customer/fulfilment/orders/' + id + '/delivery', { method: 'DELETE' });
 const adminState = (api, id, body) => api.admin('/api/admin/fulfilment/orders/' + id + '/state', { method: 'POST', body });
+const adminTracking = (api, id, body) => api.admin('/api/admin/fulfilment/orders/' + id + '/tracking', { method: 'POST', body });
+const adminCandidates = (api) => api.admin('/api/admin/fulfilment/candidates');
+const customerTracking = (api, identity, id) => api.as(identity)('/api/customer/fulfilment/orders/' + id + '/tracking', { method: 'POST', body: { trackingCode: 'X' } });
 const customerOrders = (api, identity) => api.as(identity)('/api/customer/fulfilment/orders');
 const customerOrder = (api, identity, id) => api.as(identity)('/api/customer/fulfilment/orders/' + id);
 const customerDelivery = (api, identity, id, body) => api.as(identity)('/api/customer/fulfilment/orders/' + id + '/delivery', { method: 'PUT', body });
@@ -247,7 +250,7 @@ async function closedOrder(api, identity, { action = 'delivered', customerId = '
   await customerDelivery(api, identity, id, deliveryPayload({ address: 'No. 14, Orchid Lane, Tehran' }));
   if (action === 'delivered') {
     assert.equal((await adminState(api, id, { action: 'preparing' })).status, 200);
-    assert.equal((await adminState(api, id, { action: 'shipped', carrier: 'Tipax', trackingCode: TRACKING })).status, 200);
+    assert.equal((await adminState(api, id, { action: 'shipped', carrier: 'Tip‮ax', trackingCode: TRACKING })).status, 200);
   }
   const moved = await adminState(api, id, action === 'cancelled'
     ? { action, cancelReason: 'The winner asked to withdraw' }
@@ -415,6 +418,27 @@ test('the database itself makes a second order for the same buyer and lot imposs
   assert.equal(insert('ful-one'), 1);
   assert.throws(() => insert('ful-two'), /UNIQUE constraint failed: fulfilment_orders\.product_id, fulfilment_orders\.customer_id/i);
   assert.equal(orderRows(api.db).length, 1);
+
+  // A proposal the Owner rejected is not an offer, and a rejected buyer cannot be ordered at all.
+  const rejected = await boot({ switches: [...CYCLE, 'order_fulfillment'] });
+  await rejected.admin('/api/admin/auction/tariffs', { method: 'POST', body: { rules: tariffRules() } });
+  await rejected.admin('/api/admin/auction/lots/lot-1', {
+    method: 'PUT', body: { tariffId: 'tariff-fulfil-1', minimumBidToman: 10_000_000, bidIncrementToman: 500_000, reservePriceToman: 15_000_000, antiSnipeSeconds: 120 }
+  });
+  await rejected.admin('/api/admin/auction/lots/lot-1/open', { method: 'POST' });
+  const dana = await rejected.entered('dana');
+  await rejected.bid(dana, 20_000_000, 'lead-dana');
+  await rejected.admin('/api/admin/auction/lots/lot-1/close', { method: 'POST' });
+  assert.equal((await rejected.admin('/api/admin/auction/lots/lot-1/decision', { method: 'POST', body: { decision: 'reject' } })).status, 201);
+  assert.deepEqual(await read(await adminCandidates(rejected)), { candidates: [] }, 'a rejected winner is never offered');
+  assert.equal((await adminCreate(rejected, { productId: 'lot-1', customerId: 'dana' })).status, 409);
+
+  // Neither is a verdict the Owner reversed afterwards, which is a state 0013 lets the auction reach on its own.
+  const reversed = await ready();
+  assert.equal((await read(await adminCandidates(reversed.api))).candidates.length, 1, 'the confirmed winner is offered');
+  reversed.api.db.prepare("UPDATE auction_results SET state = 'defaulted' WHERE product_id = 'lot-1'").run();
+  assert.deepEqual(await read(await adminCandidates(reversed.api)), { candidates: [] },
+    'a reversal that stops the buyer from owing anything stops them from being offered too');
 });
 
 // 4. Delivery details: only after confirmation, frozen after dispatch
@@ -1264,7 +1288,8 @@ const PANEL_ELEMENT_IDS = [
   'fulfilment-delivery-form', 'fulfilment-delivery-note', 'fulfilment-detail-status', 'fulfilment-events',
   'fulfilment-events-empty', 'ful-create', 'ful-new-product', 'ful-new-customer',
   'ful-name', 'ful-phone', 'ful-address', 'ful-postal', 'ful-city', 'ful-note',
-  'ful-carrier', 'ful-tracking', 'ful-reason', 'ful-delivery-save', 'ful-delivery-erase',
+  'ful-carrier', 'ful-tracking', 'ful-reason', 'ful-carrier-hint', 'ful-delivery-save', 'ful-delivery-erase',
+  'ful-candidate', 'ful-candidate-note', 'ful-candidates-refresh', 'ful-tracking-save',
   'ful-preparing', 'ful-ship', 'ful-deliver', 'ful-cancel'
 ];
 
@@ -1325,6 +1350,7 @@ function fulfilmentPanel(fixture = {}) {
     shippedAt: null,
     delivery: fixture.delivery || null,
     erasure: fixture.erasure || null,
+    candidates: fixture.candidates === undefined ? [] : fixture.candidates,
     events: fixture.events || [{ id: 'fulev-1', actor: 'owner', kind: 'order.created', stateFrom: null, stateTo: 'created', trackingCode: null, createdAt: START }]
   };
   const elements = Object.create(null);
@@ -1341,7 +1367,7 @@ function fulfilmentPanel(fixture = {}) {
     querySelectorAll(selector) { return selector === '[data-tab][aria-controls]' ? [tab] : []; },
     addEventListener() {}
   };
-  const calls = { list: [], detail: [], put: [], del: [], state: [], confirms: [] };
+  const calls = { list: [], detail: [], put: [], del: [], state: [], tracking: [], candidates: [], confirms: [] };
   let gateReads = false;
   const held = [];
   const ok = (data) => ({ status: 200, ok: true, json: async () => data });
@@ -1363,6 +1389,13 @@ function fulfilmentPanel(fixture = {}) {
     const method = (init && init.method) || 'GET';
     const body = init && init.body ? JSON.parse(init.body) : null;
     if (url === '/api/auth/me') return Promise.resolve(ok({ authenticated: true, csrfToken: 'csrf-fulfilment-panel' }));
+    if (url === '/api/admin/fulfilment/candidates' && method === 'GET') {
+      calls.candidates.push(method);
+      if (fixture.candidatesFail) {
+        return Promise.resolve({ status: 409, ok: false, json: async () => ({ error: 'سفارش‌دهی در پنل عملیات خاموش است' }) });
+      }
+      return Promise.resolve(ok({ candidates: truth.candidates }));
+    }
     if (/^\/api\/admin\/fulfilment\/orders(\?|$)/.test(url) && method === 'GET') {
       calls.list.push(method);
       return Promise.resolve(ok({ orders: [orderRow()] }));
@@ -1388,6 +1421,18 @@ function fulfilmentPanel(fixture = {}) {
       truth.delivery = null;
       truth.erasure = { actor: 'owner', erasedAt: START + 3 * HOUR, deliveryRevision: erased ? erased.revision : 1 };
       return Promise.resolve(ok({ erasure: truth.erasure, replay: false }));
+    }
+    if (/^\/api\/admin\/fulfilment\/orders\/[^/]+\/tracking$/.test(url)) {
+      calls.tracking.push(body);
+      const previous = { carrier: truth.carrier, trackingCode: truth.trackingCode };
+      const carrier = body.carrier == null ? previous.carrier : body.carrier;
+      truth.carrier = carrier;
+      truth.trackingCode = body.trackingCode;
+      const changed = carrier !== previous.carrier || body.trackingCode !== previous.trackingCode;
+      if (changed) truth.revision += 1;
+      // No event row is appended on purpose: that is what the shipped store does, because the frozen CHECK on
+      // fulfilment_events.kind has no seventh verb, and a panel test must not be able to pass on a server that invents one.
+      return Promise.resolve(ok({ order: orderRow(), changed, previous }));
     }
     if (/^\/api\/admin\/fulfilment\/orders\/[^/]+\/state$/.test(url)) {
       calls.state.push(body);
@@ -1435,6 +1480,11 @@ function fulfilmentPanel(fixture = {}) {
 
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   const openButton = panelNode('button', { isRoot: false, attributes: { 'data-fulfilment-open': orderId } });
+  const findJump = (label) => {
+    const wrap = elements['fulfilment-facts'].children.find((row) => row.children[0] && row.children[0].textContent === label);
+    const dd = wrap && wrap.children[1];
+    return dd && dd.children ? dd.children.find((node) => node.getAttribute && node.getAttribute('data-fulfilment-jump')) || null : null;
+  };
 
   return {
     truth,
@@ -1455,10 +1505,35 @@ function fulfilmentPanel(fixture = {}) {
         return false;
       }).map(panelText)).join(' ');
     },
+    // The pointers live in the facts block alone, so the block is scanned on its own: the delivery form beside it
+    // legitimately holds the address, and a whole-document scan could never say the pointers stay clean.
+    factsText() { return panelText(elements['fulfilment-facts']); },
     openDetail() { elements['fulfilment-rows'].handlers.click({ target: { closest: () => openButton } }); },
+    openDetailAs(id) {
+      elements['fulfilment-rows'].handlers.click({
+        target: { closest: () => panelNode('button', { isRoot: false, attributes: { 'data-fulfilment-open': id } }) }
+      });
+    },
     submitDelivery() { elements['fulfilment-delivery-form'].handlers.submit({ preventDefault() {} }); },
     clickState(action) { elements[{ preparing: 'ful-preparing', shipped: 'ful-ship', delivered: 'ful-deliver', cancelled: 'ful-cancel' }[action]].handlers.click(); },
     clickErase() { elements['ful-delivery-erase'].handlers.click(); },
+    // The candidate list and the tracking editor are the two places where this panel offers the Owner something it
+    // did not read from the order row itself, so both are driven from the document rather than from the fixture.
+    candidateOptions() { return elements['ful-candidate'].children.map((node) => `${node.value}::${node.textContent}`); },
+    pickCandidate(value) {
+      elements['ful-candidate'].value = value;
+      elements['ful-candidate'].handlers.change();
+    },
+    clickTrackingSave() { elements['ful-tracking-save'].handlers.click(); },
+    jump(label) { return findJump(label); },
+    clickJump(label) {
+      const button = findJump(label);
+      if (!button) return null;
+      elements['fulfilment-facts'].handlers.click({
+        target: { closest: (selector) => (selector === 'button[data-fulfilment-jump]' ? button : null) }
+      });
+      return button;
+    },
     gateNextReads() { gateReads = true; },
     heldReads() { return held.length; },
     answerReads() {
@@ -1633,4 +1708,438 @@ test('the owner panel forces every post-write re-read past its own cache', async
   assert.equal(forced, 6, 'every write path re-reads the order on success and on failure, forced past the cache');
   assert.equal((block.match(/openFulfilmentDetail\(fulfilmentDetailId\)/g) || []).length, 0,
     'no write handler is left asking the cache for its own answer');
+});
+
+// 21. Phase F6 — the three ways this surface still could not explain itself.
+//
+// P2 could move an order but not account for one. The Owner copied a tracking code off a slip by hand and, once it
+// was wrong, had no way to fix it; the order card named a buyer, a lot and a money record as text with nothing to
+// click; and creating an order meant typing two identifiers the panel had never shown as ready or unready. Each is
+// pinned where it can actually be broken — in SQLite for what a row may say, in the Worker for what a caller may
+// learn, and in the shipped script for what the Owner may be told.
+//
+// Local evidence only, as everywhere above: no migration, no deployed database, no carrier, no message, no money.
+
+const TRACKING_FIXED = 'TRK-44-9912-88';
+const CANDIDATE_KEYS = ['customerId', 'hasOrder', 'productId', 'productTitle', 'settlementId'];
+// Written as code points rather than as the characters themselves, so that reading this file does not require seeing
+// an invisible character to know what it claims about.
+const RLO = String.fromCharCode(0x202e);
+const MARK_ONLY = String.fromCharCode(0x202e, 0x2066, 0x2069);
+
+test('the candidate list is the auction decision row itself and says what still blocks an order', async () => {
+  const api = await boot({ switches: [...CYCLE, 'order_fulfillment'] });
+  assert.deepEqual(await read(await adminCandidates(api)), { candidates: [] }, 'nothing has been auctioned yet');
+
+  // The Owner's own steps, in the Owner's own order, with no row seeded by hand.
+  assert.equal((await api.admin('/api/admin/auction/tariffs', { method: 'POST', body: { rules: tariffRules() } })).status, 201);
+  assert.equal((await api.admin('/api/admin/auction/lots/lot-1', {
+    method: 'PUT', body: { tariffId: 'tariff-fulfil-1', minimumBidToman: 10_000_000, bidIncrementToman: 500_000, reservePriceToman: 15_000_000, antiSnipeSeconds: 120 }
+  })).status, 200);
+  assert.equal((await api.admin('/api/admin/auction/lots/lot-1/open', { method: 'POST' })).status, 200);
+  const bob = await api.entered('bob');
+  assert.equal((await api.bid(bob, 20_000_000, 'lead-bob')).status, 201);
+  assert.equal((await api.admin('/api/admin/auction/lots/lot-1/close', { method: 'POST' })).status, 201);
+  assert.equal(api.db.prepare("SELECT state FROM auction_results WHERE product_id = 'lot-1'").get().state, 'awaiting_owner_decision',
+    'the fixture really did stop at a proposal');
+  assert.deepEqual(await read(await adminCandidates(api)), { candidates: [] },
+    'a lot whose winner the Owner has not confirmed offers nothing, so the panel cannot offer it either');
+
+  assert.equal((await api.admin('/api/admin/auction/lots/lot-1/decision', { method: 'POST', body: { decision: 'confirm' } })).status, 201);
+  const confirmed = (await read(await adminCandidates(api))).candidates[0];
+  assert.deepEqual(Object.keys(confirmed).sort(), CANDIDATE_KEYS);
+  assert.equal(confirmed.productId, 'lot-1');
+  assert.equal(confirmed.customerId, 'bob');
+  assert.equal(confirmed.productTitle, 'Canvas no.1', 'the name is read from the catalog row, not from a copy');
+  assert.equal(confirmed.settlementId, null, 'the final invoice does not exist yet');
+  assert.equal(confirmed.hasOrder, false);
+
+  // Invoice, then the order, then the flag that says a second order would only be a replay.
+  assert.equal((await api.admin('/api/admin/auction/lots/lot-1/settlements', { method: 'POST', body: { customerId: 'bob' } })).status, 201);
+  const withInvoice = (await read(await adminCandidates(api))).candidates[0];
+  assert.equal(typeof withInvoice.settlementId, 'string', 'the invoice pointer appears once the invoice exists');
+  assert.equal(withInvoice.hasOrder, false);
+  await openedOrder(api, 'bob');
+  const ordered = (await read(await adminCandidates(api))).candidates[0];
+  assert.equal(ordered.hasOrder, true, 'the panel can say the pair is covered before the Owner presses the button');
+  assert.equal((await read(await adminCandidates(api))).candidates.length, 1, 'one confirmed winner, one row');
+  assert.equal(orderRows(api.db).length, 1);
+});
+
+test('the candidate read crosses no amount, no fingerprint and no personal field', async () => {
+  const { api } = await ready();
+  const { id } = await openedOrder(api);
+  await adminDelivery(api, id, deliveryPayload());
+
+  const text = await adminCandidates(api).then((response) => response.text());
+  const data = JSON.parse(text);
+  assert.ok(data.candidates.length > 0, 'the fixture produced a candidate to inspect');
+  for (const candidate of data.candidates) {
+    assert.deepEqual(Object.keys(candidate).sort(), CANDIDATE_KEYS, 'the read is exactly the five pointers and nothing else');
+  }
+  const keys = [...collectKeys(data)].map((key) => key.toLowerCase());
+  for (const forbidden of ['rial', 'toman', 'amount', 'fee', 'price', 'payable', 'refundable', 'deposit',
+    'fingerprint', 'settlementmatches', 'recipient', 'phone', 'address', 'postal', 'email', 'invoice']) {
+    assert.equal(keys.some((key) => key.includes(forbidden)), false, `the candidate read must not name "${forbidden}"`);
+  }
+  // The personal record exists in the same database at the same moment. A list of winners is not where it surfaces.
+  for (const secret of [RECIPIENT, PHONE, ADDRESS, POSTAL]) assert.equal(text.includes(secret), false, `${secret} leaked`);
+  assert.equal(text.includes(TRACKING), false, 'shipping data is not part of an offer to order');
+});
+
+test('a tracking reference is correctable while the parcel is in transit and never after', async () => {
+  const { api } = await ready();
+  const { id } = await openedOrder(api);
+
+  // Before dispatch there is nothing to correct, so a second reference is never written.
+  assert.equal((await adminTracking(api, id, { trackingCode: TRACKING_FIXED })).status, 409);
+  assert.equal((await adminState(api, id, { action: 'preparing' })).status, 200);
+  assert.equal((await adminTracking(api, id, { trackingCode: TRACKING_FIXED })).status, 409);
+  assert.equal(orderRows(api.db)[0].tracking_code, null, 'a refused correction wrote nothing');
+
+  assert.equal((await adminState(api, id, { action: 'shipped', carrier: 'Tipax', trackingCode: TRACKING })).status, 200);
+  const eventsBefore = JSON.stringify(eventRows(api.db));
+  const revisionBefore = orderRows(api.db)[0].revision;
+  const auditsBefore = auditRows(api.db).length;
+
+  const corrected = await read(await adminTracking(api, id, { carrier: 'Sendel', trackingCode: TRACKING_FIXED }));
+  assert.equal(corrected.changed, true);
+  assert.equal(corrected.previous.trackingCode, TRACKING, 'the value it replaced is returned, not hidden');
+  assert.equal(corrected.previous.carrier, 'Tipax');
+  assert.equal(corrected.order.trackingCode, TRACKING_FIXED);
+  assert.equal(corrected.order.state, 'shipped', 'a correction moves no lifecycle');
+  assert.equal(JSON.stringify(eventRows(api.db)), eventsBefore,
+    'the frozen CHECK on fulfilment_events.kind lists six lifecycle verbs and has no seventh, so a correction writes no event row at all');
+  assert.equal(eventRows(api.db).find((row) => row.kind === 'order.shipped').tracking_code, TRACKING,
+    'the timeline keeps the reference exactly as it was first handed over');
+  assert.equal(orderRows(api.db)[0].tracking_code, TRACKING_FIXED, 'the order row holds the current one');
+  assert.equal(orderRows(api.db)[0].revision, revisionBefore + 1, 'one write, one revision');
+  assert.deepEqual(auditRows(api.db).slice(auditsBefore).map(({ action, entity_type, entity_id }) => ({ action, entity_type, entity_id })),
+    [{ action: 'fulfilment.tracking.update', entity_type: 'fulfilment', entity_id: id }],
+    'the act is recorded once, in the Owner-wide trail, and nowhere else');
+
+  // Saying the same thing again is not a change: nothing is written and nothing is recorded.
+  const replay = await read(await adminTracking(api, id, { carrier: 'Sendel', trackingCode: TRACKING_FIXED }));
+  assert.equal(replay.changed, false);
+  assert.equal(replay.order.revision, revisionBefore + 1, 'a no-op does not burn a revision');
+  assert.equal(auditRows(api.db).filter((row) => row.action === 'fulfilment.tracking.update').length, 1,
+    'the trail holds one line per reference that actually moved');
+
+  // Closing the order closes the window.
+  assert.equal((await adminState(api, id, { action: 'delivered' })).status, 200);
+  assert.equal((await adminTracking(api, id, { trackingCode: 'TRK-AFTER-DELIVERY' })).status, 409);
+  assert.equal(orderRows(api.db)[0].tracking_code, TRACKING_FIXED, 'a delivered parcel keeps the reference it was delivered under');
+
+  // The trail cannot hold the reference even by accident: the table has no column for anything but the id.
+  assert.deepEqual(api.db.prepare('PRAGMA table_info(audit_log)').all().map((column) => column.name),
+    ['id', 'action', 'entity_type', 'entity_id', 'created_at']);
+});
+
+test('a cancelled order has no tracking window either', async () => {
+  const { api, identity } = await ready();
+  const { id } = await closedOrder(api, identity, { action: 'cancelled' });
+  const response = await adminTracking(api, id, { trackingCode: TRACKING_FIXED });
+  assert.equal(response.status, 409);
+  assert.match(await bodyOf(response), /handed to a carrier/i);
+  assert.equal(orderRows(api.db)[0].tracking_code, null);
+  assert.equal(auditRows(api.db).filter((row) => row.action === 'fulfilment.tracking.update').length, 0);
+});
+
+test('a tracking correction validates its input before it looks at the order', async () => {
+  const { api } = await ready();
+  const { id } = await openedOrder(api);
+  for (const empty of [{}, { trackingCode: MARK_ONLY }]) {
+    const response = await adminTracking(api, id, empty);
+    assert.equal(response.status, 400, `${JSON.stringify(empty)} must not be accepted as a reference`);
+    assert.match(await bodyOf(response), /Tracking code is required/i,
+      'an absent reference and one made only of marks are the same refusal');
+  }
+  const blank = await adminTracking(api, id, { trackingCode: '   ' });
+  assert.equal(blank.status, 400, 'spaces are not a waybill number');
+  assert.match(await bodyOf(blank), /invalid length/i);
+  assert.equal((await adminTracking(api, id, { trackingCode: 'T'.repeat(81) })).status, 400);
+  assert.equal((await adminTracking(api, id, { trackingCode: 'T' })).status, 400, 'one character is not a reference');
+  assert.equal(orderRows(api.db).length, 1, 'every refusal left the table untouched');
+  assert.equal(eventRows(api.db).length, 1);
+  assert.equal(auditRows(api.db).filter((row) => row.action === 'fulfilment.tracking.update').length, 0);
+
+  // A carrier written with a bidi mark inside is stored without the mark, because the reference reaches the buyer
+  // dashboard as text and the letters are what the Owner meant.
+  assert.equal((await adminState(api, id, { action: 'preparing' })).status, 200);
+  assert.equal((await adminState(api, id, { action: 'shipped', carrier: 'Tip' + RLO + 'ax', trackingCode: TRACKING })).status, 200);
+  assert.equal(orderRows(api.db)[0].carrier, 'Tipax');
+  assert.equal(dumpStore(api.db).includes(RLO), false, 'no invisible mark survives into any column');
+
+  // A correction with no carrier means no carrier: the route replaces the pair, which is why the panel sends both.
+  const dropped = await read(await adminTracking(api, id, { trackingCode: TRACKING_FIXED }));
+  assert.equal(dropped.order.carrier, null, 'an omitted carrier is stored as none, not left over from the slip');
+  assert.equal(dropped.changed, true);
+});
+
+test('the tracking and candidate routes answer to the same gates as the rest of the surface', async () => {
+  const closed = await boot({ switches: [...CYCLE] });
+  assert.equal((await adminCandidates(closed)).status, 409, 'a closed capability is not merely an empty list');
+  assert.match(await bodyOf(await adminCandidates(closed)), /switched off in the operations panel/i);
+  assert.equal((await adminTracking(closed, 'ful-anything', { trackingCode: TRACKING })).status, 409);
+  assert.match(await bodyOf(await adminTracking(closed, 'ful-anything', { trackingCode: TRACKING })), /switched off/i);
+  assert.equal(orderRows(closed.db).length, 0, 'a refused read issued no write of its own');
+
+  const api = await boot({ switches: [...CYCLE, 'order_fulfillment'] });
+  assert.equal((await api.public('/api/admin/fulfilment/candidates')).status, 401);
+  assert.equal((await api.public('/api/admin/fulfilment/orders/ful-1/tracking', { method: 'POST', body: { trackingCode: TRACKING } })).status, 401);
+  const noCsrf = await worker.fetch(new Request(root + '/api/admin/fulfilment/orders/ful-1/tracking', {
+    method: 'POST',
+    headers: {
+      Origin: root, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.20',
+      Cookie: '__Host-zarbang_session=mock-fulfilment-admin-session'
+    }
+  }), api.env);
+  assert.equal(noCsrf.status, 403, 'correcting a reference is a state change, so the double-submit token is required');
+  const foreign = await api.admin('/api/admin/fulfilment/orders/ful-1/tracking', {
+    method: 'POST', body: { trackingCode: TRACKING }, origin: 'https://evil.example'
+  });
+  assert.equal(foreign.status, 403);
+  assert.equal((await adminTracking(api, 'ful-' + 'x'.repeat(90), { trackingCode: TRACKING })).status, 404,
+    'an id past the route pattern is not a route at all');
+  assert.equal((await adminCandidates(api)).status, 200, 'the same Owner, the same moment, the switch open');
+
+  const live = await ready();
+  const { id } = await openedOrder(live.api);
+  assert.equal((await adminTracking(live.api, 'ful-does-not-exist', { trackingCode: TRACKING })).status, 404);
+  assert.equal((await adminTracking(live.api, id, { trackingCode: TRACKING })).status, 409,
+    'an order that exists but has not left is a different answer from one that never was');
+
+  // The buyer has no correction path and no winner list: only the Owner decides what a parcel was handed to.
+  const buyer = await live.api.customer('nima');
+  assert.equal((await live.api.as(buyer)('/api/customer/fulfilment/orders/' + id + '/tracking', { method: 'POST', body: { trackingCode: TRACKING } })).status, 404,
+    'a buyer cannot rewrite the reference their parcel is tracked under');
+  assert.equal((await live.api.as(buyer)('/api/customer/fulfilment/candidates')).status, 404, 'no buyer sees who else won');
+  assert.equal((await customerOrders(live.api, buyer)).status, 200,
+    'the buyer surface itself is open, so the 404 above is the shape of the API and not a gate');
+});
+
+// 22. The same three capabilities in the shipped script, against a scripted server.
+//
+// These run admin.js in a VM the way a browser would: no Worker, no SQLite, and every answer from the fixture. What
+// they can prove that the route tests above cannot is what the Owner is actually shown, including the two things a
+// server response cannot decide — that a stale value must not survive into the next keystroke, and that a pointer
+// which cannot be followed must be reported as not followed rather than left silently dead.
+
+const PANEL_CANDIDATES = [
+  { productId: 'lot-1', productTitle: 'کتری مس', customerId: 'cust-1', settlementId: 'stl-1', hasOrder: false },
+  { productId: 'lot-2', productTitle: 'بازو', customerId: 'cust-2', settlementId: null, hasOrder: false },
+  { productId: 'lot-3', productTitle: 'شمعدان', customerId: 'cust-3', settlementId: 'stl-3', hasOrder: true }
+];
+
+test('the winner picker offers one row per confirmed winner and says what would be refused', async () => {
+  const panel = fulfilmentPanel({ state: 'created', candidates: PANEL_CANDIDATES });
+  await panel.settle();
+  await panel.settle();
+
+  const options = panel.candidateOptions();
+  assert.equal(options.length, 4, 'a blank choice plus one row per winner the auction produced');
+  assert.ok(options[0].startsWith('::'), 'the first choice writes nothing into the id fields');
+  assert.ok(options[0].includes('دستی'), 'the Owner can always type the two identifiers instead');
+  assert.equal(options[1].split('::')[0], 'lot-1|cust-1', 'the value is exactly the pair the create route takes');
+  assert.ok(options[1].includes('کتری مس'), 'the effect is named, not only numbered');
+  assert.ok(options[2].includes('فاکتور'), 'a winner with no final invoice is offered with the reason it would be refused');
+  assert.ok(options[3].includes('سفارش ساخته شده'), 'a pair already covered says so before the button is pressed');
+  assert.equal(panel.calls.candidates.length, 1, 'the list is read once per panel, not once per refresh of the orders');
+
+  panel.pickCandidate('lot-1|cust-1');
+  assert.equal(panel.value('ful-new-product'), 'lot-1');
+  assert.equal(panel.value('ful-new-customer'), 'cust-1');
+  assert.ok(panel.text('ful-candidate-note').includes('برنده تأیید شده'), 'and it is offered as ready');
+
+  panel.pickCandidate('lot-3|cust-3');
+  assert.ok(panel.text('ful-candidate-note').includes('سفارشی وجود دارد'));
+
+  panel.pickCandidate('lot-2|cust-2');
+  assert.ok(panel.text('ful-candidate-note').includes('تسویه را ببندید'),
+    'the note sends the Owner to the panel that can finish the invoice rather than to a button that will fail');
+
+  panel.pickCandidate('');
+  assert.ok(panel.text('ful-candidate-note').includes('مبلغی'), 'the blank choice repeats the rule the list obeys');
+  assert.equal(/rial|toman/i.test(panel.domText()), false, 'the winner list never speaks of money');
+  for (const secret of [RECIPIENT, PHONE, ADDRESS, POSTAL]) assert.equal(panel.domText().includes(secret), false);
+
+  const refresh = panel.el('ful-candidates-refresh');
+  refresh.handlers.click();
+  await panel.settle();
+  await panel.settle();
+  assert.equal(panel.calls.candidates.length, 2, 'the refresh button re-reads past its own cache');
+});
+
+test('a winner list that cannot be read is said out loud and leaves manual entry open', async () => {
+  const panel = fulfilmentPanel({ candidatesFail: true });
+  await panel.settle();
+  await panel.settle();
+  assert.ok(panel.text('fulfilment-status').includes('خوانده نشد'), 'the failure is reported, never shown as an empty auction');
+  assert.equal(panel.candidateOptions().length, 1);
+  assert.ok(panel.candidateOptions()[0].includes('دستی'), 'the Owner can still type the two identifiers');
+
+  const empty = fulfilmentPanel({ candidates: [] });
+  await empty.settle();
+  await empty.settle();
+  assert.ok(empty.candidateOptions()[0].includes('ثبت نشده است'),
+    'an auction that produced nothing is a different sentence from a read that failed');
+  assert.equal(empty.text('fulfilment-status').includes('خوانده نشد'), false, 'and an empty auction is not reported as a failure');
+});
+
+test('the panel reveals the tracking correction only inside the transit window', async () => {
+  const panel = fulfilmentPanel({ state: 'preparing', delivery: panelFixtureDelivery() });
+  await panel.settle();
+  await panel.settle();
+  panel.openDetail();
+  await panel.settle();
+  await panel.settle();
+
+  assert.equal(panel.el('ful-tracking-save').hidden, true, 'nothing has been handed over, so there is nothing to correct');
+  assert.ok(panel.text('ful-carrier-hint').includes('شرکت حمل و کد رهگیری'), 'the panel names the stage where the pair is written');
+
+  panel.el('ful-carrier').value = 'Tipax';
+  panel.el('ful-tracking').value = TRACKING;
+  panel.clickState('shipped');
+  for (let pass = 0; pass < 5; pass += 1) await panel.settle();
+
+  assert.equal(panel.el('ful-tracking-save').hidden, false, 'a parcel in transit has a correctable reference');
+  assert.equal(panel.el('ful-tracking-save').disabled, false);
+  assert.equal(panel.value('ful-carrier'), 'Tipax', 'both boxes hold this order’s own reference');
+  assert.equal(panel.value('ful-tracking'), TRACKING);
+  assert.ok(panel.text('ful-carrier-hint').includes('تا پیش از تأیید تحویل'),
+    'the sentence states that this is the whole window, not where one of several editors lives');
+
+  panel.el('ful-tracking').value = TRACKING_FIXED;
+  const confirmsBefore = panel.calls.confirms.length;
+  panel.clickTrackingSave();
+  assert.equal(panel.calls.confirms.length, confirmsBefore + 1, 'a reference leaving the panel is confirmed first');
+  assert.ok(panel.calls.confirms[confirmsBefore].includes('اصلاح شود'));
+  for (let pass = 0; pass < 6; pass += 1) await panel.settle();
+
+  assert.equal(panel.calls.tracking.length, 1, 'exactly one correction request leaves the handler');
+  assert.deepEqual(panel.calls.tracking[0], { trackingCode: TRACKING_FIXED, carrier: 'Tipax' },
+    'both halves of the pair are sent, because an omitted carrier means no carrier');
+  assert.equal(panel.truth.trackingCode, TRACKING_FIXED);
+  assert.equal(panel.truth.state, 'shipped', 'correcting a reference never moves the lifecycle');
+  assert.equal(panel.calls.state.length, 1, 'no state change was smuggled into the correction');
+  assert.ok(panel.text('fulfilment-detail-status').includes('دفتر رویدادهای همین سفارش'),
+    'the Owner is told where the first code still stands rather than being shown a timeline that silently omitted it');
+  assert.equal(panel.calls.detail.length, 3, 'the write is followed by a forced re-read, not a repaint');
+
+  // Repeating the same value is refused by the server as a no-op and the panel must not claim a change it did not make.
+  panel.clickTrackingSave();
+  for (let pass = 0; pass < 6; pass += 1) await panel.settle();
+  assert.ok(panel.text('fulfilment-detail-status').includes('چیزی نوشته نشد'));
+
+  panel.clickState('delivered');
+  for (let pass = 0; pass < 6; pass += 1) await panel.settle();
+  assert.equal(panel.el('ful-tracking-save').hidden, true, 'delivery closes the window');
+  assert.ok(panel.text('ful-carrier-hint').includes('قابل تغییر نیستند'));
+});
+
+test('a carrier box never keeps the reference of the order opened before it', async () => {
+  const panel = fulfilmentPanel({ state: 'shipped', carrier: 'Tipax', trackingCode: TRACKING });
+  await panel.settle();
+  await panel.settle();
+  panel.openDetail();
+  await panel.settle();
+  await panel.settle();
+  assert.equal(panel.value('ful-tracking'), TRACKING, 'the first order really did fill the boxes');
+
+  // A second order, read fresh: no carrier yet, still in preparation.
+  Object.assign(panel.truth, { orderId: 'ful-2', state: 'preparing', carrier: null, trackingCode: null, delivery: null });
+  panel.openDetailAs('ful-2');
+  await panel.settle();
+  await panel.settle();
+  await panel.settle();
+  await panel.settle();
+
+  assert.equal(panel.value('ful-tracking'), '', 'a leftover code would leave with the next state change as though typed here');
+  assert.equal(panel.value('ful-carrier'), '');
+  assert.equal(panel.el('ful-tracking-save').hidden, true);
+  assert.equal(panel.fact('وضعیت'), 'در حال آماده‌سازی', 'the card itself moved to the second order');
+});
+
+test('the order card pointers reach the panel that owns the record and copy nothing here', async () => {
+  const panel = fulfilmentPanel({ state: 'shipped', carrier: 'Tipax', trackingCode: TRACKING, delivery: panelFixtureDelivery() });
+  await panel.settle();
+  await panel.settle();
+  panel.openDetail();
+  await panel.settle();
+  await panel.settle();
+
+  const buyer = panel.jump('خریدار');
+  assert.ok(buyer, 'a buyer pointer the Owner can follow');
+  assert.equal(buyer.getAttribute('data-fulfilment-jump'), 'customer');
+  assert.equal(buyer.getAttribute('data-fulfilment-jump-id'), 'cust-1', 'the jump carries only the identifier');
+  assert.ok(buyer.textContent.includes('حساب'));
+  assert.equal(panel.jump('اثر').getAttribute('data-fulfilment-jump'), 'auction');
+  assert.equal(panel.jump('اثر').getAttribute('data-fulfilment-jump-id'), 'lot-1');
+  assert.equal(panel.jump('رکورد مالی').getAttribute('data-fulfilment-jump'), 'auction', 'the invoice is read in the auction panel, never copied here');
+  assert.equal(panel.jump('وضعیت'), null, 'a fact that is only a state carries no pointer');
+  assert.equal(panel.jump('کد رهگیری'), null, 'the reference a buyer may act on is not a link out');
+
+  for (const secret of [RECIPIENT, PHONE, ADDRESS, POSTAL]) {
+    assert.equal(panel.factsText().includes(secret), false, 'the pointer block never repeats what the form beside it holds');
+  }
+  assert.equal(/rial|toman|\d{9,}/.test(panel.factsText()), false, 'and no figure of the settlement appears either');
+
+  const before = panel.calls.detail.length;
+  panel.clickJump('خریدار');
+  await panel.settle();
+  await panel.settle();
+  // Only the fulfilment tab is mounted in this harness, so the jump must report that it could not move. A panel that
+  // said "opened" here would be teaching the Owner to trust a sentence they cannot check.
+  assert.ok(panel.text('fulfilment-detail-status').includes('جایی باز نشد'));
+  assert.equal(panel.calls.detail.length, before, 'a jump that did not happen issued no request of its own');
+
+  panel.clickJump('اثر');
+  await panel.settle();
+  await panel.settle();
+  assert.ok(panel.text('fulfilment-detail-status').includes('جایی باز نشد'));
+  assert.equal(panel.domText().includes(ADDRESS), true, 'the delivery form still shows what this order legitimately holds');
+});
+
+test('the fulfilment block still keeps money, delivery fields and inline script out of the list path', async () => {
+  const script = adminPanelSource;
+  const block = script.slice(script.indexOf('Phase P2 — order fulfilment'), script.indexOf('Read-only email outbox counts'));
+
+  const candidates = block.slice(block.indexOf('function loadFulfilmentCandidates'), block.indexOf('function applyFulfilmentCandidate'));
+  assert.ok(candidates.length > 200, 'the candidate reader was found');
+  assert.equal(/innerHTML/.test(candidates), false, 'winner rows are built as text');
+  for (const forbidden of ['amount', 'rial', 'toman', 'fee', 'price', 'BigInt']) {
+    assert.equal(new RegExp(forbidden, 'i').test(candidates), false, `the candidate reader must not speak of money: ${forbidden}`);
+  }
+  for (const field of ['recipientName', 'phone', 'address', 'ful-name', 'ful-address']) {
+    assert.equal(candidates.includes(field), false, `the candidate reader must not touch "${field}"`);
+  }
+
+  const picker = block.slice(block.indexOf('function applyFulfilmentCandidate'), block.indexOf('function initializeAdminFulfilmentPanel'));
+  assert.match(picker, /product\.value = candidate\.productId/, 'the picker writes identifiers into the two create fields');
+  assert.match(picker, /customer\.value = candidate\.customerId/);
+  assert.equal(/fetch|api\(/.test(picker), false, 'choosing a winner sends nothing; the Owner still presses the button');
+  assert.match(picker, /fulfilmentCandidateNote\(candidate\)/, 'the choice is explained, not merely copied into the fields');
+  const note = block.slice(block.indexOf('function fulfilmentCandidateNote'), block.indexOf('function renderFulfilmentCandidates'));
+  for (const flag of ['settlementId', 'hasOrder']) assert.ok(note.includes(flag), `the readiness sentence reads ${flag}`);
+  for (const field of ['recipientName', 'phone', 'address', 'postalCode']) {
+    assert.equal(note.includes(field), false, `the readiness sentence touches no delivery field: ${field}`);
+  }
+  assert.equal(/amount|price|fee/i.test(note), false, 'and it states no figure of the invoice it is waiting for');
+
+  const tracking = block.slice(block.indexOf('function saveFulfilmentTracking'), block.indexOf('function fulfilmentCandidateNote'));
+  assert.match(tracking, /window\.confirm\(/, 'a correction of a shipped reference is confirmed before it leaves');
+  assert.match(tracking, /if \(!fulfilmentDetailId \|\| fulfilmentWritePending\) return;/, 'it cannot double-fire');
+  assert.match(tracking, /\/tracking', \{ method: 'POST', body: payload \}/, 'it calls the one correction route');
+  assert.equal((tracking.match(/method: 'POST'/g) || []).length, 1, 'exactly one request leaves the handler');
+  assert.equal((tracking.match(/loadAdminFulfilment\(true\)/g) || []).length, 2, 'the panel re-reads the server on success and on failure');
+  assert.match(tracking, /openFulfilmentDetail\(order, true\)/, 'both re-reads are forced past the client cache');
+  for (const field of ['recipientName', 'address', 'phone']) {
+    assert.equal(tracking.includes(field), false, `the correction handler touches no delivery field: ${field}`);
+  }
+
+  const jumper = block.slice(block.indexOf('function jumpFulfilmentTarget'), block.indexOf('function saveFulfilmentTracking'));
+  assert.match(jumper, /if \(!openAdminTab\('customers'\)\) return false;/, 'a jump that cannot move the panel says so');
+  assert.match(jumper, /openAdminTab\('auction'\)/, 'the lot and its invoice are read in the auction panel');
+  assert.match(jumper, /Promise\.resolve\(loadAdminAuction\(\)\)\.then/, 'the lot list is waited for rather than assumed');
+  assert.equal(/recipientName|address|phone|postal|localStorage/.test(jumper), false, 'a jump copies no personal field and stores nothing');
 });

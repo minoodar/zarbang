@@ -178,7 +178,12 @@ test('a closed site reads nothing behind the gate, so no contact fact can be rec
     const rows = await sweep(env);
     assert.deepEqual(findings(rows, [...Object.values(CONTACT)]), [], 'a closed site must not answer with a contact fact');
     assert.deepEqual(findings(rows, [...Object.values(PRIVATE)]), [], 'an administrative key must never reach a public path');
-    assert.deepEqual(findings(rows, [PUBLISHED_BODY, HIDDEN_LOT]), [], 'published Terms and hidden lots stay behind the same gate');
+    // The published Terms text is the one public document a closed site does serve, and it arrives there through the
+    // owner's own publication act, not through the shop. The gate that protects the contact facts and the hidden lot
+    // is unchanged: rendering Terms reads terms_versions, never site_settings.
+    assert.deepEqual(findings(rows, [HIDDEN_LOT]), [], 'a hidden lot stays unlisted whatever the Terms gate decides');
+    assert.deepEqual([...new Set(findings(rows, [PUBLISHED_BODY]).map((hit) => hit.split(' -> ')[0]))], ['/terms/'],
+      'and the published body reaches exactly one public path');
 
     const site = await fetchPath(env, '/api/public/site');
     const payload = JSON.parse(site.text);
@@ -188,18 +193,29 @@ test('a closed site reads nothing behind the gate, so no contact fact can be rec
     assert.equal(payload.siteMode, 'coming_soon');
     assert.equal(payload.catalogOpen, false);
 
-    const gatedTable = /FROM (site_pages|products|terms_versions)\b/;
+    // Reading terms_versions while the shop is closed is the intended behaviour, not a leak: the published rules are a
+    // public document and the sweep proves the document comes from that table alone. What must stay unread on any
+    // public path is the catalogue, the content pages and every contact-settings lookup.
+    const gatedTable = /FROM (site_pages|products)\b/;
     const offenders = sql.log
       .filter((entry) => gatedTable.test(entry.sql)
         || entry.sql.includes("'phone'")
         || entry.bindings.some((value) => CONTACT_KEYS.includes(value)))
       .map((entry) => entry.sql);
     assert.deepEqual(offenders, [],
-      'a closed site issues no catalogue, content-page, Terms or contact-settings read at all — only the mode, the appearance and the editable notice copy');
+      'a closed site issues no catalogue, content-page or contact-settings read — only the mode, the appearance, the editable notice copy and the published Terms row');
 
-    for (const path of ['/terms', '/terms/', '/terms/terms.css', '/terms/terms.js', '/api/public/pages/contact', '/api/public/products']) {
+    const closedExpectations = {
+      '/terms': 302,
+      '/terms/': 200,
+      '/terms/terms.css': 200,
+      '/terms/terms.js': 200,
+      '/api/public/pages/contact': 404,
+      '/api/public/products': 200
+    };
+    for (const [path, status] of Object.entries(closedExpectations)) {
       const row = rows.find((entry) => entry.path === path);
-      assert.equal(row.status, path === '/api/public/products' ? 200 : 404, path + ' answers the closed site the same way an empty store would');
+      assert.equal(row.status, status, path + ' answers ' + status + ' on a closed site with a published Terms version');
     }
   } finally { db.close(); }
 });
@@ -220,7 +236,7 @@ test('a database left exactly as migrated serves none of its seeded contact fact
     const rows = await sweep(env);
     assert.deepEqual(pathHits(rows, seeded), [], 'a closed site does not serve the contact facts the migration itself seeded');
     const terms = rows.find((row) => row.path === '/terms/');
-    assert.equal(terms.status, 404, 'the shipped draft document, whose legal copy quotes the landline, is not a public page of a closed site');
+    assert.equal(terms.status, 404, 'the shipped draft document, whose legal copy quotes the landline, has no public path at all');
     assert.equal(terms.text.includes('draft-banner'), false, 'and no fragment of it is served');
   } finally { db.close(); }
 });
@@ -251,27 +267,25 @@ test('the open site is the only public surface carrying the four whitelisted fac
   } finally { db.close(); }
 });
 
-test('Terms needs both switches: an open site and a published version, and a bundle file is neither', async () => {
+test('Terms is public on one switch only: the owner has published a version, and a bundle file is neither', async () => {
   const { db, env } = createEnv();
   try {
-    // Switch one only: the owner published, the site is still closed.
+    // The owner published while the site stays closed: the document is reachable, because the rules a customer
+    // accepts cannot hide behind a storefront that has not opened.
     await publish(db, 'zarbang-terms-v2', PUBLISHED_BODY, PUBLISHED_BODY);
     let document = await fetchPath(env, '/terms/');
-    assert.equal(document.status, 404, 'a published version does not outrank a closed site');
-    assert.equal(document.text.includes(PUBLISHED_BODY), false);
-    assert.equal(document.headers.get('X-Robots-Tag'), 'noindex, nofollow');
-    assert.deepEqual(findings(await sweep(env), [PUBLISHED_BODY]), [], 'no public path reaches a published version while the site is closed');
+    assert.equal(document.status, 200, 'a published version is readable on a closed site');
+    assert.ok(document.text.includes(PUBLISHED_BODY));
 
-    // Switch two alone: a second store is open with no publication record, which is production's state today.
+    // No publication record: production's state today, in either mode.
     const second = createEnv({ mode: 'full_site' });
     try {
       assert.equal((await fetchPath(second.env, '/terms/')).status, 404, 'opening the shop publishes nothing by itself');
       assert.equal((await fetchPath(second.env, '/terms/terms.css')).status, 404, 'even the stylesheet waits for the publication record');
-      assert.equal((await fetchPath(second.env, '/terms/index.html')).status, 404, 'the shipped draft file is not reachable under the gate');
+      assert.equal((await fetchPath(second.env, '/terms/index.html')).status, 404, 'the shipped draft file is not reachable at all');
     } finally { second.db.close(); }
 
-    // Both switches: the mode is open and the owner has published a version.
-    await adminRequest(env, '/api/admin/site-mode', { method: 'PUT', body: { mode: 'full_site', confirm: true } });
+    // With the record present, the assets follow it and the shop mode still decides nothing.
     document = await fetchPath(env, '/terms/');
     assert.equal(document.status, 200);
     assert.equal(document.text.includes('SENTINEL-DRAFT'), false, 'the draft never becomes a fallback');

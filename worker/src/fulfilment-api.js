@@ -1,6 +1,6 @@
 import { audit } from './audit.js';
-import { advanceOrder, createOrder, eraseDelivery, listOrders, orderHistory, saveDelivery } from './fulfilment-store.js';
-import { HttpError, requireString, validateDeliveryDetails } from './validation.js';
+import { advanceOrder, createOrder, eraseDelivery, listCandidates, listOrders, orderHistory, saveDelivery, updateTracking } from './fulfilment-store.js';
+import { HttpError, requireString, validateDeliveryDetails, validateShipmentReference } from './validation.js';
 import { opsState, requireOpsEnabled } from './ops-switches.js';
 
 // HTTP surface for order fulfilment (Phase P2). Request shape, access control and audit only.
@@ -25,7 +25,9 @@ async function requireFulfilmentOpen(env) {
 
 const idField = (value, label = 'Identifier') => requireString(value, label, 1, 80);
 
-const optionalText = (value, label, max) => (value == null || value === '' ? null : requireString(value, label, 2, max));
+// Carrier, tracking reference and cancellation reason all reach a screen that is not the Owner's, so all three are
+// stripped of the marks that change how text displays before they are stored.
+const shipmentField = (value, label, max, required = false) => validateShipmentReference(value, label, { min: 2, max, required });
 
 async function readJson(request, maxBytes = 8 * 1024) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') || '')) throw new HttpError(415, 'Content-Type must be application/json');
@@ -67,9 +69,9 @@ async function applyStateChange(env, { id, body, actor }) {
     id,
     action,
     actor,
-    carrier: optionalText(body.carrier, 'Carrier', 80),
-    trackingCode: optionalText(body.trackingCode, 'Tracking code', 80),
-    cancelReason: optionalText(body.cancelReason, 'Cancellation reason', 300)
+    carrier: shipmentField(body.carrier, 'Carrier', 80),
+    trackingCode: shipmentField(body.trackingCode, 'Tracking code', 80),
+    cancelReason: shipmentField(body.cancelReason, 'Cancellation reason', 300)
   });
   await audit(env, AUDIT_BY_ACTION[action], 'fulfilment', id);
   return result;
@@ -84,6 +86,11 @@ export async function handleAdminFulfilment(request, env, url) {
     const state = url.searchParams.get('state') || '';
     if (state && !['created', 'preparing', 'shipped', 'delivered', 'cancelled'].includes(state)) throw new HttpError(400, 'Order state filter is invalid');
     return json({ orders: await listOrders(env, { state: state || null }) });
+  }
+  if (method === 'GET' && path === '/candidates') {
+    // Read from the auction's own decision row rather than from anything fulfilment keeps about winners, so the
+    // candidate list and the database rule cannot drift apart. No amount crosses this route.
+    return json({ candidates: await listCandidates(env) });
   }
   if (method === 'POST' && path === '/orders') {
     const body = await readJson(request);
@@ -124,6 +131,23 @@ export async function handleAdminFulfilment(request, env, url) {
     const id = idField(stateMatch[1], 'Order id');
     const body = await readJson(request);
     return json(await applyStateChange(env, { id, body, actor: 'owner' }));
+  }
+  // Correcting the carrier reference is its own route rather than another value on /state: nothing about the
+  // shipment's lifecycle changes here, and a write that moves an order and a write that fixes a typo should not
+  // share one audit action. The database already refuses this on a closed order.
+  const trackingMatch = path.match(/^\/orders\/([A-Za-z0-9_-]{1,80})\/tracking$/);
+  if (method === 'POST' && trackingMatch) {
+    const id = idField(trackingMatch[1], 'Order id');
+    const body = await readJson(request);
+    const result = await updateTracking(env, {
+      id,
+      carrier: shipmentField(body.carrier, 'Carrier', 80),
+      trackingCode: shipmentField(body.trackingCode, 'Tracking code', 80, true)
+    });
+    // A reference that did not change wrote nothing, so it records nothing. One line per reference that actually
+    // moved is what makes the trail usable as evidence — the same rule as the create and erasure replays.
+    if (result.changed) await audit(env, 'fulfilment.tracking.update', 'fulfilment', id);
+    return json(result);
   }
   throw new HttpError(404, 'Not found');
 }

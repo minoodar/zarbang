@@ -187,6 +187,31 @@ export async function listOrders(env, { state = null, customerId = null, limit =
   return (rows.results || []).map(shapeListItem);
 }
 
+// The winners this Owner is allowed to build an order for, read from the auction's own decision row rather than from a
+// second list of anything. Two facts decide what the panel may offer: whether that buyer's final invoice exists yet,
+// and whether an order already covers the pair — the same two rules 0017 enforces as triggers. Reporting them here
+// turns a rejected keystroke into a sentence the Owner can act on. No figure of the auction crosses this read: the sum
+// a bid was proposed for and the invoice it produced stay on the settlement record, and fulfilment must not become a
+// second place where such a number is displayed.
+const CANDIDATE_SELECT = `SELECT r.product_id, r.proposed_customer_id, p.title AS product_title,
+  (SELECT s.id FROM settlements s WHERE s.product_id = r.product_id
+    AND s.customer_id = r.proposed_customer_id AND s.final_invoice = 1) AS settlement_id,
+  (SELECT COUNT(*) FROM fulfilment_orders o WHERE o.product_id = r.product_id
+    AND o.customer_id = r.proposed_customer_id) AS order_rows
+  FROM auction_results r JOIN products p ON p.id = r.product_id
+  WHERE r.state = 'confirmed' ORDER BY r.decided_at DESC LIMIT 200`;
+
+export async function listCandidates(env) {
+  const rows = await env.DB.prepare(CANDIDATE_SELECT).all();
+  return (rows.results || []).map((row) => ({
+    productId: row.product_id,
+    productTitle: row.product_title,
+    customerId: row.proposed_customer_id,
+    settlementId: row.settlement_id || null,
+    hasOrder: Number(row.order_rows) > 0
+  }));
+}
+
 export async function orderHistory(env, { id, customerId = null, includeDelivery = false }) {
   const row = await orderById(env, { orderId: id, customerId });
   if (!row) return null;
@@ -306,6 +331,40 @@ export async function advanceOrder(env, { id, action, actor, carrier = null, tra
   const updated = await orderById(env, { orderId: row.id });
   must(updated, 500, 'The order was changed but could not be read back');
   return { order: shapeListItem(updated), previousState: row.state };
+}
+
+// Correcting the carrier reference on a parcel that has already left. The ship step is where these two values are
+// first written, but a code is copied from a slip by hand, and 0017 deliberately freezes only the *closed* states, so
+// an in-transit order is the one case where a wrong reference is still fixable rather than permanent.
+//
+// This writes no fulfilment_events row on purpose. The `kind` column is a fixed CHECK in 0017 and no later file may
+// edit an earlier one, so inventing a history kind would mean rebuilding a table that is append-only by trigger — the
+// same reason 0018 records an erasure in its own tombstone rather than in the timeline. The history keeps the
+// reference exactly as it was first handed over, this row holds the current one, and the Owner-wide audit trail carries
+// the act with its timestamp. What the panel must not do is imply the timeline shows this edit; it says where to look.
+export async function updateTracking(env, { id, carrier, trackingCode }, { now = Date.now() } = {}) {
+  const row = await orderById(env, { orderId: id });
+  must(row, 404, 'Not found');
+  must(row.state === 'shipped', 409, 'Only an order that has been handed to a carrier has a tracking reference to correct');
+  const nextCarrier = carrier == null ? null : carrier;
+  if (nextCarrier === (row.carrier || null) && trackingCode === (row.tracking_code || null)) {
+    return { order: shapeListItem(row), changed: false };
+  }
+  const statements = [env.DB.prepare(`UPDATE fulfilment_orders
+    SET carrier = ?, tracking_code = ?, updated_at = ?, revision = revision + 1 WHERE id = ?`)
+    .bind(nextCarrier, trackingCode, now, row.id)];
+  try {
+    await env.DB.batch(statements);
+  } catch (error) {
+    throw translate(error);
+  }
+  const updated = await orderById(env, { orderId: row.id });
+  must(updated, 500, 'The tracking reference was changed but could not be read back');
+  return {
+    order: shapeListItem(updated),
+    changed: true,
+    previous: { carrier: row.carrier || null, trackingCode: row.tracking_code || null }
+  };
 }
 
 export const FULFILMENT_STATES = ORDER_STATES;

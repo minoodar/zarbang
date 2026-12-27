@@ -108,7 +108,7 @@ export const CONTENT_PAGES = Object.freeze([
       section('footer', 'پاورقی صفحهٔ اصلی', [
         field('footer.how', 'پیوند چگونه کار می‌کند', { max: 60 }),
         field('footer.rules', 'پیوند قوانین', { max: 60 }),
-        field('footer.terms', 'پیوند قوانین (پیش‌نویس)', { max: 60 }),
+        field('footer.terms', 'پیوند قوانین و شرایط', { max: 60 }),
         field('footer.privacy', 'پیوند حریم خصوصی', { max: 60 }),
         field('footer.refunds', 'پیوند بازپرداخت‌ها', { max: 60 }),
         field('footer.contact', 'پیوند تماس', { max: 60 }),
@@ -146,7 +146,7 @@ export const CONTENT_PAGES = Object.freeze([
       section('shared', 'برند، خدمات و پاورقی مشترک', [
         field('service.voidGalaxy', 'پیوند Void Galaxy', { max: 60, shared: true }),
         field('service.chromeExtension', 'پیوند افزونهٔ Chrome', { max: 60, shared: true }),
-        field('terms.link', 'پیوند قوانین (پیش‌نویس)', { max: 60, shared: true }),
+        field('terms.link', 'پیوند قوانین و شرایط', { max: 60, shared: true }),
         field('footer.admin', 'پیوند دسترسی مدیر', { max: 60, shared: true }),
         field('footer.note', 'یک‌خط پاورقی', { max: 160, shared: true })
       ]),

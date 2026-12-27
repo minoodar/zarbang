@@ -5,8 +5,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { FEE_ENGINE_VERSION } from '../worker/src/auction-fees.js';
 import {
-  auctionSnapshot, closeAndPropose, configureLotAuction, decideAuction, joinAuction, leaderBid,
-  placeBid, publishTariff, reconcileParticipant, recordAuctionPayment, recordRefund, settleParticipant
+  auctionSnapshot, beginPaymentAttempt, closeAndPropose, configureLotAuction, decideAuction, joinAuction, leaderBid,
+  placeBid, publishTariff, paymentAttempts, reconcileParticipant, recordAuctionPayment, recordRefund,
+  resolvePaymentAttempt, settleParticipant
 } from '../worker/src/auction-store.js';
 
 // The auction cycle end to end against a real SQLite database: a tariff is published and pinned at join time,
@@ -259,8 +260,10 @@ test('refunds are bounded by the deposit held and an entry fee cannot be returne
 });
 
 // The rules above belong to the schema, so the store attempts the write and translates the rejection. Without
-// that translation a replayed key or a second verdict reaches the admin panel as a 500, indistinguishable from a
-// crashed build, and the operator cannot tell whether the money moved.
+// that translation a key reused for a different payment, or a second verdict, reaches the admin panel as a 500,
+// indistinguishable from a crashed build, and the operator cannot tell whether the money moved. A key that names the
+// very payment it already booked is the one rejection that is not a conflict: it answers with that payment, because
+// "failed" is what tells an Owner to try again.
 test('a rejected money write answers 409 in the schema wording instead of 500', async () => {
   const { db, env } = await harness();
   await enter(env, 'bob');
@@ -273,9 +276,9 @@ test('a rejected money write answers 409 in the schema wording instead of 500', 
   assert.match(String(secondVerdict.message), /owner decision is final/i, 'the wording stays the schema\'s own');
 
   await recordRefund(env, { productId: 'lot-1', customerId: 'bob', amountToman: 1_000_000, idempotencyKey: 'rf-a' }, { now: START + 4 });
-  const replayed = await asError(() => recordRefund(env, { productId: 'lot-1', customerId: 'bob', amountToman: 1_000_000, idempotencyKey: 'rf-a' }, { now: START + 5 }));
-  assert.equal(replayed?.status, 409, 'a replayed key is refused, not double-paid');
-  assert.match(String(replayed.message), /idempotency key was already used/i);
+  const replayed = await recordRefund(env, { productId: 'lot-1', customerId: 'bob', amountToman: 1_000_000, idempotencyKey: 'rf-a' }, { now: START + 5 });
+  assert.equal(replayed.replayed, true, 'a replayed refund answers with the row the ledger already holds rather than a conflict that invites a new key');
+  assert.equal(replayed.refundedToman, 1_000_000, 'and names the amount that actually went out');
 
   await recordRefund(env, { productId: 'lot-1', customerId: 'bob', amountToman: 1_000_000, idempotencyKey: 'rf-b' }, { now: START + 6 });
   const overBound = await asError(() => recordRefund(env, { productId: 'lot-1', customerId: 'bob', amountToman: 1, idempotencyKey: 'rf-c' }, { now: START + 7 }));
@@ -283,8 +286,8 @@ test('a rejected money write answers 409 in the schema wording instead of 500', 
   assert.match(String(overBound.message), /cannot be refunded beyond the amount held/i);
 
   const captureReplay = await asError(() => recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'buyer', amountToman: 10_000, idempotencyKey: 'rf-b' }, { now: START + 8 }));
-  assert.equal(captureReplay?.status, 409, 'a replayed capture key is refused too');
-  assert.match(String(captureReplay.message), /idempotency key was already used/i);
+  assert.equal(captureReplay?.status, 409, 'one key naming a second, different payment is still refused');
+  assert.match(String(captureReplay.message), /different recorded payment/i);
 
   const refunds = db.prepare("SELECT COUNT(*) AS c FROM settlement_ledger WHERE direction = 'refund'").get();
   assert.equal(refunds.c, 2, 'the three rejected writes added no ledger row');
@@ -312,10 +315,14 @@ test('reconciliation reads the ledger against the stored settlement and refuses 
   const caught = await reconcileParticipant(env, { productId: 'lot-1', customerId: 'bob' });
   assert.equal(caught.balanced, false);
   assert.ok(caught.issues.some((issue) => issue.code === 'OVERPAYMENT'));
-  const duplicate = await asError(() => recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'buyer', amountToman: 1, idempotencyKey: 'inv-1' }, { now: START + 6 }));
-  assert.equal(duplicate?.status, 409, 'a replayed idempotency key must not double-book');
-  assert.match(String(duplicate.message), /idempotency key was already used/i, 'and it must read as a conflict, not as a server failure');
+  const duplicate = await recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'buyer', amountToman: 1, idempotencyKey: 'inv-1' }, { now: START + 6 });
+  assert.equal(duplicate.replayed, true, 'a replayed idempotency key answers with the payment that already exists, not a failure that invites a second key');
+  assert.equal(duplicate.amountToman, 18_300_000, 'and reports the amount that was booked, not the amount the retry claimed');
   assert.equal(db.prepare('SELECT COUNT(*) AS c FROM settlement_ledger').get().c, 4, 'the replayed key added no ledger row');
+  const misused = await asError(() => recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'entry', amountToman: 1, idempotencyKey: 'inv-1' }, { now: START + 7 }));
+  assert.equal(misused?.status, 409, 'the same key naming a different payment is still a conflict');
+  assert.match(String(misused.message), /different recorded payment/i, 'and it says so rather than pretending nothing happened');
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM settlement_ledger').get().c, 4, 'and it writes nothing either');
   db.prepare(`INSERT INTO settlements(id, product_id, customer_id, participation_id, tariff_id, engine_version, stage, inputs_json, record_json, record_fingerprint, buyer_payable_rial, refundable_rial, seller_net_rial, final_invoice, created_at)
     VALUES ('set-forged', 'lot-1', 'bob', (SELECT id FROM auction_participation WHERE customer_id = 'bob'), 'tariff-2026-1', ?, 'confirmed',
       '{"outcome":{"stage":"confirmed","hammerPriceRial":200000000,"ownerDecisionAt":"2023-11-15T06:13:23.004Z"},"paid":{"entryFeeRial":5000000,"depositRial":20000000,"buyerRial":19300000},"discount":null}',
@@ -423,4 +430,111 @@ test('a partially credited deposit leaves exactly the remainder refundable', asy
   assert.equal((await env.DB.prepare("SELECT deposit_status FROM auction_participation WHERE customer_id = 'bob'").first()).deposit_status, 'refunded');
   const clean = await reconcileParticipant(env, { productId: 'lot-1', customerId: 'bob' });
   assert.equal(clean.balanced, true, String(clean.issues.map((issue) => issue.code)));
+});
+
+// The "ناموفق" half of the money cycle: an attempt is the record that money was asked for. What has to hold is that it
+// never writes to the ledger, that it is the only writer of 'capture_pending', and that it closes exactly once.
+const attemptState = async (env, attemptId) => env.DB.prepare('SELECT state, failure_reason, resolved_at FROM auction_payment_attempts WHERE id = ?').bind(attemptId).first();
+const depositState = async (env, customerId) => (await env.DB.prepare('SELECT deposit_status FROM auction_participation WHERE customer_id = ?').bind(customerId).first()).deposit_status;
+const ledgerCount = async (env, customerId) => Number((await env.DB.prepare('SELECT COUNT(*) AS n FROM settlement_ledger WHERE customer_id = ?').bind(customerId).first()).n);
+
+test('a deposit attempt opens capture_pending, books no money, and closes once', async () => {
+  const { env } = await harness();
+  await joinAuction(env, { productId: 'lot-1', customerId: 'alice' }, { now: START });
+  const begun = await beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'alice', kind: 'deposit', amountToman: 2_000_000, provider: 'sim', idempotencyKey: 'att-dep-alice' }, { now: START });
+  assert.equal(begun.replayed, false);
+  assert.equal(begun.state, 'pending');
+  assert.equal(begun.amountToman, 2_000_000, 'the attempt echoes the amount it was opened with, in toman');
+  assert.match(begun.attemptId, /^att-/);
+  assert.equal(await depositState(env, 'alice'), 'capture_pending', 'the lot says money is being collected, not held');
+  assert.equal(await ledgerCount(env, 'alice'), 0, 'an attempt writes nothing to the money ledger');
+  assert.equal((await env.DB.prepare('SELECT deposit_rial FROM auction_participation WHERE customer_id = ?').bind('alice').first()).deposit_rial, 0);
+
+  // A retry of the same request reads the attempt back instead of opening a second collection of the same money.
+  const again = await beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'alice', kind: 'deposit', amountToman: 2_000_000, idempotencyKey: 'att-dep-alice' }, { now: START + 1 });
+  assert.equal(again.replayed, true);
+  assert.equal(again.attemptId, begun.attemptId, 'a replayed key answers with the attempt that exists');
+  assert.equal(Number((await env.DB.prepare('SELECT COUNT(*) AS n FROM auction_payment_attempts').first()).n), 1);
+
+  // A different key cannot open a second live collection for the same money — that is the shape of a double charge.
+  const second = await asError(() => beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'alice', kind: 'deposit', amountToman: 2_000_000, idempotencyKey: 'att-dep-again' }, { now: START + 2 }));
+  assert.equal(second?.status, 409, 'a live attempt blocks another one, not just a duplicate key');
+  assert.match(second.message, /already open/i);
+
+  const failed = await resolvePaymentAttempt(env, { attemptId: begun.attemptId, outcome: 'failed', reason: 'درگاه پاسخ نداد' }, { now: START + 3 });
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.failureReason, 'درگاه پاسخ نداد');
+  assert.equal(await depositState(env, 'alice'), 'none', 'a failed collection leaves nothing owed as pending');
+  assert.equal(await ledgerCount(env, 'alice'), 0, 'and still books no money');
+  const reopen = await asError(() => resolvePaymentAttempt(env, { attemptId: begun.attemptId, outcome: 'abandoned' }, { now: START + 4 }));
+  assert.equal(reopen?.status, 409, 'a resolved attempt is final');
+  const retry = await beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'alice', kind: 'deposit', amountToman: 2_000_000, idempotencyKey: 'att-dep-retry' }, { now: START + 5 });
+  assert.equal(retry.replayed, false, 'after the failure, a fresh attempt is allowed');
+  const succeed = await recordAuctionPayment(env, { productId: 'lot-1', customerId: 'alice', kind: 'deposit', amountToman: 2_000_000, idempotencyKey: 'att-dep-retry' }, { now: START + 6 });
+  assert.equal(succeed.recorded, true);
+  assert.equal((await attemptState(env, retry.attemptId)).state, 'succeeded', 'the capture that names the same key closes its attempt');
+  assert.equal(await depositState(env, 'alice'), 'held', 'and the deposit becomes money held, not money requested');
+});
+
+test('an attempt cannot invent money, and a capture of another amount leaves it open', async () => {
+  const { env } = await harness();
+  await joinAuction(env, { productId: 'lot-1', customerId: 'bob' }, { now: START });
+  const tooMuch = await asError(() => beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'bob', kind: 'deposit', amountToman: 2_000_001, idempotencyKey: 'att-over' }, { now: START }));
+  assert.equal(tooMuch?.status, 409, 'the pinned tariff bounds an attempt exactly as it bounds a capture');
+  const wrongKind = await asError(() => beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'bob', kind: 'shipping', amountToman: 10, idempotencyKey: 'att-kind' }, { now: START }));
+  assert.equal(wrongKind?.status, 400);
+  const noInvoice = await asError(() => beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'bob', kind: 'buyer', amountToman: 1_000, idempotencyKey: 'att-buyer' }, { now: START }));
+  assert.equal(noInvoice?.status, 409, 'there is no final invoice to collect before the Owner decides');
+  assert.equal(await depositState(env, 'bob'), 'none', 'every refusal above left the lot untouched');
+
+  const begun = await beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'bob', kind: 'entry', amountToman: 500_000, idempotencyKey: 'att-entry-bob' }, { now: START });
+  // Part-paying is legitimate, and must not relabel the attempt as if the whole amount had arrived.
+  await recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'entry', amountToman: 300_000, idempotencyKey: 'att-entry-bob' }, { now: START + 1 });
+  assert.equal((await attemptState(env, begun.attemptId)).state, 'pending', 'a capture of a different amount is a different collection');
+  const cannotClaim = await asError(() => resolvePaymentAttempt(env, { attemptId: begun.attemptId, outcome: 'succeeded' }, { now: START + 2 }));
+  assert.equal(cannotClaim?.status, 400, 'success is not an act of will in the panel; it comes from the ledger');
+  const overPaid = await asError(() => recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'entry', amountToman: 500_000, idempotencyKey: 'att-entry-bob-2' }, { now: START + 3 }));
+  assert.equal(overPaid?.status, 409, 'and the tariff still bounds the total');
+
+  const abandoned = await resolvePaymentAttempt(env, { attemptId: begun.attemptId, outcome: 'abandoned' }, { now: START + 4 });
+  assert.equal(abandoned.state, 'abandoned');
+  assert.equal(abandoned.failureReason, null, 'an abandoned attempt invents no reason');
+});
+
+test('two live attempts close capture_pending only when the last deposit one is resolved', async () => {
+  const { env } = await harness();
+  await joinAuction(env, { productId: 'lot-1', customerId: 'alice' }, { now: START });
+  const deposit = await beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'alice', kind: 'deposit', amountToman: 2_000_000, idempotencyKey: 'att-a' }, { now: START });
+  // An entry attempt may live beside a deposit attempt: they are different money.
+  const entry = await beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'alice', kind: 'entry', amountToman: 500_000, idempotencyKey: 'att-b' }, { now: START });
+  assert.equal(await depositState(env, 'alice'), 'capture_pending');
+  await resolvePaymentAttempt(env, { attemptId: entry.attemptId, outcome: 'abandoned' }, { now: START + 1 });
+  assert.equal(await depositState(env, 'alice'), 'capture_pending', 'closing an unrelated attempt keeps the collection visible');
+  await resolvePaymentAttempt(env, { attemptId: deposit.attemptId, outcome: 'failed', reason: 'کارت رد شد' }, { now: START + 2 });
+  assert.equal(await depositState(env, 'alice'), 'none', 'the last open deposit attempt returns the lot to unpaid');
+  const held = await recordAuctionPayment(env, { productId: 'lot-1', customerId: 'alice', kind: 'deposit', amountToman: 2_000_000, idempotencyKey: 'dep-direct' }, { now: START + 3 });
+  assert.equal(held.recorded, true);
+  const late = await asError(() => beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'alice', kind: 'deposit', amountToman: 2_000_000, idempotencyKey: 'att-late' }, { now: START + 4 }));
+  assert.equal(late?.status, 409, 'a deposit already in hand needs no new collection');
+  assert.equal(await depositState(env, 'alice'), 'held', 'and the refusal does not demote it');
+});
+
+test('a buyer attempt is bounded by the final invoice the engine issued', async () => {
+  const { env } = await harness();
+  await enter(env, 'bob');
+  await placeBid(env, { productId: 'lot-1', customerId: 'bob', amountToman: HAMMER_TOMAN }, { now: START });
+  await closeAndPropose(env, { productId: 'lot-1' }, { now: START + 1 });
+  await decideAuction(env, { productId: 'lot-1', decision: 'confirm' }, { now: START + 2 });
+  const settlement = await settleParticipant(env, { productId: 'lot-1', customerId: 'bob' }, { now: START + 3 });
+  const payableToman = Number(settlement.buyerPayableRial / 10n);
+  assert.ok(payableToman > 0, 'the invoice is what a buyer attempt collects against');
+  const over = await asError(() => beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'bob', kind: 'buyer', amountToman: payableToman + 1, idempotencyKey: 'att-buyer-over' }, { now: START + 4 }));
+  assert.equal(over?.status, 409, 'an attempt may not ask for more than the invoice');
+  const begun = await beginPaymentAttempt(env, { productId: 'lot-1', customerId: 'bob', kind: 'buyer', amountToman: payableToman, idempotencyKey: 'att-buyer' }, { now: START + 5 });
+  assert.equal(begun.state, 'pending');
+  const attempts = await paymentAttempts(env, { productId: 'lot-1', customerId: 'bob' });
+  assert.deepEqual(attempts.map((row) => [row.kind, row.state, row.amountToman]), [['buyer', 'pending', payableToman]]);
+  await recordAuctionPayment(env, { productId: 'lot-1', customerId: 'bob', kind: 'buyer', amountToman: payableToman, idempotencyKey: 'att-buyer' }, { now: START + 6 });
+  assert.equal((await attemptState(env, begun.attemptId)).state, 'succeeded');
+  assert.equal(await depositState(env, 'bob'), 'credited', 'collecting the invoice leaves the credited deposit as the settlement applied it');
 });

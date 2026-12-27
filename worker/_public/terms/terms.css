@@ -212,6 +212,9 @@ a { color: inherit; }
 .lang-tab.is-selected { color: var(--gold); border-block-end-color: var(--gold); }
 
 .lang-panel { padding-block: 6px 4px; }
+// A legal document quotes contracts, URLs and hashes, and one unbreakable token must not be able to push the page
+// sideways or clip its own text. Break-word only fires when a word genuinely exceeds the line box.
+.lang-panel p, .lang-panel h2 { overflow-wrap: break-word; }
 .lang-panel[dir="rtl"] { text-align: start; }
 .panel-note {
   display: flex;

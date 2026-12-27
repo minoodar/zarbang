@@ -29,12 +29,21 @@ export function validateTermsAcceptance(value) {
 // which ordinary Persian text renders wrongly, and U+200D ZWJ, used for cursive joining and emoji sequences.
 // Length is counted in code points so astral characters are not halved.
 export const CUSTOMER_DISPLAY_NAME_MAX = 50;
-const DISPLAY_NAME_STRIP = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu;
+// The invisible-formatting class every single-line Owner or customer string is cleaned with. Kept in one place because
+// a field that forgets one of these ranges accepts a string that reorders or spoofs what the panel renders, and a
+// second copy of the list is how a field starts forgetting one. ZWNJ and ZWJ are deliberately absent so Persian text
+// survives; newlines are present because a single-line field has no business carrying one.
+const SINGLE_LINE_INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu;
+
+/** NFC-normalise and remove the formatting marks a string can carry from a paste, without touching visible text. */
+export function stripInvisibleFormatting(value) {
+  return String(value).normalize('NFC').replace(SINGLE_LINE_INVISIBLE, '');
+}
 
 export function validateCustomerDisplayName(value) {
   if (value == null || value === '') return null;
   if (typeof value !== 'string') throw new HttpError(400, 'Display name must be text');
-  const clean = value.normalize('NFC').replace(DISPLAY_NAME_STRIP, '').trim();
+  const clean = stripInvisibleFormatting(value).trim();
   if (clean === '') return null;
   if (Array.from(clean).length > CUSTOMER_DISPLAY_NAME_MAX) throw new HttpError(400, 'Display name is too long');
   return clean;
@@ -329,7 +338,7 @@ export function validateEntry(input) {
   return { fullName, phone, contactMethod, postalAddress, postalCode, productSlug };
 }
 
-// The same characters DISPLAY_NAME_STRIP removes, with U+0009 and U+000A kept: a delivery address is a multiline
+// The same characters SINGLE_LINE_INVISIBLE removes, with U+0009 and U+000A kept: a delivery address is a multiline
 // textarea and its line breaks are part of the address, so this cannot reuse the display-name pattern directly.
 const DELIVERY_STRIP = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu;
 
@@ -338,7 +347,7 @@ const DELIVERY_STRIP = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00
 // sit between two visible characters so the stored text and the rendered text disagree. They are stripped rather than
 // rejected because pasted contact details pick them up from chat apps routinely, and refusing the paste would only
 // teach the buyer to retype the address and lose the invisible mark they cannot see. U+200C ZWNJ and U+200D ZWJ are
-// deliberately not in this pattern, exactly as in DISPLAY_NAME_STRIP: they are ordinary Persian and emoji joining, not
+// deliberately not in this pattern, exactly as in SINGLE_LINE_INVISIBLE: they are ordinary Persian and emoji joining, not
 // formatting that misrepresents what is on screen.
 function cleanDeliveryText(value) {
   return typeof value === 'string' ? value.normalize('NFC').replace(DELIVERY_STRIP, '') : value;
@@ -349,6 +358,20 @@ function cleanDeliveryText(value) {
 // international one because the buyer types their own contact here, and every field is optional except the three a
 // courier cannot deliver without. Unknown keys are refused so a client cannot park extra personal data that no
 // column exists for.
+// A carrier name and a tracking code are copied by hand from a courier slip, and both are then shown to a real
+// person: the buyer's own order card renders them exactly as stored. The marks that can make an address display as
+// something else make a reference unusable in the same way, so the delivery strip runs before the length check here
+// too. A value that turns out to be nothing but invisible marks is refused when it is required and dropped when it is
+// optional, which is the same rule the delivery fields already follow.
+export function validateShipmentReference(value, label, { min = 2, max = 80, required = false } = {}) {
+  const text = cleanDeliveryText(value);
+  if (text == null || text === '') {
+    if (required) throw new HttpError(400, `${label} is required`);
+    return null;
+  }
+  return requireString(text, label, min, max);
+}
+
 export function validateDeliveryDetails(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Delivery details must be an object');
   const allowed = ['recipientName', 'phone', 'address', 'postalCode', 'city', 'note'];

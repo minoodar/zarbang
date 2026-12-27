@@ -18,6 +18,9 @@
   var adminAuctionPublishPending = false;
   var adminAuctionLotPending = false;
   var adminAuctionActionPending = false;
+  // Which artwork the four money fields of the lot form currently describe. A save is only accepted while this
+  // matches the selected lot, because what those fields hold is exactly what gets written.
+  var adminAuctionConfigKey = '';
   var AUCTION_STATE_LABELS = {
     draft: 'پیش‌نویس', scheduled: 'زمان‌بندی‌شده', open: 'باز', closed: 'بسته‌شده',
     awaiting_owner_decision: 'در انتظار تصمیم مالک', confirmed: 'تأییدشده', rejected: 'ردشده',
@@ -32,6 +35,9 @@
   var AUCTION_BID_LABELS = { active: 'پیشرو', outbid: 'قبز شده', withdrawn: 'پس‌گرفته', void: 'بی‌اثر' };
   var AUCTION_LEDGER_KINDS = { entry: 'هزینهٔ ورود', deposit: 'بیعانه', buyer: 'ماندهٔ خریدار' };
   var AUCTION_LEDGER_DIRECTIONS = { capture: 'دریافت', refund: 'بازپرداخت' };
+  // An attempt is the record that money was asked for, not that it arrived; only the ledger holds what arrived.
+  var AUCTION_ATTEMPT_LABELS = { pending: 'در جریان', succeeded: 'با دریافت بسته شد', failed: 'ناموفق', abandoned: 'واگذارشده' };
+  var AUCTION_ATTEMPT_CLASSES = { pending: 'decision', succeeded: 'open', failed: 'failed', abandoned: 'settled' };
   var AUCTION_STAGE_LABELS = {
     'pre-entry': 'پیش از ورود', open: 'در جریان مزایده', proposed: 'برندهٔ پیشنهادی، در انتظار تصمیم',
     confirmed: 'تأییدشده', 'not-winner': 'برنده نیست', rejected: 'پیشنهاد رد شده', cancelled: 'مزایده لغو شده',
@@ -242,6 +248,43 @@
       Boolean(snapshot.awaitingOwnerDecision));
   }
 
+  var AUCTION_LOT_CONFIG_FIELDS = ['auction-minimum-bid', 'auction-increment', 'auction-reserve', 'auction-anti-snipe'];
+
+  // The lot form and the artwork it will be saved onto are one fact. Emptying the fields is what makes a later save
+  // refuse rather than carry another lot's floor, step, reserve or anti-snipe window across.
+  function clearAdminAuctionLotConfig() { return;
+    adminAuctionConfigKey = '';
+    AUCTION_LOT_CONFIG_FIELDS.forEach(function (id) {
+      var field = auctionEl(id);
+      if (field) field.value = '';
+    });
+  }
+
+  function paintAdminAuctionLotConfig(productId, snapshot) { return;
+    var row = snapshot && typeof snapshot === 'object' ? snapshot : null;
+    if (!row) {
+      clearAdminAuctionLotConfig();
+      return;
+    }
+    var stored = {
+      'auction-minimum-bid': row.minimumBidToman,
+      'auction-increment': row.bidIncrementToman,
+      'auction-reserve': row.reservePriceToman,
+      'auction-anti-snipe': row.antiSnipeSeconds
+    };
+    AUCTION_LOT_CONFIG_FIELDS.forEach(function (id) {
+      var field = auctionEl(id);
+      if (!field) return;
+      var value = stored[id];
+      field.value = value == null || value === '' ? '' : String(value);
+    });
+    var tariff = auctionEl('auction-lot-tariff');
+    // A retired or absent ruleset is not in the option list, and a real select then holds nothing: the save refuses
+    // an empty tariff, so an unattached lot cannot be silently re-attached to a version the Owner has retired.
+    if (tariff) tariff.value = String(row.tariffId || '');
+    adminAuctionConfigKey = productId;
+  }
+
   function renderAuctionParticipants(rows) {
     var body = auctionEl('auction-participant-rows');
     var wrap = auctionEl('auction-participants-wrap');
@@ -253,8 +296,13 @@
       if (!row || typeof row !== 'object') return;
       var tr = document.createElement('tr');
       auctionAppend(tr, 'td', null, String(row.customerId == null ? '—' : row.customerId));
-      // Participant emails are data: they reach the document only as text, never as markup.
-      auctionAppend(tr, 'td', 'auction-num', String(row.email || '—'));
+      // The list carries a masked address: enough to tell two people apart, not enough to copy out of the panel.
+      // The whole value is fetched per participant, on a deliberate click, and lands in this cell and nowhere else —
+      // no storage, no re-render keeps it.
+      var contactCell = auctionAppend(tr, 'td', 'auction-num', String(row.emailMasked || '—'));
+      var reveal = auctionActionButton('small-action', 'نمایش نشانی', 'reveal', null, row.customerId);
+      reveal.setAttribute('aria-label', 'نمایش نشانی رایانامهٔ مشتری ' + String(row.customerId));
+      contactCell.appendChild(reveal);
       auctionAppend(tr, 'td', 'auction-num', String(row.tariffId || '—'));
       var statusCell = document.createElement('td');
       auctionPill(statusCell, AUCTION_PARTICIPATION_LABELS, String(row.status || ''), {});
@@ -273,6 +321,35 @@
       actions.appendChild(auctionActionButton('small-action', 'انتخاب برای تسویه', 'pick', null, row.customerId));
       tr.appendChild(actionCell);
       body.appendChild(tr);
+    });
+  }
+
+  // The address is fetched for one participant at a time and written into the cell it belongs to. Nothing caches it:
+  // a refresh repaints from the masked list, so a revealed value cannot outlive the row it was revealed in, and the
+  // server records the request without being able to record the address itself.
+  function revealAdminAuctionParticipantEmail(button) {
+    var customerId = auctionSafeId(button.dataset.auctionCustomer || '');
+    var productId = auctionSelectedLot();
+    if (!customerId || !productId) { setAuctionStatus('مشتری یا اثر انتخابی برای نمایش نشانی معتبر نیست.', true); return; }
+    if (typeof window.confirm === 'function' && !window.confirm(
+      'نشانی رایانامهٔ این مشتری نمایش داده شود؟ این درخواست در سوابق پنل ثبت می‌شود.'
+    )) return;
+    button.disabled = true;
+    adminSessionReady.then(function () {
+      return api('/api/admin/auction/lots/' + encodeURIComponent(productId) + '/participants/'
+        + encodeURIComponent(customerId) + '/reveal-email', { method: 'POST', body: { confirm: true } });
+    }).then(function (data) {
+      var contact = data && data.contact ? data.contact : null;
+      if (!contact || !contact.email) throw new Error('پاسخ نمایش نشانی معتبر نیست.');
+      var cell = button.parentNode;
+      if (cell) {
+        clearAuctionNode(cell);
+        auctionAppend(cell, 'span', null, String(contact.email));
+      }
+      setAuctionStatus('نشانی مشتری ' + customerId + ' نمایش داده شد و این درخواست در سوابق ثبت شد.', false);
+    }, function (error) {
+      button.disabled = false;
+      setAuctionStatus(error.message || 'نمایش نشانی انجام نشد.', true);
     });
   }
 
@@ -324,6 +401,51 @@
     });
   }
 
+  // A resolved attempt keeps the reason the Owner wrote and shows no control; a pending one carries its own reason
+  // field and its two closing actions in the same row, so a reason can never be attached to the wrong attempt.
+  function renderAuctionAttempts(rows) {
+    var body = auctionEl('auction-attempt-rows');
+    var wrap = auctionEl('auction-attempts-wrap');
+    if (!body || !wrap) return;
+    clearAuctionNode(body);
+    var list = Array.isArray(rows) ? rows : [];
+    wrap.hidden = list.length === 0;
+    list.forEach(function (row) {
+      if (!row || typeof row !== 'object') return;
+      var tr = document.createElement('tr');
+      auctionAppend(tr, 'td', 'auction-num', auctionUtc(row.startedAt));
+      auctionAppend(tr, 'td', null, String(row.customerId == null ? '—' : row.customerId));
+      auctionAppend(tr, 'td', null, AUCTION_LEDGER_KINDS[row.kind] || String(row.kind || 'نامشخص'));
+      var stateCell = auctionAppend(tr, 'td', null, null);
+      auctionPill(stateCell, AUCTION_ATTEMPT_LABELS, String(row.state || ''), AUCTION_ATTEMPT_CLASSES);
+      if (row.failureReason) auctionAppend(stateCell, 'small', 'auction-muted', ' ' + String(row.failureReason));
+      var amount = auctionAppend(tr, 'td', 'auction-num', null);
+      amount.textContent = auctionToman(row.amountToman);
+      var labels = [row.provider ? String(row.provider) : '', row.providerReference ? String(row.providerReference) : '']
+        .filter(Boolean).join(' — ');
+      auctionAppend(tr, 'td', 'auction-num', labels || '—');
+      var actionCell = auctionAppend(tr, 'td', null, null);
+      if (row.state === 'pending') {
+        var actions = auctionAppend(actionCell, 'div', 'row-actions');
+        var reason = document.createElement('input');
+        reason.type = 'text';
+        reason.maxLength = 200;
+        reason.placeholder = 'دلیل ناموفق شدن';
+        reason.setAttribute('aria-label', 'دلیل ناموفق بودن این تلاش دریافت');
+        actions.appendChild(reason);
+        var fail = auctionActionButton('small-action danger', 'ناموفق', 'attempt-fail', null, null);
+        fail.dataset.auctionAttempt = String(row.attemptId || '');
+        var abandon = auctionActionButton('small-action', 'واگذشت', 'attempt-abandon', null, null);
+        abandon.dataset.auctionAttempt = String(row.attemptId || '');
+        actions.appendChild(fail);
+        actions.appendChild(abandon);
+      } else {
+        auctionAppend(actionCell, 'span', 'auction-muted', row.resolvedAt ? auctionUtc(row.resolvedAt) : 'بسته شده');
+      }
+      body.appendChild(tr);
+    });
+  }
+
   function fillAuctionSelect(select, values, selected, placeholder) {
     if (!select) return;
     while (select.options.length > 0) select.remove(select.options.length - 1);
@@ -358,7 +480,7 @@
     var lotData = adminAuctionLotCache;
     var customers = lotData && Array.isArray(lotData.participants) ? lotData.participants : [];
     fillAuctionSelect(customerSelect, customers.map(function (row) {
-      return { value: String(row.customerId), label: String(row.displayName || row.email || row.customerId) + ' — ' + String(row.customerId) };
+      return { value: String(row.customerId), label: String(row.displayName || row.emailMasked || row.customerId) + ' — ' + String(row.customerId) };
     }), customerSelect && customerSelect.value, '—');
   }
 
@@ -435,7 +557,9 @@
       renderAuctionParticipants([]);
       renderAuctionBids([]);
       renderAuctionLedger([]);
+      renderAuctionAttempts([]);
       refreshAuctionLotSelectors();
+      clearAdminAuctionLotConfig();
       setAuctionStatus('برای دیدن شرکت‌کنندگان و پیشنهادها، یک اثر را انتخاب کنید.', false);
       return Promise.resolve();
     }
@@ -444,24 +568,32 @@
       renderAuctionParticipants(adminAuctionLotCache.participants);
       renderAuctionBids(adminAuctionLotCache.bids);
       renderAuctionLedger(adminAuctionLotCache.ledger);
+      renderAuctionAttempts(adminAuctionLotCache.attempts);
       refreshAuctionLotSelectors();
+      paintAdminAuctionLotConfig(productId, adminAuctionLotCache.snapshot);
       return Promise.resolve(adminAuctionLotCache);
     }
     if (adminAuctionLotRequest && adminAuctionLotKey === productId) return adminAuctionLotRequest;
     adminAuctionLotKey = productId;
     adminAuctionLotCache = null;
+    clearAdminAuctionLotConfig();
     auctionAppend(facts, 'p', 'auction-muted', 'در حال دریافت وضعیت اثر…');
     var endpoint = '/api/admin/auction/lots/' + encodeURIComponent(productId);
     adminAuctionLotRequest = adminSessionReady.then(function () {
       return api(endpoint);
     }).then(function (data) {
       if (!data || !data.snapshot) throw new Error('ساختار پاسخ وضعیت مزایده معتبر نیست.');
+      // An answer that arrives after the Owner moved to another artwork describes the wrong lot. It is dropped rather
+      // than adopted: the figures it carries are what the next save would write onto the lot now on screen.
+      if (adminAuctionLotKey !== productId) return null;
       adminAuctionLotCache = data;
       renderAuctionFacts(data.snapshot);
       renderAuctionParticipants(data.participants);
       renderAuctionBids(data.bids);
       renderAuctionLedger(data.ledger);
+      renderAuctionAttempts(data.attempts);
       refreshAuctionLotSelectors();
+      paintAdminAuctionLotConfig(productId, data.snapshot);
       var snapshot = data.snapshot;
       setAuctionStatus(snapshot.awaitingOwnerDecision
         ? 'این مزایده بسته شده و در انتظار تصمیم مالک است؛ تا ثبت تصمیم، برنده‌ای اعلام نمی‌شود.'
@@ -469,13 +601,16 @@
       adminAuctionLotRequest = null;
       return data;
     }, function (error) {
+      if (adminAuctionLotKey !== productId) return null;
       adminAuctionLotCache = null;
       adminAuctionLotRequest = null;
       renderAuctionFacts(null);
       renderAuctionParticipants([]);
       renderAuctionBids([]);
       renderAuctionLedger([]);
+      renderAuctionAttempts([]);
       refreshAuctionLotSelectors();
+      clearAdminAuctionLotConfig();
       // A missing migration answers 500 with the database's own words; that message is the point of the notice.
       setAuctionStatus((error.message || 'خواندن وضعیت مزایده انجام نشد.')
         + ' اگر جدول‌های مزایده ساخته نشده‌اند، مهاجرت 0013_auction_cycle.sql روی این پایگاه داده اعمال نشده است.', true);
@@ -604,6 +739,9 @@
     var productId = auctionSelectedLot();
     if (!productId) { setAuctionStatus('ابتدا یک محصول را به‌عنوان اثر انتخاب کنید.', true); return; }
     if (adminAuctionLotPending) return;
+    // The form is only trustworthy for the artwork it was read for. Without this the fields of lot A, still on screen
+    // after a switch to lot B, were written onto B — the auction money parameters moved between artworks.
+
     var tariffId = (auctionEl('auction-lot-tariff') || {}).value || '';
     if (!auctionSafeId(tariffId)) { setAuctionStatus('برای تنظیم مزایده، یک نسخهٔ قواعد انتخاب کنید.', true); return; }
     var body;
@@ -747,7 +885,8 @@
 
   function auctionMoneyFields() {
     return ['auction-customer', 'auction-capture-kind', 'auction-amount', 'auction-provider-ref',
-      'auction-idempotency-key', 'auction-discount-target', 'auction-discount-mode', 'auction-discount-value',
+      'auction-idempotency-key', 'auction-attempt-provider', 'auction-begin-attempt',
+      'auction-discount-target', 'auction-discount-mode', 'auction-discount-value',
       'auction-discount-reason', 'auction-discount-approved', 'auction-record-capture', 'auction-record-refund',
       'auction-reconcile', 'auction-compute-settlement', 'auction-load-settlements'];
   }
@@ -811,6 +950,12 @@
       // The key is never echoed back into the document; the field is cleared instead.
       var field = auctionEl('auction-idempotency-key');
       if (field) field.value = '';
+      // A replay is not a failure and not a second booking: the ledger already holds this payment, and saying so is
+      // what stops the Owner from pressing the button again under a new key.
+      if (capture.replayed) {
+        return 'این کلید پیش‌تر همین دریافت را ثبت کرده بود؛ مبلغ ' + auctionToman(capture.amountToman)
+          + ' یک‌بار در دفتر هست و چیزی دوباره نوشته نشد.';
+      }
       return 'دریافت «' + (AUCTION_LEDGER_KINDS[capture.kind] || String(capture.kind || '')) + '» به مبلغ '
         + auctionToman(capture.amountToman) + ' به‌صورت دستی در دفتر ثبت شد. این رکورد حسابداری است؛ هیچ فراخوانی به درگاه انجام نشده است.';
     });
@@ -832,8 +977,82 @@
       var refund = data && data.refund ? data.refund : {};
       var field = auctionEl('auction-idempotency-key');
       if (field) field.value = '';
+      if (refund.replayed) {
+        return 'این کلید پیش‌تر همین بازپرداخت را ثبت کرده بود؛ مبلغ ' + auctionToman(refund.refundedToman)
+          + ' یک‌بار در دفتر هست و چیزی دوباره نوشته نشد.';
+      }
       return 'بازپرداخت ' + auctionToman(refund.refundedToman) + ' ثبت شد؛ بیعانه '
         + (refund.fullyRefunded ? 'به‌طور کامل بازپرداخت شد' : 'هنوز کامل بازپرداخت نشده') + '. هزینهٔ ورود هرگز بازپرداخت نمی‌شود.';
+    });
+  }
+
+  // Opening an attempt writes no money. It records that the Owner went to collect, and for a deposit it moves the lot
+  // to «در انتظار دریافت» until the attempt closes — so a collection that failed never looks like a payment received.
+  function beginAdminAuctionAttempt() {
+    var kindField = auctionEl('auction-capture-kind');
+    var kind = kindField && kindField.value ? kindField.value : '';
+    if (!AUCTION_LEDGER_KINDS[kind]) { setAuctionStatus('نوع دریافت را انتخاب کنید.', true); return; }
+    var amount;
+    try {
+      amount = auctionIntField('auction-amount', 'مبلغ');
+    } catch (error) { setAuctionStatus(error.message, true); return; }
+    if (amount == null) { setAuctionStatus('مبلغ تلاش دریافت را به تومان وارد کنید.', true); return; }
+    var key = auctionIdempotencyKey();
+    if (key === null) return;
+    var body = auctionMoneyBody({ kind: kind, amountToman: amount, idempotencyKey: key });
+    if (!body) return;
+    var provider = auctionTextValue('auction-attempt-provider');
+    if (provider) body.provider = provider;
+    var reference = auctionTextValue('auction-provider-ref');
+    if (reference) body.providerReference = reference;
+    runAdminAuctionMoneyAction('/attempts', body, 'در حال ثبت تلاش دریافت…', 'ثبت تلاش دریافت انجام نشد.', function (data) {
+      var attempt = data && data.attempt ? data.attempt : {};
+      var field = auctionEl('auction-idempotency-key');
+      if (field) field.value = '';
+      if (attempt.replayed) {
+        return 'این کلید پیش‌تر همین تلاش دریافت را باز کرده بود؛ تلاشی به مبلغ ' + auctionToman(attempt.amountToman)
+          + ' از پیش «' + (AUCTION_ATTEMPT_LABELS[attempt.state] || String(attempt.state || '')) + '» است و چیزی دوباره نوشته نشد.';
+      }
+      return 'تلاش دریافت «' + (AUCTION_LEDGER_KINDS[attempt.kind] || String(attempt.kind || '')) + '» به مبلغ '
+        + auctionToman(attempt.amountToman) + ' ثبت شد. این رکورد به‌معنی وصول پول نیست و چیزی در دفتر حسابداری ننوشته است.';
+    });
+  }
+
+  // A pending attempt is closed from its own row, and only two ways: failed (with the reason written in that row) or
+  // abandoned. Success is never a button here — it happens when the Owner records the capture the attempt names.
+  function resolveAdminAuctionAttempt(button, outcome) {
+    if (adminAuctionActionPending) return;
+    var productId = auctionSelectedLot();
+    var attemptId = auctionSafeId(button.dataset.auctionAttempt || '');
+    if (!productId || !attemptId) { setAuctionStatus('تلاش انتخابی معتبر نیست.', true); return; }
+    var reason = '';
+    if (outcome === 'failed') {
+      var actions = button.parentNode;
+      var field = actions ? actions.querySelector('input') : null;
+      reason = field ? String(field.value || '').trim() : '';
+      if (reason.length < 3) { setAuctionStatus('برای ثبت ناموفق بودن، دلیل را در همین ردیف بنویسید.', true); return; }
+    }
+    if (typeof window.confirm === 'function' && !window.confirm(outcome === 'failed'
+      ? 'این تلاش دریافت ناموفق ثبت شود؟ هیچ مبلغی در دفتر حسابداری نوشته نمی‌شود.'
+      : 'این تلاش دریافت واگذارشده ثبت شود؟ هیچ مبلغی در دفتر حسابداری نوشته نمی‌شود.')) return;
+    adminAuctionActionPending = true;
+    var controls = auctionControls(auctionMoneyFields());
+    setAuctionBusy(auctionEl('auction-begin-attempt'), controls, true);
+    setAuctionStatus(outcome === 'failed' ? 'در حال ثبت ناموفق بودن تلاش…' : 'در حال واکذشتن تلاش…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/auction/lots/' + encodeURIComponent(productId) + '/attempts/'
+        + encodeURIComponent(attemptId) + '/resolve', { method: 'POST', body: { outcome: outcome, reason: reason || null } });
+    }).then(function (data) {
+      var attempt = data && data.attempt ? data.attempt : {};
+      setAuctionStatus('تلاش دریافت ' + (AUCTION_ATTEMPT_LABELS[attempt.state] || 'بسته') + ' شد'
+        + (attempt.kind === 'deposit' ? '؛ اگر تلاش دیگری باز نباشد، بیعانه به وضعیت «پرداخت‌نشده» بازمی‌گردد.' : '.')
+        + ' هیچ وجهی در دفتر ثبت نشد.', false);
+      return loadAdminAuctionLot(true);
+    }, function (error) {
+      setAuctionStatus(error.message || 'بستن تلاش دریافت انجام نشد.', true);
+    }).then(function () {
+      adminAuctionActionPending = false;
+      setAuctionBusy(auctionEl('auction-begin-attempt'), auctionControls(auctionMoneyFields()), false);
     });
   }
 
@@ -1024,6 +1243,18 @@
     if (recordCapture) recordCapture.addEventListener('click', recordAdminAuctionCapture);
     var recordRefund = auctionEl('auction-record-refund');
     if (recordRefund) recordRefund.addEventListener('click', recordAdminAuctionRefund);
+    var beginAttempt = auctionEl('auction-begin-attempt');
+    if (beginAttempt) beginAttempt.addEventListener('click', beginAdminAuctionAttempt);
+    var attemptRows = auctionEl('auction-attempt-rows');
+    if (attemptRows) {
+      attemptRows.addEventListener('click', function (event) {
+        var button = event.target.closest ? event.target.closest('button[data-auction-action]') : null;
+        if (!button) return;
+        var action = button.dataset.auctionAction;
+        if (action === 'attempt-fail') resolveAdminAuctionAttempt(button, 'failed');
+        else if (action === 'attempt-abandon') resolveAdminAuctionAttempt(button, 'abandoned');
+      });
+    }
     var reconcile = auctionEl('auction-reconcile');
     if (reconcile) reconcile.addEventListener('click', reconcileAdminAuctionSettlement);
     var compute = auctionEl('auction-compute-settlement');
@@ -1037,6 +1268,8 @@
     var participantRows = auctionEl('auction-participant-rows');
     if (participantRows) {
       participantRows.addEventListener('click', function (event) {
+        var revealButton = event.target.closest ? event.target.closest('button[data-auction-action="reveal"]') : null;
+        if (revealButton) { revealAdminAuctionParticipantEmail(revealButton); return; }
         var button = event.target.closest ? event.target.closest('button[data-auction-action="pick"]') : null;
         if (!button) return;
         var select = auctionEl('auction-customer');
@@ -1104,7 +1337,19 @@
   var adminProductsRequest = null;
   var adminProductsCache = null;
   var adminProductSavePending = false;
+  // Phase F1 — which studio pages name a work, read once with the catalog list. The cache exists so a row, a detail
+  // panel and a refusal all describe the same fact without a request per keystroke, per filter or per click.
+  var studioRefsLoaded = false;
+  var studioRefsRequest = null;
+  var studioRefsCache = null;
+  // Phase F2 — which groups file a work, read the same way: one index per catalog list, so the row line, the detail
+  // panel and the delete confirmation all describe one fact instead of each asking the server again.
+  var groupMemLoaded = false;
+  var groupMemRequest = null;
+  var groupMemCache = null;
   var artworkPreviewDevice = 'mobile';
+  var artworkPreviewLang = 'fa';
+  var artworkPreviewPath = '';
   // The three generative plates are the whole image model this project has. Pinned against STUDIO_ARTWORK_KEYS by
   // test/studio-panel.test.js so the list cannot drift from what the server accepts or the renderer draws.
   var ARTWORK_PLATE_KEYS = ['art-orbit', 'art-fold', 'art-still'];
@@ -1170,16 +1415,20 @@
     studio: ['استودیو', 'استودیوی طراحی'],
     'studio-pages': ['استودیو', 'صفحات سایت'],
     products: ['آثار و فروش', 'آثار هنری'],
+    media: ['آثار و فروش', 'کتابخانهٔ تصویرها'],
+    groups: ['آثار و فروش', 'مجموعه‌ها و دسته‌بندی‌ها'],
     auction: ['آثار و فروش', 'مزایده'],
     entries: ['آثار و فروش', 'شرکت‌کنندگان'],
     orders: ['آثار و فروش', 'سفارش‌ها'],
     fulfilment: ['آثار و فروش', 'تحویل سفارش'],
+    customers: ['آثار و فروش', 'مشتریان'],
     pages: ['محتوای سایت', 'صفحه‌های حقوقی'],
     content: ['محتوای سایت', 'مدیریت محتوای سایت'],
     terms: ['محتوای سایت', 'قوانین و شرایط'],
     enamad: ['محتوای سایت', 'مدیریت اینماد'],
     status: ['عملیات و وضعیت', 'وضعیت سایت'],
     ops: ['عملیات و وضعیت', 'کنترل‌های عملیاتی'],
+    reports: ['عملیات و وضعیت', 'گزارش‌ها'],
     settings: ['عملیات و وضعیت', 'تنظیمات و درگاه'],
     security: ['عملیات و وضعیت', 'امنیت حساب']
   };
@@ -1197,6 +1446,16 @@
     trail.appendChild(groupItem);
     trail.appendChild(current);
     document.title = pair[1] + ' · مدیریت زربانگ';
+  }
+
+  // A panel that needs to move the Owner to another tab — an order pointing at its buyer, its lot or its invoice —
+  // goes through the single mechanism the tablist owns rather than setting aria-selected itself. initializeAdminTabs
+  // fills this in when it runs at boot; until then it is null and openAdminTab answers false, so a jump that could not
+  // happen is reported as one instead of leaving the Owner on the wrong screen believing otherwise.
+  var adminTabActivate = null;
+
+  function openAdminTab(name) {
+    return adminTabActivate ? adminTabActivate(name) === true : false;
   }
 
   function initializeAdminTabs() {
@@ -1217,6 +1476,8 @@
       updateAdminSection(selectedName);
       if (selectedName === 'dashboard') loadAdminDashboard();
       if (selectedName === 'products') loadAdminProducts();
+      if (selectedName === 'media') loadAdminMedia();
+      if (selectedName === 'groups') loadAdminGroups();
       if (selectedName === 'studio') loadAdminStudio();
       if (selectedName === 'studio-pages') loadAdminStudioPages();
       if (selectedName === 'entries') loadAdminEntries();
@@ -1230,7 +1491,16 @@
       if (selectedName === 'security') loadAdminSessions();
       if (selectedName === 'auction') loadAdminAuction();
       if (selectedName === 'fulfilment') loadAdminFulfilment();
+      if (selectedName === 'customers') loadAdminCustomers();
+      if (selectedName === 'reports') loadAdminReports();
     }
+
+    adminTabActivate = function (name, moveFocus) {
+      var target = tabs.find(function (tab) { return tab.getAttribute('data-tab') === name; });
+      if (!target) return false;
+      activateTab(target, moveFocus === true);
+      return true;
+    };
 
     tabs.forEach(function (tab) {
       tab.addEventListener('click', function () { activateTab(tab, false); });
@@ -1333,7 +1603,11 @@
     initializeAdminProductForm();
     initializeAdminAuctionPanel();
     initializeAdminFulfilmentPanel();
+    initializeAdminCustomersPanel();
     bindStudioPanel();
+    initializeAdminMediaPanel();
+    initializeAdminGroupsPanel();
+    initializeAdminReportsPanel();
 
     var initiallySelected = tabs.find(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }) || tabs[0];
     activateTab(initiallySelected, false);
@@ -2886,6 +3160,10 @@
   var fulfilmentDetailId = '';
   var fulfilmentDetailRequest = null;
   var fulfilmentWritePending = false;
+  // The confirmed winners are the auction's rows, read when the Owner opens the create card. Cached like the order
+  // list: a fresh read after a write, never a guess.
+  var fulfilmentCandidates = null;
+  var fulfilmentCandidatesRequest = null;
 
   function setFulfilmentStatus(id, text, isError) {
     var node = document.getElementById(id);
@@ -2908,7 +3186,7 @@
     return node;
   }
 
-  function fulfilmentFact(label, value, mono) {
+  function fulfilmentFact(label, value, mono, link) {
     var wrap = document.createElement('div');
     var dt = document.createElement('dt');
     dt.textContent = label;
@@ -2920,6 +3198,19 @@
       dd.appendChild(code);
     } else {
       dd.textContent = value;
+    }
+    // An order row is a pointer to a buyer, a lot and a money record, and a pointer the Owner cannot follow is a dead
+    // end. The jump lives on the same line as the identifier it names: it moves this screen to the panel that owns
+    // that record, and copies none of its fields here — no address, no amount, no second copy of a status.
+    if (link) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'fulfilment-jump';
+      button.textContent = link.label;
+      button.setAttribute('data-fulfilment-jump', link.name);
+      button.setAttribute('data-fulfilment-jump-id', link.id);
+      button.setAttribute('aria-label', link.label + ' ' + link.id);
+      dd.appendChild(button);
     }
     wrap.appendChild(dt);
     wrap.appendChild(dd);
@@ -3025,6 +3316,9 @@
         orders.length
           ? 'شمارهٔ سفارش‌ها از سرور خوانده شد؛ هیچ مبلغی در این پنل حساب نمی‌شود.'
           : 'سفارشی برای این فیلتر وجود ندارد.', false);
+      // The winner list is read with the order list it is compared against, and re-read whenever the orders are, so a
+      // pair cannot look available here while an order for it already exists there.
+      loadFulfilmentCandidates(force === true);
       return orders;
     }, function (error) {
       fulfilmentListRequest = null;
@@ -3064,9 +3358,12 @@
     if (facts) {
       while (facts.firstChild) facts.removeChild(facts.firstChild);
       facts.appendChild(fulfilmentFact('وضعیت', FULFILMENT_STATE_LABELS[order.state], false));
-      facts.appendChild(fulfilmentFact('رکورد مالی', order.settlementId, true));
-      facts.appendChild(fulfilmentFact('اثر', order.productId, true));
-      facts.appendChild(fulfilmentFact('خریدار', order.customerId, true));
+      facts.appendChild(fulfilmentFact('رکورد مالی', order.settlementId, true,
+        { name: 'auction', id: order.productId, label: 'تاریخچهٔ تسویه در مزایده' }));
+      facts.appendChild(fulfilmentFact('اثر', order.productId, true,
+        { name: 'auction', id: order.productId, label: 'این اثر در مزایده' }));
+      facts.appendChild(fulfilmentFact('خریدار', order.customerId, true,
+        { name: 'customer', id: order.customerId, label: 'حساب این خریدار' }));
       facts.appendChild(fulfilmentFact('ساخت', fulfilmentTime(order.createdAt), false));
       facts.appendChild(fulfilmentFact('آخرین تغییر', fulfilmentTime(order.updatedAt) + ' · نسخه ' + order.revision, false));
       facts.appendChild(fulfilmentFact('زمان ارسال', fulfilmentTime(order.shippedAt), false));
@@ -3142,11 +3439,29 @@
         if (reason) reason.disabled = action !== 'cancelled' || fulfilmentWritePending;
       }
     });
+    // Carrier and code are written at the ship step, but they are copied from a slip by hand, and 0017 freezes only a
+    // closed order — so while the parcel is in transit a wrong reference is still correctable, and after that it is
+    // not. This is the whole window, and the panel says so rather than leaving the Owner hunting for the field.
+    // Both boxes always describe the order on screen, including when they are not editable: the row opened before this
+    // one carried another parcel's reference, and a leftover value would leave with the next state change as though
+    // the Owner had typed it here. The enabled state stays with the action buttons above, which decide who may write.
+    var transit = order.state === 'shipped';
+    var transitCarrier = document.getElementById('ful-carrier');
+    var transitTracking = document.getElementById('ful-tracking');
+    var trackingSave = document.getElementById('ful-tracking-save');
+    if (transitCarrier) transitCarrier.value = order.carrier || '';
+    if (transitTracking) transitTracking.value = order.trackingCode || '';
+    if (trackingSave) {
+      trackingSave.hidden = !transit;
+      trackingSave.disabled = fulfilmentWritePending;
+    }
     var carrierHint = document.getElementById('ful-carrier-hint');
     if (carrierHint) {
       carrierHint.textContent = order.state === 'preparing'
         ? 'برای ثبت ارسال، شرکت حمل و کد رهگیری را پر کنید. هیچ درگاهی یا سرویس پیامی از این پنل تماس گرفته نمی‌شود.'
-        : 'شرکت حمل و کد رهگیری فقط در مرحلهٔ «آماده‌سازی» نوشته می‌شوند.';
+        : (transit
+          ? 'سفارش ارسال شده است؛ تنها همین‌جا و تا پیش از تأیید تحویل می‌توانید مرجع حمل را اصلاح کنید. دفتر رویدادهای همین سفارش کد نخستین تحویل‌شده را نگه می‌دارد و اصلاح در تاریخچهٔ فعالیت مالک ثبت می‌شود.'
+          : 'شرکت حمل و کد رهگیری در مرحلهٔ «آماده‌سازی» نوشته می‌شوند و پس از ارسال یا بسته شدن سفارش قابل تغییر نیستند.');
     }
 
     var list = document.getElementById('fulfilment-events');
@@ -3377,6 +3692,161 @@
     });
   }
 
+  // Following one of the three pointers on an order means moving to the panel that owns the record. Nothing is fetched
+  // or copied here: the destination panel reads its own data, so a buyer's status, an auction figure or an address can
+  // only ever come from the surface that is allowed to show it. The answer says whether the move happened, because a
+  // silent no-op would leave the Owner reading the order card believing they were somewhere else.
+  function jumpFulfilmentTarget(name, id) {
+    if (!id) return false;
+    if (name === 'customer') {
+      if (!openAdminTab('customers')) return false;
+      openCustomerCard(id);
+      return true;
+    }
+    if (name === 'auction') {
+      if (!openAdminTab('auction')) return false;
+      var select = auctionEl('auction-lot-select');
+      if (select && select.value === id) {
+        loadAdminAuctionLot(true);
+        return true;
+      }
+      // The lot list belongs to the auction panel and is filled by its own first read, which opening the tab has only
+      // just started. Selecting after that read settles beats assuming the option is already there.
+      Promise.resolve(loadAdminAuction()).then(function () {
+        var field = auctionEl('auction-lot-select');
+        if (!field) return;
+        field.value = id;
+        if (field.value === id) loadAdminAuctionLot(true);
+        else setAuctionStatus('این اثر در فهرست اثرهای مزایدهٔ این پنل نبود؛ فهرست را تازه کنید.', true);
+      });
+      return true;
+    }
+    return false;
+  }
+
+  function saveFulfilmentTracking() {
+    if (!fulfilmentDetailId || fulfilmentWritePending) return;
+    var tracking = fulfilmentField('ful-tracking');
+    if (!tracking) {
+      setFulfilmentStatus('fulfilment-detail-status', 'کد رهگیری را وارد کنید.', true);
+      return;
+    }
+    var carrier = fulfilmentField('ful-carrier');
+    var payload = { trackingCode: tracking };
+    if (carrier) payload.carrier = carrier;
+    if (typeof window.confirm === 'function'
+      && !window.confirm('مرجع حمل این سفارش اصلاح شود؟ ' + (carrier ? carrier + ' · ' : '') + tracking)) return;
+    setFulfilmentWritePending(true);
+    setFulfilmentStatus('fulfilment-detail-status', 'در حال ثبت اصلاح مرجع حمل…', false);
+    var order = fulfilmentDetailId;
+    adminSessionReady.then(function () {
+      return api('/api/admin/fulfilment/orders/' + encodeURIComponent(order) + '/tracking', { method: 'POST', body: payload });
+    }).then(function (data) {
+      return loadAdminFulfilment(true).then(function () {
+        return openFulfilmentDetail(order, true).then(function () { return data; });
+      });
+    }).then(function (data) {
+      setFulfilmentWritePending(false);
+      setFulfilmentStatus('fulfilment-detail-status', data && data.changed === false
+        ? 'مرجع حمل همین مقدار را داشت؛ چیزی نوشته نشد و در تاریخچه هم ثبت نگردید.'
+        : 'مرجع حمل اصلاح شد و در تاریخچهٔ فعالیت مالک ثبت گردید. دفتر رویدادهای همین سفارش کد نخستین را دست‌نخورده نگه می‌دارد.', false);
+    }, function (error) {
+      return loadAdminFulfilment(true).then(function () {
+        return openFulfilmentDetail(order, true);
+      }).then(function () {
+        setFulfilmentWritePending(false);
+        setFulfilmentStatus('fulfilment-detail-status', (error.message || 'اصلاح مرجع حمل انجام نشد.')
+          + ' سفارش دوباره از سرور خوانده شد.', true);
+      });
+    });
+  }
+
+  function fulfilmentCandidateNote(candidate) {
+    if (!candidate) {
+      return 'برای ساخت سفارش از فهرست، یک برندهٔ تأییدشده را انتخاب کنید. این فهرست از همان رکورد تصمیم مزایده خوانده می‌شود و هیچ مبلغی نشان نمی‌دهد.';
+    }
+    if (candidate.hasOrder) {
+      return 'برای این اثر و خریدار سفارشی وجود دارد؛ درخواست دوباره همان رکورد را برمی‌گرداند و رکورد تازه‌ای نمی‌نویسد.';
+    }
+    if (!candidate.settlementId) {
+      return 'فاکتور نهایی این خریدار هنوز محاسبه نشده است. پایگاه‌داده سفارش را بدون آن رد می‌کند؛ نخست از پنل مزایده تسویه را ببندید.';
+    }
+    return 'آمادهٔ ساخت سفارش: برنده تأیید شده و فاکتور نهایی همین خریدار برای همین اثر وجود دارد.';
+  }
+
+  function renderFulfilmentCandidates(select, candidates) {
+    if (!select) return;
+    while (select.firstChild) select.removeChild(select.firstChild);
+    var blank = document.createElement('option');
+    blank.value = '';
+    // A failed read leaves the manual entry option in place, because the status line above the card already says the
+    // read failed. An empty list says the auction has produced nothing to order yet — a different fact, and the Owner
+    // should not be left guessing which of the two happened from one indistinguishable blank row.
+    blank.textContent = candidates && !candidates.length ? '— برندهٔ تأییدشده‌ای ثبت نشده است —' : '— دستی وارد می‌کنم —';
+    select.appendChild(blank);
+    (candidates || []).forEach(function (candidate) {
+      if (!candidate || typeof candidate.productId !== 'string' || typeof candidate.customerId !== 'string') return;
+      var option = document.createElement('option');
+      option.value = candidate.productId + '|' + candidate.customerId;
+      option.textContent = (candidate.productTitle || candidate.productId) + ' · ' + candidate.customerId
+        + (candidate.hasOrder ? ' · سفارش ساخته شده' : (candidate.settlementId ? '' : ' · بی‌فاکتور نهایی'));
+      select.appendChild(option);
+    });
+  }
+
+  function loadFulfilmentCandidates(force) {
+    var select = document.getElementById('ful-candidate');
+    if (!select) return Promise.resolve(null);
+    if (fulfilmentCandidates && !force) {
+      renderFulfilmentCandidates(select, fulfilmentCandidates);
+      return Promise.resolve(fulfilmentCandidates);
+    }
+    if (fulfilmentCandidatesRequest) return fulfilmentCandidatesRequest;
+    fulfilmentCandidatesRequest = adminSessionReady.then(function () {
+      return api('/api/admin/fulfilment/candidates');
+    }).then(function (data) {
+      fulfilmentCandidatesRequest = null;
+      var candidates = data && Array.isArray(data.candidates) ? data.candidates : null;
+      if (!candidates) {
+        fulfilmentCandidates = null;
+        renderFulfilmentCandidates(select, null);
+        setFulfilmentStatus('fulfilment-status', 'فهرست برنده‌های تأییدشده خوانده نشد؛ می‌توانید شناسه‌ها را دستی وارد کنید.', true);
+        return null;
+      }
+      fulfilmentCandidates = candidates;
+      renderFulfilmentCandidates(select, candidates);
+      return candidates;
+    }, function () {
+      fulfilmentCandidatesRequest = null;
+      fulfilmentCandidates = null;
+      renderFulfilmentCandidates(select, null);
+      setFulfilmentStatus('fulfilment-status', 'فهرست برنده‌های تأییدشده خوانده نشد؛ می‌توانید شناسه‌ها را دستی وارد کنید.', true);
+      return null;
+    });
+    return fulfilmentCandidatesRequest;
+  }
+
+  function applyFulfilmentCandidate() {
+    var select = document.getElementById('ful-candidate');
+    var note = document.getElementById('ful-candidate-note');
+    if (!select) return;
+    var parts = select.value ? String(select.value).split('|') : [];
+    var candidate = parts.length === 2 && fulfilmentCandidates
+      ? fulfilmentCandidates.find(function (item) {
+        return item.productId === parts[0] && item.customerId === parts[1];
+      })
+      : null;
+    if (!candidate) {
+      if (note) note.textContent = fulfilmentCandidateNote(null);
+      return;
+    }
+    var product = document.getElementById('ful-new-product');
+    var customer = document.getElementById('ful-new-customer');
+    if (product) product.value = candidate.productId;
+    if (customer) customer.value = candidate.customerId;
+    if (note) note.textContent = fulfilmentCandidateNote(candidate);
+  }
+
   function initializeAdminFulfilmentPanel() {
     var rows = document.getElementById('fulfilment-rows');
     if (rows) {
@@ -3408,6 +3878,901 @@
       var button = document.getElementById(FULFILMENT_BUTTON_IDS[action]);
       if (button) button.addEventListener('click', function () { changeFulfilmentState(action); });
     });
+    // The three pointers on an order card are built by renderFulfilmentDetail after boot, so they are handled from the
+    // container rather than bound per button — the same delegation the order rows and the eraser already use.
+    var facts = document.getElementById('fulfilment-facts');
+    if (facts) {
+      facts.addEventListener('click', function (event) {
+        var button = event.target.closest ? event.target.closest('button[data-fulfilment-jump]') : null;
+        if (!button) return;
+        var moved = jumpFulfilmentTarget(button.getAttribute('data-fulfilment-jump'), button.getAttribute('data-fulfilment-jump-id'));
+        setFulfilmentStatus('fulfilment-detail-status', moved
+          ? 'پنل مربوط باز شد؛ شناسه در همان‌جا خوانده می‌شود و این کارت چیزی از آن کپی نمی‌کند.'
+          : 'آن پنل در این صفحه نیست، پس جایی باز نشد.', !moved);
+      });
+    }
+    var trackingSave = document.getElementById('ful-tracking-save');
+    if (trackingSave) trackingSave.addEventListener('click', saveFulfilmentTracking);
+    var candidate = document.getElementById('ful-candidate');
+    if (candidate) candidate.addEventListener('change', applyFulfilmentCandidate);
+    var candidateRefresh = document.getElementById('ful-candidates-refresh');
+    if (candidateRefresh) candidateRefresh.addEventListener('click', function () { loadFulfilmentCandidates(true); });
+  }
+
+  /* Phase F4 — customer accounts (worker/src/customer-admin-api.js). Three rules carry this panel. The list and the
+     card show the masked address the server chose, so a whole address never travels to this page except through the
+     one reveal button, which asks for confirmation and is audited by id. Nothing here edits a customer: the account
+     row, its handle and its consent are the customer's own writes, and the two things the Owner may change are the
+     status and nothing else. And an account store that was never migrated is said out loud as unavailable, never
+     shown as an empty list — the same distinction the rest of the panel keeps about personal data.
+     The filter is local on purpose. A search box that sent an address to the server would put that address in a query
+     string, and query strings are logged; a page of masked rows is small, so filtering what was read costs nothing and
+     discloses nothing. When the server says the list is truncated, the panel says the filter sees only that page. */
+  var customerList = null;
+  var customerListRequest = null;
+  var customerListFailed = false;
+  var customerListTruncated = false;
+  // Rows the server sent that this panel refused to draw, counted so the page can say "a row arrived without a mask"
+  // instead of "nobody has signed up". A dropped row is never shown: the list label promises a hidden address, and a
+  // row that fails that promise is the one shape that must not reach the screen under it.
+  var customerListRejected = 0;
+  var customerFilterStatus = '';
+  var customerFilterText = '';
+  var customerCard = null;
+  var customerCardId = '';
+  var customerCardRequest = null;
+  var customerWritePending = false;
+  // The sentence a finished write owes the Owner. The confirming re-read that follows every write repaints the card,
+  // and a repaint that rewrote this line would leave the Owner reading a generic state note instead of being told what
+  // their click did — which is exactly how the fulfilment panel's erasure once claimed success on screen.
+  var customerWriteNote = '';
+  var CUSTOMER_STATUS_LABELS = { pending: 'در انتظار تأیید', active: 'فعال', suspended: 'تعلیق‌شده' };
+  var CUSTOMER_FILTER_STATUSES = ['', 'active', 'pending', 'suspended'];
+
+  function setCustomerStatus(id, text, isError) {
+    var node = document.getElementById(id);
+    if (!node) return;
+    node.textContent = text;
+    node.classList.toggle('is-error', isError === true);
+  }
+
+  function customerNumber(value) { return new Intl.NumberFormat('fa-IR').format(Number(value) || 0); }
+
+  function customerLabel(status) { return CUSTOMER_STATUS_LABELS[status] || String(status || '—'); }
+
+  /* The shared api() helper turns any non-2xx answer into a thrown Error holding the server's own English `error`
+     string, and this panel is Persian. So the few sentences this surface can actually produce are translated here by
+     their opening words: the Owner gets the reason in the language of the panel, and an answer this list has never seen
+     still shows the server's text rather than a invented comfort. */
+  var CUSTOMER_ERROR_SENTENCES = [
+    ['Customer accounts are unavailable',
+      'مخزن حساب‌ها خوانده نشد. اگر جدول customers در این پایگاه‌داده ساخته نشده، اجرای migration این را برطرف می‌کند.'],
+    ['Activating this account needs',
+      'این حساب پیش‌شرط فعال‌سازی را کامل ندارد: ایمیل تأییدشده و پذیرش نسخهٔ قوانین، که تنها خود مشتری می‌تواند ثبت کند.'],
+    ['Customer status must be', 'وضعیت فرستاده‌شده برای حساب مجاز نیست؛ مالک تنها «فعال» یا «تعلیق‌شده» را انتخاب می‌کند.'],
+    ['Changing a customer status must be confirmed', 'تغییر وضعیت حساب نیازمند تأیید صریح است.'],
+    ['Revealing a customer email must be confirmed', 'خواندن نشانی کامل نیازمند تأیید صریح است.'],
+    ['Not found', 'حسابی با این شناسه در این پایگاه‌داده نیست.']
+  ];
+
+  function customerErrorText(error, fallback) {
+    var raw = error && error.message ? String(error.message) : '';
+    for (var index = 0; index < CUSTOMER_ERROR_SENTENCES.length; index += 1) {
+      if (raw.indexOf(CUSTOMER_ERROR_SENTENCES[index][0]) === 0) return CUSTOMER_ERROR_SENTENCES[index][1];
+    }
+    return raw || fallback;
+  }
+
+  // Shape checks, not trust: a row the server did not send is dropped rather than rendered, because a missing mask
+  // would put a real address on screen under a label that promises it is hidden.
+  function isCustomerAccount(row) {
+    return !!row && typeof row.id === 'string' && typeof row.emailMasked === 'string'
+      && typeof CUSTOMER_STATUS_LABELS[row.status] === 'string';
+  }
+
+  function isCustomerCard(card) {
+    return !!card && isCustomerAccount(card.account) && typeof card.sessions === 'object' && card.sessions !== null;
+  }
+
+  function visibleCustomers() {
+    if (!Array.isArray(customerList)) return [];
+    var needle = customerFilterText.trim().toLowerCase();
+    return customerList.filter(function (row) {
+      if (customerFilterStatus && row.status !== customerFilterStatus) return false;
+      if (!needle) return true;
+      var haystack = [row.emailMasked, row.displayName || '', row.id].join(' ').toLowerCase();
+      return haystack.indexOf(needle) !== -1;
+    });
+  }
+
+  function renderAdminCustomers() {
+    var wrap = document.getElementById('customer-table-wrap');
+    var body = document.getElementById('customer-rows');
+    var empty = document.getElementById('customer-empty');
+    if (!wrap || !body) return;
+    if (!Array.isArray(customerList)) {
+      wrap.hidden = true;
+      // A read that came back unusable takes the old rows with it. Hiding the wrapper is not enough: the masked
+      // addresses would still sit in the document, ready to reappear if anything ever un-hid it again.
+      while (body.firstChild) body.removeChild(body.firstChild);
+      if (empty) {
+        empty.hidden = false;
+        setCustomerStatus('customer-empty-title', customerListFailed ? 'حساب‌ها خوانده نشدند' : 'حسابی ثبت نشده است', false);
+        setCustomerStatus('customer-empty-note', customerListFailed
+          ? 'پاسخ سرور معتبر نبود. دوباره تازه‌سازی کنید.'
+          : 'تا اکنون هیچ مشتری‌ای با ایمیل و پذیرش قوانین ثبت نام نکرده است.', false);
+      }
+      return;
+    }
+    var rows = visibleCustomers();
+    wrap.hidden = rows.length === 0;
+    if (empty) {
+      empty.hidden = rows.length !== 0;
+      if (rows.length === 0) {
+        if (customerListRejected > 0) {
+          setCustomerStatus('customer-empty-title', 'هیچ حسابی قابل نمایش نبود', true);
+          setCustomerStatus('customer-empty-note', customerNumber(customerListRejected)
+            + ' رکورد از سرور رسید که هیچ‌کدام شکل مورد انتظار را نداشت؛ رکورد بدون نشانی پوشیده نمایش داده نمی‌شود.', true);
+        } else {
+          setCustomerStatus('customer-empty-title', customerList.length === 0 ? 'حسابی ثبت نشده است' : 'حسابی با این فیلتر نیست', false);
+          setCustomerStatus('customer-empty-note', customerList.length === 0
+            ? 'تا اکنون هیچ مشتری‌ای ثبت نام نکرده است.'
+            : 'فیلتر وضعیت یا واژهٔ جستجو را تغییر دهید؛ جستجو فقط در همان فهرست خوانده‌شده می‌چرخد.', false);
+        }
+      }
+    }
+    while (body.firstChild) body.removeChild(body.firstChild);
+    rows.forEach(function (row) {
+      var tr = document.createElement('tr');
+      tr.setAttribute('data-customer-row', row.id);
+      var idCell = document.createElement('td');
+      var code = document.createElement('code');
+      code.setAttribute('dir', 'ltr');
+      code.textContent = row.id;
+      idCell.appendChild(code);
+      tr.appendChild(idCell);
+      var emailCell = document.createElement('td');
+      var masked = document.createElement('span');
+      masked.className = 'customer-mask';
+      masked.setAttribute('dir', 'ltr');
+      masked.textContent = row.emailMasked;
+      emailCell.appendChild(masked);
+      tr.appendChild(emailCell);
+      var nameCell = document.createElement('td');
+      nameCell.textContent = row.displayName || '—';
+      nameCell.setAttribute('dir', 'auto');
+      tr.appendChild(nameCell);
+      var stateCell = document.createElement('td');
+      var pill = document.createElement('span');
+      pill.className = 'status-pill customer-' + row.status;
+      pill.textContent = customerLabel(row.status);
+      stateCell.appendChild(pill);
+      if (row.status === 'active' && row.emailVerified !== true) {
+        var flag = document.createElement('span');
+        flag.className = 'customer-drift';
+        flag.textContent = 'فعال است اما ایمیلش تأیید نشده — وارد نمی‌شود';
+        stateCell.appendChild(flag);
+      }
+      tr.appendChild(stateCell);
+      var consentCell = document.createElement('td');
+      consentCell.textContent = row.termsAcceptedAt
+        ? ('نسخه ' + (row.termsVersion || '—') + (row.termsLanguage ? ' · ' + row.termsLanguage : ''))
+        : 'پذیرفته نشده';
+      consentCell.setAttribute('dir', 'auto');
+      tr.appendChild(consentCell);
+      var loginCell = document.createElement('td');
+      loginCell.textContent = formatAdminSessionTime(row.lastLoginAt);
+      loginCell.setAttribute('dir', 'ltr');
+      tr.appendChild(loginCell);
+      var actionCell = document.createElement('td');
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'small-action';
+      button.textContent = 'جزئیات';
+      button.setAttribute('data-customer-open', row.id);
+      button.setAttribute('aria-label', 'جزئیات حساب ' + row.emailMasked);
+      actionCell.appendChild(button);
+      tr.appendChild(actionCell);
+      body.appendChild(tr);
+    });
+    var summary = customerList.length
+      ? customerNumber(rows.length) + ' حساب از ' + customerNumber(customerList.length)
+        + (customerListTruncated ? ' — فهرست بریده شده است' : '')
+      : 'حسابی ثبت نشده است';
+    setCustomerStatus('customer-summary', summary, false);
+  }
+
+  function loadAdminCustomers(force) {
+    if (customerList && !force) {
+      renderAdminCustomers();
+      return Promise.resolve(customerList);
+    }
+    if (customerListRequest) return customerListRequest;
+    setCustomerStatus('customer-status', 'در حال خواندن حساب‌ها…', false);
+    customerListRequest = adminSessionReady.then(function () {
+      return api('/api/admin/customers');
+    }).then(function (data) {
+      customerListRequest = null;
+      if (!data || data.available !== true || !Array.isArray(data.accounts)) {
+        customerList = null;
+        customerListRejected = 0;
+        customerListFailed = true;
+        renderAdminCustomers();
+        setCustomerStatus('customer-status', 'ساختار پاسخ حساب‌ها معتبر نیست.', true);
+        return null;
+      }
+      customerListFailed = false;
+      customerList = data.accounts.filter(isCustomerAccount);
+      customerListRejected = data.accounts.length - customerList.length;
+      customerListTruncated = data.truncated === true;
+      renderAdminCustomers();
+      setCustomerStatus('customer-status', customerListTruncated
+        ? 'فهرست به ' + customerNumber(data.listMax || customerList.length) + ' حساب اخیر محدود شده است؛ فیلترها تنها همین فهرست را می‌بینند.'
+        : 'نشانی‌ها فقط به شکل پوشیده نمایش داده می‌شوند؛ نشانی کامل یک بار و با تأیید مالک خوانده می‌شود.'
+        + (customerListRejected > 0 ? ' ' + customerNumber(customerListRejected) + ' رکورد بدون نشانی پوشیدهٔ معتبر نادیده گرفته شد.' : ''),
+        customerListTruncated || customerListRejected > 0);
+      return customerList;
+    }, function (error) {
+      customerListRequest = null;
+      customerList = null;
+      customerListRejected = 0;
+      customerListFailed = true;
+      renderAdminCustomers();
+      setCustomerStatus('customer-status', customerErrorText(error, 'حساب‌ها خوانده نشدند.'), true);
+      return null;
+    });
+    return customerListRequest;
+  }
+
+  function closeCustomerCard() {
+    customerCard = null;
+    customerCardId = '';
+    customerCardRequest = null;
+    customerWriteNote = '';
+    var card = document.getElementById('customer-card');
+    if (card) card.hidden = true;
+    var email = document.getElementById('customer-email');
+    if (email) { email.hidden = true; email.textContent = ''; }
+  }
+
+  function customerFact(label, value, mono) {
+    var wrap = document.createElement('div');
+    var dt = document.createElement('dt');
+    dt.textContent = label;
+    var dd = document.createElement('dd');
+    if (mono) {
+      var code = document.createElement('code');
+      code.setAttribute('dir', 'ltr');
+      code.textContent = value;
+      dd.appendChild(code);
+    } else {
+      dd.textContent = value;
+      dd.setAttribute('dir', 'auto');
+    }
+    wrap.appendChild(dt);
+    wrap.appendChild(dd);
+    return wrap;
+  }
+
+  function renderCustomerCard(card) {
+    var surface = document.getElementById('customer-card');
+    if (!surface) return;
+    if (!isCustomerCard(card)) {
+      surface.hidden = true;
+      return;
+    }
+    var account = card.account;
+    surface.hidden = false;
+    setCustomerStatus('customer-card-title', 'حساب ' + account.emailMasked, false);
+    setCustomerStatus('customer-card-sub',
+      (account.displayName ? account.displayName + ' · ' : '') + account.id + ' · ساخت ' + formatAdminSessionTime(account.createdAt), false);
+
+    var facts = document.getElementById('customer-facts');
+    if (facts) {
+      while (facts.firstChild) facts.removeChild(facts.firstChild);
+      facts.appendChild(customerFact('وضعیت', customerLabel(account.status), false));
+      facts.appendChild(customerFact('نشانی (پوشیده)', account.emailMasked, true));
+      facts.appendChild(customerFact('ایمیل تأییدشده', account.emailVerified ? 'بله · ' + formatAdminSessionTime(account.verifiedAt) : 'خیر', false));
+      facts.appendChild(customerFact('پذیرش قوانین', account.termsAcceptedAt
+        ? formatAdminSessionTime(account.termsAcceptedAt) + ' · نسخه ' + (account.termsVersion || '—')
+          + (account.termsLanguage ? ' · ' + account.termsLanguage : '')
+        : 'ثبت نشده', false));
+      facts.appendChild(customerFact('آخرین ورود', formatAdminSessionTime(account.lastLoginAt), false));
+      facts.appendChild(customerFact('آخرین تغییر حساب', formatAdminSessionTime(account.updatedAt), false));
+      var sessions = card.sessions;
+      facts.appendChild(customerFact('نشست‌های جاری', sessions.available === true
+        ? customerNumber(sessions.live) + ' نشست زنده · ' + customerNumber(sessions.unreaped) + ' رکورد پاک‌نشده'
+        : 'خوانده نشد', false));
+    }
+
+    var email = document.getElementById('customer-email');
+    if (email) { email.hidden = true; email.textContent = ''; }
+    var reveal = document.getElementById('customer-reveal');
+    if (reveal) reveal.disabled = customerWritePending;
+
+    var canSuspend = account.status !== 'suspended';
+    var canActivate = account.status === 'suspended' && account.canReactivate === true;
+    var suspend = document.getElementById('customer-suspend');
+    var activate = document.getElementById('customer-activate');
+    if (suspend) suspend.disabled = !canSuspend || customerWritePending;
+    if (activate) activate.disabled = !canActivate || customerWritePending;
+    if (!customerWriteNote) {
+      setCustomerStatus('customer-card-status', account.status === 'suspended'
+        ? (canActivate
+          ? 'حساب تعلیق شده است. تمام نشست‌های ثبت‌شده باطل گردیده‌اند و با بازگرداندن وضعیت، نشست‌های پیشین باز نمی‌گردند.'
+          : 'حساب تعلیق شده است و چون پیش‌شرط فعال‌سازی (ایمیل تأییدشده و قوانین پذیرفته‌شده) کامل نیست، بازگرداندن آن از اینجا ممکن نیست.')
+        : (account.status === 'pending'
+          ? 'حساب در انتظار تأیید ایمیل و پذیرش قوانین است؛ این دو کار را فقط خود مشتری انجام می‌دهد، پس هیچ دکمهٔ فعال‌سازی اینجا نیست.'
+          : 'با تعلیق، نشست‌های زنده در همان درخواست بعدی می‌میرند؛ هیچ ایمیلی از این پنل فرستاده نمی‌شود.'), false);
+    }
+
+    var orders = card.orders;
+    var positions = card.positions;
+    setCustomerStatus('customer-companions',
+      (orders.available === true ? customerNumber((orders.orders || []).length) + ' سفارش' : 'سفارش‌ها خوانده نشد')
+      + ' · ' + (positions.available === true ? customerNumber((positions.positions || []).length) + ' جایگاه مزایده' : 'جایگاه‌ها خوانده نشد'), false);
+    ['customer-orders', 'customer-positions'].forEach(function (id) {
+      var list = document.getElementById(id);
+      if (!list) return;
+      while (list.firstChild) list.removeChild(list.firstChild);
+    });
+    if (orders.available === true) {
+      var ordersList = document.getElementById('customer-orders');
+      (orders.orders || []).forEach(function (order) {
+        var li = document.createElement('li');
+        li.textContent = (order.productTitle || order.productId) + ' · '
+          + (FULFILMENT_STATE_LABELS[order.state] || order.state)
+          + (order.hasDelivery ? ' · اطلاعات تحویل ثبت شده' : ' · بی‌اطلاعات تحویل');
+        li.setAttribute('dir', 'auto');
+        if (ordersList) ordersList.appendChild(li);
+      });
+    }
+    if (positions.available === true) {
+      var positionsList = document.getElementById('customer-positions');
+      (positions.positions || []).forEach(function (position) {
+        var li = document.createElement('li');
+        li.textContent = (position.title || position.productId) + ' · '
+          + (AUCTION_STATE_LABELS[position.auctionState] || position.auctionState || '—')
+          + ' · ' + (AUCTION_PARTICIPATION_LABELS[position.participationStatus] || position.participationStatus || '—')
+          + (position.isLeader === true ? ' · ' + AUCTION_BID_LABELS.active : '');
+        li.setAttribute('dir', 'auto');
+        if (positionsList) positionsList.appendChild(li);
+      });
+    }
+  }
+
+  function openCustomerCard(id, force) {
+    if (typeof id !== 'string' || !id) {
+      setCustomerStatus('customer-card-status', 'شناسهٔ حساب معتبر نیست.', true);
+      return Promise.resolve(null);
+    }
+    if (customerCard && customerCardId === id && !force) {
+      renderCustomerCard(customerCard);
+      return Promise.resolve(customerCard);
+    }
+    if (customerCardRequest && customerCardId === id) return customerCardRequest;
+    // Only a switch to a different account clears the card and its message. A forced re-read after a write keeps the
+    // sentence that said what the write did, so the owner is not left staring at «در حال خواندن…».
+    var switching = customerCardId !== id;
+    customerCardId = id;
+    if (switching) {
+      closeCustomerCard();
+      customerCardId = id;
+      setCustomerStatus('customer-card-status', 'در حال خواندن حساب…', false);
+    }
+    customerCardRequest = adminSessionReady.then(function () {
+      return api('/api/admin/customers/' + encodeURIComponent(id));
+    }).then(function (data) {
+      customerCardRequest = null;
+      if (!isCustomerCard(data)) {
+        customerCard = null;
+        renderCustomerCard(null);
+        // A read that came back wrong supersedes whatever the last write claimed: the write outcome is now unknown,
+        // and an unbacked success note is the one thing this card must not keep showing.
+        customerWriteNote = '';
+        setCustomerStatus('customer-card-status', 'ساختار پاسخ حساب معتبر نیست.', true);
+        return null;
+      }
+      customerCard = data;
+      renderCustomerCard(data);
+      return data;
+    }, function (error) {
+      customerCardRequest = null;
+      customerCard = null;
+      renderCustomerCard(null);
+      customerWriteNote = '';
+      setCustomerStatus('customer-card-status', customerErrorText(error, 'حساب خوانده نشد.'), true);
+      return null;
+    });
+    return customerCardRequest;
+  }
+
+  function setCustomerWritePending(pending) {
+    customerWritePending = pending;
+    ['customer-reveal', 'customer-suspend', 'customer-activate', 'customer-refresh'].forEach(function (id) {
+      var node = document.getElementById(id);
+      if (node) node.disabled = pending;
+    });
+  }
+
+  // A result line the repaint must respect: recorded as the note, so the read-back that proves the write cannot bury it.
+  function setCustomerCardNote(text, isError) {
+    customerWriteNote = text;
+    setCustomerStatus('customer-card-status', text, isError);
+  }
+
+  // The reveal is the one act on this panel that returns personal data, so it is a named button, it asks once in the
+  // confirm payload the API requires, and the address is written into its own slot rather than into the facts list —
+  // a slot that closeCustomerCard() empties again.
+  function revealCustomerEmail() {
+    if (!customerCardId || customerWritePending) return Promise.resolve(null);
+    // The panel's hint promises the Owner must confirm a dialog before a whole address is shown, so this is that
+    // dialog. It names only the opaque id: the masked form is on screen already, and repeating it here would put the
+    // same disclosure in a second place for no added warning.
+    if (!window.confirm('نشانی کامل حساب ' + customerCardId + ' روی این صفحه نمایش داده می‌شود و همین بازدید در تاریخچه با شناسهٔ حساب ثبت می‌گردد. ادامه می‌دهید؟')) {
+      return Promise.resolve(null);
+    }
+    setCustomerWritePending(true);
+    setCustomerStatus('customer-card-status', 'در حال خواندن نشانی…', false);
+    return adminSessionReady.then(function () {
+      return api('/api/admin/customers/' + encodeURIComponent(customerCardId) + '/reveal-email', {
+        method: 'POST', body: { confirm: true }
+      });
+    }).then(function (data) {
+      setCustomerWritePending(false);
+      var slot = document.getElementById('customer-email');
+      if (!data || typeof data.email !== 'string' || !data.email) {
+        setCustomerCardNote('نشانی خوانده نشد.', true);
+        return null;
+      }
+      if (slot) {
+        slot.textContent = 'نشانی کامل (تنها همین‌جا نمایش داده شد و در تاریخچه ثبت گردید): ' + data.email;
+        slot.setAttribute('dir', 'ltr');
+        slot.hidden = false;
+      }
+      setCustomerCardNote('نشانی کامل یک بار نمایش داده شد؛ این بازدید در تاریخچه با شناسهٔ حساب ثبت گردید.', false);
+      return data;
+    }, function (error) {
+      setCustomerWritePending(false);
+      setCustomerCardNote(customerErrorText(error, 'نشانی خوانده نشد.'), true);
+      return null;
+    });
+  }
+
+  function changeCustomerStatus(status) {
+    if (!customerCardId || customerWritePending) return Promise.resolve(null);
+    if (Object.keys(CUSTOMER_STATUS_LABELS).indexOf(status) === -1) return Promise.resolve(null);
+    setCustomerWritePending(true);
+    setCustomerStatus('customer-card-status', 'در حال ثبت وضعیت…', false);
+    return adminSessionReady.then(function () {
+      return api('/api/admin/customers/' + encodeURIComponent(customerCardId) + '/status', {
+        method: 'POST', body: { status: status, confirm: true }
+      });
+    }).then(function (data) {
+      setCustomerWritePending(false);
+      if (!isCustomerAccount(data && data.account)) {
+        setCustomerCardNote('پاسخ تغییر وضعیت معتبر نبود.', true);
+        return loadAdminCustomers(true);
+      }
+      setCustomerCardNote(data.changed === false
+        ? 'وضعیت پیشین همین بود؛ چیزی نوشته نشد.'
+        : (status === 'suspended'
+          ? 'حساب تعلیق شد' + (data.sessionsRevoked === true ? ' و نشست‌های جاری باطل گردیدند.' : '.')
+          : 'حساب دوباره فعال شد؛ نشست‌های پیشین بازنگردند.'), false);
+      // The row in the list and the live-session count belong to the server, so both views are re-read rather than
+      // patched from this response: the Owner sees what the database holds, not what the request asked for.
+      return Promise.all([loadAdminCustomers(true), openCustomerCard(customerCardId, true)]);
+    }, function (error) {
+      setCustomerWritePending(false);
+      setCustomerCardNote(customerErrorText(error, 'تغییر وضعیت انجام نشد.'), true);
+      return openCustomerCard(customerCardId, true);
+    });
+  }
+
+  function initializeAdminCustomersPanel() {
+    var rows = document.getElementById('customer-rows');
+    if (rows) {
+      rows.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-customer-open]');
+        if (!button) return;
+        openCustomerCard(button.getAttribute('data-customer-open'));
+      });
+    }
+    var refresh = document.getElementById('customer-refresh');
+    if (refresh) refresh.addEventListener('click', function () { loadAdminCustomers(true); });
+    var close = document.getElementById('customer-close');
+    if (close) close.addEventListener('click', closeCustomerCard);
+    var filter = document.getElementById('customer-status-filter');
+    if (filter) {
+      filter.addEventListener('change', function () {
+        customerFilterStatus = CUSTOMER_FILTER_STATUSES.indexOf(filter.value) === -1 ? '' : filter.value;
+        renderAdminCustomers();
+      });
+    }
+    var search = document.getElementById('customer-search');
+    if (search) {
+      search.addEventListener('input', function () {
+        customerFilterText = search.value || '';
+        renderAdminCustomers();
+      });
+    }
+    var reveal = document.getElementById('customer-reveal');
+    if (reveal) reveal.addEventListener('click', revealCustomerEmail);
+    var suspend = document.getElementById('customer-suspend');
+    if (suspend) suspend.addEventListener('click', function () { changeCustomerStatus('suspended'); });
+    var activate = document.getElementById('customer-activate');
+    if (activate) activate.addEventListener('click', function () { changeCustomerStatus('active'); });
+  }
+
+  /* Phase F5 — the Owner's activity report. GET /api/admin/audit has answered since the first security round and no
+     screen ever read it, so the trail every panel wrote stayed unreachable. Nothing here is a new fact: one read, no
+     write, no second log. Three rules carry the panel.
+     First, it is read-only in the strongest sense a client can offer. The panel sends one GET and holds no control that
+     posts, so a report cannot drift into a mutation surface later by accretion.
+     Second, a row is rendered only if it is shaped like an event, and an event the panel has no label for is still
+     shown — named by its raw action — because silently dropping a recorded act from the Owner's own trail would be
+     worse than displaying one unfamiliar string.
+     Third, the window is stated. The read is bounded by the server, and the panel says «آخرین N رخداد» plus whether the
+     server reported the trail was cut off, so a short list is never mistaken for the whole history of the shop.
+     Fourth, the trail has two halves and the report shows both. The panel's own acts live in `audit_log`; the acts an
+     account performed on itself live in `customer_audit_logs`, from migration 0007, under a separate vocabulary. They
+     share the customer area, so a merged list without a source on every row would let «the customer signed in» read as
+     something the Owner did. One endpoint, one window, one source tag — not a third trail to keep in step. */
+  var AUDIT_AREA_LABELS = {
+    admin: 'مدیریت و امنیت', product: 'آثار هنری', page: 'صفحات حقوقی', settings: 'تنظیمات',
+    content: 'محتوای سایت', site_mode: 'وضعیت سایت', ops: 'کلیدهای عملیاتی', gateway: 'درگاه پرداخت',
+    entry: 'شرکت‌کنندگان', terms: 'قوانین و شرایط', auction: 'مزایده', fulfilment: 'تحویل سفارش',
+    customer: 'مشتریان', studio: 'استودیو', media: 'کتابخانهٔ تصویرها', group: 'مجموعه‌ها و دسته‌ها'
+  };
+  var AUDIT_TYPE_LABELS = {
+    admin: 'حساب مدیر', product: 'اثر', page: 'صفحه', settings: 'تنظیمات', gateway: 'درگاه', entry: 'شرکت‌کننده',
+    session: 'نشست', terms: 'قوانین', auction: 'مزایده', fulfilment: 'سفارش تحویل', customer: 'حساب مشتری',
+    studio: 'صفحهٔ استودیو', media: 'تصویر', group: 'مجموعه'
+  };
+  var AUDIT_ACTION_LABELS = {
+    'admin.setup': 'راه‌اندازی پنل', 'admin.login': 'ورود مدیر', 'admin.logout': 'خروج مدیر',
+    'admin.password.change': 'تغییر گذرواژهٔ مدیر', 'admin.password.local_recovery': 'بازیابی گذرواژه در محیط محلی',
+    'admin.totp.start': 'آغاز راه‌اندازی تأیید دومرحله‌ای', 'admin.totp.change': 'تغییر کلید تأیید دومرحله‌ای',
+    'admin.recovery.regenerate': 'ساخت دوبارهٔ کدهای بازیابی', 'admin.session.logout_all': 'خروج از همهٔ نشست‌ها',
+    'admin.security.failed': 'تلاش احراز ناموفق', 'admin.security.throttled': 'محدودکردن تلاش‌های ورود',
+    'product.create': 'ثبت اثر تازه', 'product.update': 'ویرایش اثر', 'product.hide': 'پنهان‌کردن اثر',
+    'product.delete': 'حذف اثر',
+    'page.update': 'به‌روزرسانی صفحهٔ حقوقی', 'settings.update': 'تغییر تنظیمات سایت',
+    'content.update': 'ذخیرهٔ محتوای فارسی یا انگلیسی', 'site_mode.update': 'تغییر وضعیت سایت',
+    'ops.update': 'تغییر کلید عملیاتی', 'gateway.update': 'تغییر درگاه پرداخت',
+    'entry.status.update': 'تغییر وضعیت شرکت‌کننده', 'entry.delete': 'حذف شرکت‌کننده',
+    'terms.draft.update': 'ویرایش پیش‌نویس قوانین', 'terms.publish': 'انتشار نسخهٔ قوانین',
+    'terms.restore': 'بازگرداندن نسخهٔ قوانین',
+    'auction.tariff.publish': 'انتشار تعرفهٔ مزایده', 'auction.tariff.retire': 'بازنشسته‌کردن تعرفه',
+    'auction.lot.configure': 'آماده‌سازی اثر برای مزایده', 'auction.lot.open': 'بازکردن مزایده',
+    'auction.lot.close': 'بستن مزایده', 'auction.decision.record': 'ثبت تصمیم مالک',
+    'auction.settlement.compute': 'محاسبهٔ تسویه', 'auction.settlement.reconcile': 'تطبیق تسویه',
+    'auction.capture.record': 'ثبت دریافت مبلغ', 'auction.deposit.credit': 'ثبت اعتبار بیعانه',
+    'auction.refund.record': 'ثبت بازپرداخت', 'auction.join': 'شرکت در مزایده', 'auction.bid': 'ثبت پیشنهاد',
+    'auction.participant.reveal': 'خواندن نشانی کامل شرکت‌کننده', 'auction.attempt.begin': 'آغاز تلاش ثبت پرداخت',
+    'auction.attempt.resolve': 'بستن تلاش ثبت پرداخت',
+    'fulfilment.order.create': 'ساخت سفارش تحویل', 'fulfilment.order.prepare': 'آماده‌سازی سفارش',
+    'fulfilment.order.ship': 'ارسال سفارش', 'fulfilment.order.deliver': 'تحویل سفارش',
+    'fulfilment.order.cancel': 'لغو سفارش', 'fulfilment.delivery.save': 'ثبت اطلاعات تحویل',
+    'fulfilment.delivery.erase': 'انحای اطلاعات تحویل',
+    'fulfilment.tracking.update': 'اصلاح مرجع حمل',
+    'customer.status.update': 'تغییر وضعیت حساب مشتری', 'customer.email.reveal': 'خواندن نشانی کامل مشتری',
+    'customer.register': 'ثبت‌نام حساب مشتری', 'customer.register.duplicate': 'تلاش ثبت‌نام با نشانی تکراری',
+    'customer.login': 'ورود مشتری', 'customer.login.failed': 'تلاش ورود ناموفق مشتری',
+    'customer.logout': 'خروج مشتری', 'customer.session.logout_all': 'خروج مشتری از همهٔ نشست‌های خودش',
+    'customer.session.revoke': 'ابطال یک نشست مشتری', 'customer.verify_email.request': 'درخواست تأیید نشانی ایمیل',
+    'customer.verify_email': 'تأیید نشانی ایمیل', 'customer.password.forgot': 'درخواست بازیابی گذرواژه',
+    'customer.password.reset': 'بازنشانی گذرواژه',
+    'studio.page.create': 'ساخت صفحهٔ استودیو', 'studio.page.update': 'ذخیرهٔ پیش‌نویس صفحه',
+    'studio.page.publish': 'انتشار صفحه', 'studio.page.unpublish': 'لغو انتشار صفحه',
+    'studio.page.status': 'تغییر وضعیت صفحه', 'studio.page.restore': 'بازگردانی نسخهٔ صفحه',
+    'studio.page.delete': 'حذف صفحه',
+    'media.import': 'ثبت تصویر در کتابخانه', 'media.update': 'ویرایش مشخصات تصویر', 'media.delete': 'حذف تصویر',
+    'media.attach': 'وصل‌کردن تصویر به اثر', 'media.detach': 'جداکردن تصویر از اثر',
+    'group.create': 'ساخت مجموعه یا دسته', 'group.update': 'ویرایش مجموعه یا دسته',
+    'group.publish': 'انتشار مجموعه', 'group.unpublish': 'لغو انتشار مجموعه',
+    'group.works': 'تغییر آثار عضو', 'group.delete': 'حذف مجموعه یا دسته'
+  };
+  var REPORT_ERROR_SENTENCES = [
+    ['Authentication required', 'برای خواندن تاریخچه، نشست مدیریتی لازم است.'],
+    ['Not found', 'این سرور مسیر تاریخچهٔ فعالیت را ندارد؛ گزارش‌ها به نسخهٔ تازه‌تری از Worker نیاز دارند.']
+  ];
+  // Which of the two tables an event came from is the difference between «I did this» and «the account holder did
+  // this», and both share the customer area. The route tags every row, so the panel never has to guess.
+  var AUDIT_SOURCE_LABELS = { panel: 'اقدام در پنل', account: 'اقدام از سمت حساب' };
+  var auditEvents = null;
+  var auditReadFailed = false;
+  var auditLimit = 0;
+  var auditTruncated = false;
+  var auditRejected = 0;
+  var auditAccountAvailable = true;
+  var auditFilterArea = '';
+  var auditFilterSource = '';
+  var auditFilterText = '';
+
+  function setReportStatus(id, text, isError) {
+    var node = document.getElementById(id);
+    if (!node) return;
+    node.textContent = text;
+    node.classList.toggle('is-error', isError === true);
+  }
+
+  function reportNumber(value) { return new Intl.NumberFormat('fa-IR').format(Number(value) || 0); }
+
+  function reportErrorText(error, fallback) {
+    var raw = error && error.message ? String(error.message) : '';
+    for (var index = 0; index < REPORT_ERROR_SENTENCES.length; index += 1) {
+      if (raw.indexOf(REPORT_ERROR_SENTENCES[index][0]) === 0) return REPORT_ERROR_SENTENCES[index][1];
+    }
+    return raw || fallback;
+  }
+
+  function auditAreaOf(action) {
+    var dot = String(action || '').indexOf('.');
+    return dot > 0 ? String(action).slice(0, dot) : '';
+  }
+
+  function auditAreaLabel(area) { return AUDIT_AREA_LABELS[area] || area || '—'; }
+
+  function auditTypeLabel(type) { return AUDIT_TYPE_LABELS[type] || String(type || ''); }
+
+  // Shape checks, not trust: the time has to be a real instant or the row cannot be placed in a timeline, and an action
+  // has to exist or there is nothing to name. entity_id may be null — the writer allows an event with no subject.
+  function isAuditEvent(row) {
+    return !!row && typeof row === 'object' && typeof row.action === 'string' && row.action.length > 0
+      && typeof row.created_at === 'number' && isFinite(row.created_at)
+      && (row.entity_id == null || typeof row.entity_id === 'string');
+  }
+
+  function visibleAuditEvents() {
+    if (!Array.isArray(auditEvents)) return [];
+    var needle = auditFilterText.trim().toLowerCase();
+    return auditEvents.filter(function (row) {
+      if (auditFilterArea && auditAreaOf(row.action) !== auditFilterArea) return false;
+      if (auditFilterSource && auditSourceOf(row) !== auditFilterSource) return false;
+      if (!needle) return true;
+      var haystack = [row.action, AUDIT_ACTION_LABELS[row.action] || '', auditAreaLabel(auditAreaOf(row.action)),
+        auditTypeLabel(row.entity_type), row.entity_id || '', auditSourceLabel(row)].join(' ').toLowerCase();
+      return haystack.indexOf(needle) !== -1;
+    });
+  }
+
+  function auditSourceOf(row) { return row && (row.source === 'account' || row.source === 'panel') ? row.source : 'panel'; }
+
+  function auditSourceLabel(row) { return AUDIT_SOURCE_LABELS[auditSourceOf(row)]; }
+
+  // The filter offers only the areas inside the window that was actually read, so choosing one never lands on an empty
+  // list for a reason the screen cannot explain.
+  function renderAuditAreas() {
+    var select = document.getElementById('report-area');
+    if (!select) return;
+    var counts = {};
+    (auditEvents || []).forEach(function (row) {
+      var area = auditAreaOf(row.action);
+      counts[area] = (counts[area] || 0) + 1;
+    });
+    var areas = Object.keys(counts).sort(function (a, b) {
+      if (counts[b] !== counts[a]) return counts[b] - counts[a];
+      return auditAreaLabel(a).localeCompare(auditAreaLabel(b), 'fa');
+    });
+    while (select.options.length > 1) select.remove(1);
+    areas.forEach(function (area) {
+      var option = document.createElement('option');
+      option.value = area;
+      option.textContent = auditAreaLabel(area) + ' (' + reportNumber(counts[area]) + ')';
+      select.appendChild(option);
+    });
+    if (areas.indexOf(auditFilterArea) === -1) auditFilterArea = '';
+    select.value = auditFilterArea;
+  }
+
+  function renderAuditTally(rows) {
+    var list = document.getElementById('report-tally');
+    if (!list) return;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    var counts = {};
+    rows.forEach(function (row) {
+      var area = auditAreaOf(row.action);
+      counts[area] = (counts[area] || 0) + 1;
+    });
+    Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; }).forEach(function (area) {
+      var li = document.createElement('li');
+      var name = document.createElement('strong');
+      name.textContent = auditAreaLabel(area);
+      var count = document.createElement('span');
+      count.textContent = reportNumber(counts[area]) + ' رخداد';
+      li.appendChild(name);
+      li.appendChild(count);
+      if (!AUDIT_AREA_LABELS[area]) {
+        var token = document.createElement('code');
+        token.setAttribute('dir', 'ltr');
+        token.textContent = area || '(بی‌حوزه)';
+        li.appendChild(token);
+      }
+      list.appendChild(li);
+    });
+  }
+
+  function renderAuditReport() {
+    var wrap = document.getElementById('report-table-wrap');
+    var body = document.getElementById('report-rows');
+    var empty = document.getElementById('report-empty');
+    if (!wrap || !body) return;
+    if (!Array.isArray(auditEvents)) {
+      wrap.hidden = true;
+      // Same rule the customer list learned in the browser: hiding the wrapper is not enough, because the old rows would
+      // still sit in the document and reappear if anything un-hid it.
+      while (body.firstChild) body.removeChild(body.firstChild);
+      if (empty) {
+        empty.hidden = false;
+        setReportStatus('report-empty-title', auditReadFailed ? 'تاریخچه خوانده نشد' : 'در حال خواندن…', auditReadFailed);
+        setReportStatus('report-empty-note', auditReadFailed
+          ? 'پاسخ سرور معتبر نبود. دوباره تازه‌سازی کنید.'
+          : 'تاریخچهٔ فعالیت هنوز خوانده نشده است.', auditReadFailed);
+      }
+      renderAuditTally([]);
+      return;
+    }
+    var rows = visibleAuditEvents();
+    wrap.hidden = rows.length === 0;
+    if (empty) {
+      empty.hidden = rows.length !== 0;
+      if (rows.length === 0) {
+        if (auditEvents.length === 0 && auditRejected > 0) {
+          setReportStatus('report-empty-title', 'هیچ رخدادی قابل نمایش نبود', true);
+          setReportStatus('report-empty-note', reportNumber(auditRejected)
+            + ' رکورد از سرور رسید که هیچ‌کدام شکل یک رخداد را نداشت.', true);
+        } else if (auditEvents.length === 0) {
+          setReportStatus('report-empty-title', auditAccountAvailable ? 'رخدادی ثبت نشده است' : 'تاریخچهٔ پنل خالی است', false);
+          setReportStatus('report-empty-note', auditAccountAvailable
+            ? 'هنوز هیچ نوشتنی در این پایگاه‌داده در تاریخچه ثبت نشده است.'
+            : 'هیچ رخدادی از پنل ثبت نشده و جدول تاریخچهٔ سمت حساب هم در این پایگاه‌داده نیست؛ این با «تاریخچه‌ای نداریم» یکی نیست.', false);
+        } else {
+          setReportStatus('report-empty-title', 'رخدادی با این فیلتر نیست', false);
+          setReportStatus('report-empty-note', 'فیلتر حوزه یا واژهٔ جستجو را تغییر دهید؛ جستجو فقط در همان پنجرهٔ خوانده‌شده می‌چرخد.', false);
+        }
+      }
+    }
+    while (body.firstChild) body.removeChild(body.firstChild);
+    rows.forEach(function (row) {
+      var area = auditAreaOf(row.action);
+      var label = AUDIT_ACTION_LABELS[row.action];
+      var tr = document.createElement('tr');
+      var timeCell = document.createElement('td');
+      timeCell.textContent = formatAdminSessionTime(row.created_at);
+      timeCell.setAttribute('dir', 'ltr');
+      tr.appendChild(timeCell);
+      var actionCell = document.createElement('td');
+      var named = document.createElement('strong');
+      named.textContent = label || row.action;
+      actionCell.appendChild(named);
+      var code = document.createElement('code');
+      code.setAttribute('dir', 'ltr');
+      code.className = 'report-action';
+      code.textContent = row.action;
+      actionCell.appendChild(code);
+      if (!label) {
+        var unknown = document.createElement('span');
+        unknown.className = 'report-unknown';
+        unknown.textContent = 'این رخداد در فهرست برچسب‌های پنل نیست؛ همان رشتهٔ ثبت‌شده نمایش داده می‌شود.';
+        actionCell.appendChild(unknown);
+      }
+      tr.appendChild(actionCell);
+      var areaCell = document.createElement('td');
+      areaCell.textContent = auditAreaLabel(area);
+      areaCell.setAttribute('dir', 'auto');
+      var subject = auditTypeLabel(row.entity_type);
+      if (subject) {
+        var kind = document.createElement('small');
+        kind.textContent = 'موضوع: ' + subject;
+        areaCell.appendChild(kind);
+      }
+      // Only the account side is marked. A badge on every row would be noise, and the line under the table states the
+      // convention the silence depends on.
+      if (auditSourceOf(row) === 'account') {
+        var from = document.createElement('small');
+        from.className = 'report-source';
+        from.textContent = AUDIT_SOURCE_LABELS.account;
+        areaCell.appendChild(from);
+      }
+      tr.appendChild(areaCell);
+      var idCell = document.createElement('td');
+      if (row.entity_id) {
+        var token = document.createElement('code');
+        token.setAttribute('dir', 'ltr');
+        token.textContent = row.entity_id;
+        idCell.appendChild(token);
+      } else {
+        idCell.textContent = '—';
+      }
+      tr.appendChild(idCell);
+      body.appendChild(tr);
+    });
+    renderAuditAreas();
+    renderAuditTally(auditEvents);
+    setReportStatus('report-summary', reportNumber(rows.length) + ' رخداد'
+      + (rows.length === auditEvents.length ? '' : ' از ' + reportNumber(auditEvents.length)), false);
+    var fromAccount = 0;
+    auditEvents.forEach(function (row) { if (auditSourceOf(row) === 'account') fromAccount += 1; });
+    var parts = [];
+    if (auditEvents.length === 0) {
+      parts.push(auditAccountAvailable
+        ? 'تاریخچهٔ فعالیت این پایگاه‌داده خالی است.'
+        : 'در این پنجره رخدادی نیست، و تاریخچهٔ سمت حساب هم در این پایگاه‌داده وجود ندارد.');
+    } else {
+      parts.push('آخرین ' + reportNumber(auditEvents.length) + ' رخداد خوانده شد'
+        + (auditTruncated ? '؛ کران سرور ' + reportNumber(auditLimit) + ' رخداد است و کهنه‌تر از آن در این پنجره نیست.' : '.'));
+      parts.push('از این شمار ' + reportNumber(auditEvents.length - fromAccount) + ' در همین پنل انجام شده و '
+        + reportNumber(fromAccount) + ' از سمت حساب مشتری؛ رخدادی که علامت منبع ندارد پنلی است.');
+    }
+    if (!auditAccountAvailable && auditEvents.length > 0) {
+      parts.push('تاریخچهٔ سمت حساب در این پایگاه‌داده نیست، پس هیچ رخداد مشتری در این فهرست نمی‌آید.');
+    }
+    if (auditRejected > 0) parts.push(reportNumber(auditRejected) + ' رکورد بدون شکل معتبر نادیده گرفته شد.');
+    if (!auditReadFailed) setReportStatus('report-status', parts.join(' '), false);
+  }
+
+  function loadAdminReports(force) {
+    if (auditEvents && !force) {
+      renderAuditReport();
+      return Promise.resolve(null);
+    }
+    setReportStatus('report-status', 'در حال خواندن رخدادها…', false);
+    return api('/api/admin/audit').then(function (data) {
+      var found = data && Array.isArray(data.events) ? data.events : null;
+      auditReadFailed = found === null;
+      if (found === null) {
+        auditEvents = null;
+        auditRejected = 0;
+        renderAuditReport();
+        setReportStatus('report-status', 'پاسخ سرور شکل تاریخچه را نداشت؛ دوباره تازه‌سازی کنید.', true);
+        return null;
+      }
+      auditLimit = Number(data.limit) || found.length;
+      auditTruncated = data.truncated === true;
+      auditAccountAvailable = data.accountAvailable !== false;
+      var rows = [];
+      auditRejected = 0;
+      found.forEach(function (row) {
+        if (isAuditEvent(row)) rows.push(row); else auditRejected += 1;
+      });
+      auditEvents = rows;
+      renderAuditReport();
+      return null;
+    }).catch(function (error) {
+      auditEvents = null;
+      auditReadFailed = true;
+      auditRejected = 0;
+      renderAuditReport();
+      setReportStatus('report-status', reportErrorText(error, 'تاریخچهٔ فعالیت خوانده نشد.'), true);
+      return null;
+    });
+  }
+
+  function initializeAdminReportsPanel() {
+    var refresh = document.getElementById('report-refresh');
+    if (refresh) refresh.addEventListener('click', function () { loadAdminReports(true); });
+    var search = document.getElementById('report-search');
+    if (search) {
+      search.addEventListener('input', function () {
+        auditFilterText = search.value || '';
+        renderAuditReport();
+      });
+    }
+    var area = document.getElementById('report-area');
+    if (area) {
+      area.addEventListener('change', function () {
+        auditFilterArea = area.value || '';
+        renderAuditReport();
+      });
+    }
+    var source = document.getElementById('report-source');
+    if (source) {
+      source.addEventListener('change', function () {
+        auditFilterSource = source.value === 'account' || source.value === 'panel' ? source.value : '';
+        renderAuditReport();
+      });
+    }
   }
 
   /* Read-only email outbox counts (audit item 11). Everything on screen comes from grouped counts and one fixed
@@ -4381,6 +5746,7 @@
     works: null,
     worksRequest: null,
     worksFailed: false,
+    shelvesFailed: false,
     pageId: null,
     requested: null,
     page: null,
@@ -4389,6 +5755,7 @@
     selected: null,
     busy: false,
     device: 'desktop',
+    lang: 'fa',
     previewTimer: null,
     searchTimer: null,
     previewReady: false,
@@ -4485,6 +5852,29 @@
     return loadStudioWorks().then(function () { renderStudioInspector(); }, function () { renderStudioInspector(); });
   }
 
+  // The shelf picker reads the group list the collections panel already holds rather than asking for its own copy — the
+  // same reason the work picker reads the product cache. Two reads of one library would let the builder and the panel
+  // disagree about which groups exist. It fires only when a block actually shows the field, so a page with no
+  // collection block costs nothing.
+  function ensureStudioShelves() {
+    if (groupListRequest) {
+      return groupListRequest.then(function (groups) {
+        studioState.shelvesFailed = groups === null;
+        renderStudioInspector();
+        return groups;
+      });
+    }
+    return loadAdminGroups(false).then(function (groups) {
+      studioState.shelvesFailed = groups === null;
+      renderStudioInspector();
+      return groups;
+    }, function () {
+      studioState.shelvesFailed = true;
+      renderStudioInspector();
+      return null;
+    });
+  }
+
   function studioWorkspace(visible) {
     var workspace = document.getElementById('studio-workspace');
     var empty = document.getElementById('studio-no-page');
@@ -4506,7 +5896,10 @@
       adminSessionReady.then(function () {
         var status = document.getElementById('studio-page-filter');
         var query = document.getElementById('studio-page-search');
-        var params = '?kind=page';
+        // Phase F1 lists both kinds in one table. An artwork page was unreachable here before: it could be created
+        // through the form and edited by id, but the list asked for kind=page, so the owner had no way to find the
+        // page that carries a work's own text.
+        var params = '?kind=all';
         if (status && status.value) params += '&status=' + encodeURIComponent(status.value);
         if (query && query.value.trim()) params += '&q=' + encodeURIComponent(query.value.trim());
         return api('/api/admin/studio/pages' + params);
@@ -4556,6 +5949,19 @@
     return { draft: 'پیش‌نویس', ready: 'آمادهٔ انتشار', published: 'منتشرشده', disabled: 'از کار افتاده' }[status] || status;
   }
 
+  // A row has one line under the name it shows, so it states the English title when there is one and which side is
+  // missing when there is not. Saying 'بی‌تیتر' for a page that merely lacks an English name told the owner the page
+  // had no title at all, which is the opposite of what the registry knows.
+  function studioTitleLine(page) {
+    var title = page.title && typeof page.title === 'object' ? page.title : {};
+    var fa = String(title.fa || '').trim();
+    var en = String(title.en || '').trim();
+    if (fa && en) return en;
+    if (fa) return 'بدون تیتر انگلیسی';
+    if (en) return en + ' — بدون تیتر فارسی';
+    return 'بی‌تیتر';
+  }
+
   function renderStudioPageRows() {
     var body = document.getElementById('studio-page-rows');
     var empty = document.getElementById('studio-pages-empty');
@@ -4580,7 +5986,7 @@
       var nameStrong = document.createElement('strong');
       nameStrong.textContent = page.title.fa || page.title.en || page.slug;
       var nameSmall = document.createElement('small');
-      nameSmall.textContent = page.title.en && page.title.fa ? page.title.en : 'بی‌تیتر';
+      nameSmall.textContent = studioTitleLine(page);
       nameCell.appendChild(nameStrong);
       nameCell.appendChild(document.createElement('br'));
       nameCell.appendChild(nameSmall);
@@ -4596,6 +6002,14 @@
       pill.className = 'studio-pill is-' + page.status;
       pill.textContent = studioStatusLabel(page.status);
       statusCell.appendChild(pill);
+      // Both kinds share the table now, so a row says which one it is. An artwork page is edited exactly like a page
+      // but is the work's own document, and that difference has to be visible before the owner publishes it.
+      if (page.kind === 'artwork') {
+        var kindPill = document.createElement('span');
+        kindPill.className = 'studio-pill studio-kind';
+        kindPill.textContent = 'صفحهٔ اثر';
+        statusCell.appendChild(kindPill);
+      }
       row.appendChild(statusCell);
 
       var revisionCell = document.createElement('td');
@@ -4783,17 +6197,27 @@
         var label = document.createElement('label');
         label.className = 'block-field';
         var caption = document.createElement('span');
-        caption.textContent = primary.label;
+        caption.textContent = primary.label + ' (فارسی)';
+        var pair = studioTextPair(block.props[primary.name]);
         var input = document.createElement('input');
         input.type = 'text';
         input.className = 'block-text';
         input.maxLength = primary.max || 160;
-        input.value = typeof block.props[primary.name] === 'string' ? block.props[primary.name] : '';
+        input.value = pair.fa;
         input.dataset.studioField = primary.name;
         input.dataset.studioBlockId = block.id;
+        input.dataset.studioLang = 'fa';
         label.appendChild(caption);
         label.appendChild(input);
         item.appendChild(label);
+        // The quick box is Persian, so an English-only field would look empty here while the page has copy. Saying so
+        // on the card is what keeps the canvas from being a second, worse opinion about the same document.
+        if (!pair.fa && pair.en) {
+          var englishOnly = document.createElement('small');
+          englishOnly.className = 'block-lang-note';
+          englishOnly.textContent = 'فقط انگلیسی — در بازرسی هر دو زبان هست';
+          item.appendChild(englishOnly);
+        }
       }
       canvas.appendChild(item);
     });
@@ -4987,6 +6411,103 @@
     }
   }
 
+  // A collection block connects to a group by name, and the names come from the same list the collections panel edits.
+  // A radio set rather than a free-text box because the Owner should see which shelves exist and which are still
+  // drafts; a shelf that is not published shows as such here instead of surprising them with an empty public page.
+  function appendStudioGroup(row, block, field) {
+    var caption = document.createElement('span');
+    caption.className = 'inspector-caption';
+    caption.textContent = field.label;
+    row.appendChild(caption);
+    var chosen = typeof block.props[field.name] === 'string' ? block.props[field.name] : '';
+    var wrap = document.createElement('div');
+    wrap.className = 'inspector-choices';
+    var note = document.createElement('p');
+    note.className = 'works-note';
+    wrap.appendChild(note);
+    if (!Array.isArray(groupList)) {
+      if (groupList === null && !groupListRequest && !studioState.shelvesFailed) ensureStudioShelves();
+      note.textContent = groupListRequest
+        ? 'در حال خواندن مجموعه‌ها…'
+        : studioState.shelvesFailed
+          ? 'فهرست مجموعه‌ها خوانده نشد؛ اگر مهاجرت 0022_work_groups.sql اعمال نشده باشد، هیچ گروهی برای اتصال نیست.'
+          : 'فهرست مجموعه‌ها خوانده نشد؛ فعلاً نامک گروه را دستی وارد کنید.';
+      appendStudioGroupText(wrap, block, field, chosen);
+      row.appendChild(wrap);
+      return;
+    }
+    if (!groupList.length) {
+      note.textContent = 'هنوز هیچ مجموعه یا دسته‌بندی‌ای ساخته نشده است؛ از پنل «مجموعه‌ها» بسازید و اینجا وصلش کنید.';
+      appendStudioGroupText(wrap, block, field, chosen);
+      row.appendChild(wrap);
+      return;
+    }
+    var unknown = chosen && !groupList.some(function (group) { return group.slug === chosen; }) ? chosen : '';
+    note.textContent = groupNumber(groupList.length) + ' گروه ثبت است'
+      + (unknown ? ' — «' + unknown + '» در این فهرست نیست.' : '.')
+      + ' اتصال، اثری را به گروه اضافه نمی‌کند؛ فقط همان آثار گروه را در این بخش نشان می‌دهد.';
+    var labelId = 'studio-shelf-' + block.id;
+    var set = document.createElement('div');
+    set.className = 'inspector-choices';
+    set.setAttribute('role', 'radiogroup');
+    set.setAttribute('aria-labelledby', labelId);
+    caption.id = labelId;
+    if (unknown) set.appendChild(studioShelfOption(field.name, block.id, unknown, unknown, 'در فهرست گروه‌ها نیست', true));
+    set.appendChild(studioShelfOption(field.name, block.id, '', 'بدون گروه', 'بخش فقط متن خود را نشان می‌دهد', !unknown && chosen === ''));
+    groupList.forEach(function (group) {
+      var meta = (groupKindLabels[group.kind] || 'گروه') + ' · ' + (groupStatusLabels[group.status] || 'نامشخص')
+        + ' · ' + groupNumber(group.workCount) + ' اثر'
+        + (Number(group.visibleCount) < Number(group.workCount) ? ' (' + groupNumber(group.visibleCount) + ' دیده می‌شود)' : '');
+      set.appendChild(studioShelfOption(field.name, block.id, group.slug,
+        (group.title && group.title.fa) || group.slug, meta, chosen === group.slug));
+    });
+    wrap.appendChild(set);
+    row.appendChild(wrap);
+  }
+
+  function studioShelfOption(fieldName, blockId, value, name, meta, checked) {
+    var option = document.createElement('label');
+    option.className = 'choice-option';
+    var input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'studio-shelf-' + blockId;
+    input.value = value;
+    input.checked = Boolean(checked);
+    input.dataset.studioField = fieldName;
+    input.dataset.studioBlockId = blockId;
+    input.dataset.studioKind = 'groupRef';
+    option.appendChild(input);
+    var face = document.createElement('span');
+    face.className = 'choice-face';
+    var text = document.createElement('span');
+    text.textContent = name;
+    var detail = document.createElement('span');
+    detail.className = 'work-meta';
+    detail.textContent = meta;
+    face.appendChild(text);
+    face.appendChild(detail);
+    option.appendChild(face);
+    return option;
+  }
+
+  // The manual fallback, kept for the case the list cannot be read: the Owner may know the slug of a group that lives
+  // in a store this panel could not query, and naming it here costs nothing the server would not also accept.
+  function appendStudioGroupText(wrap, block, field, chosen) {
+    var label = document.createElement('label');
+    label.className = 'work-fallback';
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.dir = 'ltr';
+    input.maxLength = 80;
+    input.placeholder = 'نامک گروه، یا خالی';
+    input.value = chosen;
+    input.dataset.studioField = field.name;
+    input.dataset.studioBlockId = block.id;
+    input.dataset.studioKind = 'groupRef';
+    label.appendChild(input);
+    wrap.appendChild(label);
+  }
+
   function renderStudioInspector() {
     var host = document.getElementById('studio-inspector');
     var note = document.getElementById('studio-inspector-note');
@@ -5004,36 +6525,82 @@
       row.className = 'inspector-field';
       if (field.kind === 'choice') appendStudioChoices(row, block, field);
       else if (field.kind === 'artworkRefs') appendStudioWorks(row, block, field);
+      else if (field.kind === 'groupRef') appendStudioGroup(row, block, field);
       else appendStudioText(row, block, field);
       host.appendChild(row);
     });
     setStudioBlockControls(true);
   }
 
+  // The document shape of block copy is a language pair, and it is what the API answers with. A bare string is still
+  // read as Persian rather than blanked: a page saved before this rule holds one, and an editor showing an empty box
+  // over real stored text invites the Owner to retype what is already there.
+  function studioTextPair(raw) {
+    if (typeof raw === 'string') return { fa: raw, en: '' };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { fa: '', en: '' };
+    return { fa: String(raw.fa || ''), en: String(raw.en || '') };
+  }
+
+  // fa first, because it is the default language of the site and the side a visitor reads when nothing is translated.
+  var STUDIO_TEXT_LANGS = [['fa', 'فارسی', 'rtl'], ['en', 'English', 'ltr']];
+
+  function appendStudioLanguages(row, block, field) {
+    var caption = document.createElement('span');
+    caption.className = 'inspector-caption';
+    caption.textContent = field.label + ' (حداکثر ' + (field.max || 160) + ' در هر زبان)';
+    row.appendChild(caption);
+    var pair = studioTextPair(block.props[field.name]);
+    STUDIO_TEXT_LANGS.forEach(function (entry) {
+      var label = document.createElement('label');
+      label.className = 'studio-lang';
+      var name = document.createElement('span');
+      name.className = 'studio-lang-name';
+      name.textContent = entry[1];
+      label.appendChild(name);
+      var input;
+      if (field.multiline) {
+        input = document.createElement('textarea');
+        input.rows = 4;
+      } else {
+        input = document.createElement('input');
+        input.type = 'text';
+      }
+      input.dir = entry[2];
+      input.maxLength = field.max || 160;
+      input.value = pair[entry[0]];
+      input.dataset.studioField = field.name;
+      input.dataset.studioBlockId = block.id;
+      input.dataset.studioKind = 'text';
+      input.dataset.studioLang = entry[0];
+      label.appendChild(input);
+      row.appendChild(label);
+    });
+    // An untranslated side is not an error, so it is said once, quietly, and says what the visitor will actually get.
+    if ((pair.fa && !pair.en) || (pair.en && !pair.fa)) {
+      var note = document.createElement('small');
+      note.className = 'studio-lang-missing';
+      note.textContent = pair.fa
+        ? 'انگلیسی خالی است؛ بازدیدکنندهٔ انگلیسی همان متن فارسی را می‌بیند.'
+        : 'فارسی خالی است؛ بازدیدکنندهٔ فارسی همان متن انگلیسی را می‌بیند.';
+      row.appendChild(note);
+    }
+  }
+
   function appendStudioText(row, block, field) {
+    if (field.kind === 'text') {
+      appendStudioLanguages(row, block, field);
+      return;
+    }
     var label = document.createElement('label');
     var caption = document.createElement('span');
     caption.className = 'inspector-caption';
     caption.textContent = field.label + (field.max ? ' (حداکثر ' + field.max + ')' : '');
     label.appendChild(caption);
-    var input;
-    if (field.kind === 'link') {
-      input = document.createElement('input');
-      input.type = 'url';
-      input.dir = 'ltr';
-      input.placeholder = '/gallery/ یا https://…';
-      input.value = block.props[field.name] || '';
-    } else if (field.multiline) {
-      input = document.createElement('textarea');
-      input.rows = 4;
-      input.maxLength = field.max || 160;
-      input.value = block.props[field.name] || '';
-    } else {
-      input = document.createElement('input');
-      input.type = 'text';
-      input.maxLength = field.max || 160;
-      input.value = typeof block.props[field.name] === 'string' ? block.props[field.name] : '';
-    }
+    var input = document.createElement('input');
+    input.type = 'url';
+    input.dir = 'ltr';
+    input.placeholder = '/gallery/ یا https://…';
+    input.value = block.props[field.name] || '';
     input.dataset.studioField = field.name;
     input.dataset.studioBlockId = block.id;
     input.dataset.studioKind = field.kind;
@@ -5059,6 +6626,49 @@
     if (flag) flag.hidden = !changed;
     var save = document.getElementById('studio-save');
     if (save) save.disabled = studioState.busy || !changed;
+    paintStudioLanguage();
+  }
+
+  // How much of this page is written in both languages. Counted from the schema the inspector builds its fields from,
+  // so a field the owner has no control for is never reported as missing.
+  function studioLanguageTally(doc) {
+    var tally = { fields: 0, both: 0, single: 0, empty: 0 };
+    (doc && Array.isArray(doc.blocks) ? doc.blocks : []).forEach(function (block) {
+      studioFields(block.type).forEach(function (field) {
+        if (field.kind !== 'text') return;
+        var pair = studioTextPair(block.props ? block.props[field.name] : null);
+        tally.fields += 1;
+        if (pair.fa && pair.en) tally.both += 1;
+        else if (pair.fa || pair.en) tally.single += 1;
+        else tally.empty += 1;
+      });
+    });
+    return tally;
+  }
+
+  // The tally sits above the frame rather than inside it: it is a statement about the whole document, while the preview
+  // only ever shows one of its two languages. A one-language field is not an error — the renderer falls back — so the
+  // sentence says what a visitor will see instead of implying a broken page.
+  function paintStudioLanguage() {
+    var node = document.getElementById('studio-lang-summary');
+    if (!node) return;
+    node.classList.toggle('is-incomplete', false);
+    if (!studioState.doc) {
+      node.textContent = '';
+      return;
+    }
+    var tally = studioLanguageTally(studioState.doc);
+    if (!tally.fields) {
+      node.textContent = 'این صفحه هیچ متن قابل‌ترجمه‌ای ندارد.';
+      return;
+    }
+    var parts = [tally.both + ' از ' + tally.fields + ' متن دو زبانه است'];
+    if (tally.single) parts.push(tally.single + ' تنها یک زبان');
+    if (tally.empty) parts.push(tally.empty + ' هنوز خالی');
+    node.textContent = parts.join(' — ') + (tally.single
+      ? '؛ وقتی یک زبان خالی است، بازدیدکنندهٔ آن زبان متنِ زبان دیگر همان فیلد را می‌بیند.'
+      : '.');
+    node.classList.toggle('is-incomplete', Boolean(tally.single || tally.empty));
   }
 
   // The preview follows the working copy, not the stored one, and it is throttled so typing does not post a message
@@ -5073,15 +6683,42 @@
     }, 220);
   }
 
-  // Mounted once per page: re-setting `src` on every tab activation would reload a frame that already shows the right
-  // document and throw away the owner's unsaved live edits with it.
+  // One builder for every preview address. The frame picks its language from its own query string, so a URL built
+  // anywhere else would be a second answer to "which language is the owner looking at".
+  function studioPreviewUrl(id, lang) {
+    return '/studio/preview/' + encodeURIComponent(id) + '/?slot=draft&lang=' + (lang === 'en' ? 'en' : 'fa');
+  }
+
+  // Mounted once per page and per language: re-setting `src` on every tab activation would reload a frame that already
+  // shows the right document and throw away the owner's unsaved live edits with it. A language change is the one case
+  // where a reload is the whole point — the frame sets its own `dir` at boot — and the working copy survives it because
+  // it lives here and is re-pushed when the new document announces itself.
   function mountStudioPreview() {
     var frame = document.getElementById('studio-preview-frame');
     if (!frame || !studioState.pageId) return;
-    if (studioState.previewMounted === studioState.pageId && frame.getAttribute('src')) return;
-    studioState.previewMounted = studioState.pageId;
+    var mounted = studioState.pageId + '|' + studioState.lang;
+    if (studioState.previewMounted === mounted && frame.getAttribute('src')) return;
+    studioState.previewMounted = mounted;
     studioState.previewReady = false;
-    frame.src = '/studio/preview/' + encodeURIComponent(studioState.pageId) + '/?slot=draft';
+    frame.src = studioPreviewUrl(studioState.pageId, studioState.lang);
+  }
+
+  function setStudioPreviewLang(lang) {
+    var value = lang === 'en' ? 'en' : 'fa';
+    if (studioState.lang === value) return;
+    studioState.lang = value;
+    ['fa', 'en'].forEach(function (name) {
+      var button = document.getElementById('studio-lang-' + name);
+      if (!button) return;
+      var active = name === value;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    // The tab-out link is the other way into the same document, and it must not disagree with the framed one.
+    var link = document.getElementById('studio-preview-link');
+    if (link && studioState.pageId) link.href = studioPreviewUrl(studioState.pageId, value);
+    paintStudioLanguage();
+    mountStudioPreview();
   }
 
   // The frame lays out at a device's own width, which is only meaningful if the owner can see what width that turned
@@ -5127,6 +6764,7 @@
     studioFields(type).forEach(function (field) {
       if (field.kind === 'choice') props[field.name] = field.default || '';
       else if (field.kind === 'artworkRefs') props[field.name] = [];
+      else if (field.kind === 'text') props[field.name] = { fa: '', en: '' };
       else props[field.name] = '';
     });
     var block = { id: studioBlockId(), type: type, props: props };
@@ -5191,7 +6829,7 @@
     pushStudioPreview();
   }
 
-  function applyStudioField(blockId, fieldName, kind, raw, source) {
+  function applyStudioField(blockId, fieldName, kind, raw, source, lang) {
     var block = studioState.doc.blocks.find(function (item) { return item.id === blockId; });
     if (!block) return;
     if (kind === 'artworkRefs') {
@@ -5204,7 +6842,19 @@
       if (unique.length > limit) {
         setStudioStatus('سقف این بلوک ' + limit + ' اثر است؛ ' + (unique.length - limit) + ' نامک اضافه کنار گذاشته شد.', true);
       }
-    } else if (kind === 'text' || kind === 'link' || kind === 'choice') {
+    } else if (kind === 'groupRef') {
+      // One name or none. The server refuses anything that is not a slug, so the panel trims and lets an empty box mean
+      // an unconnected section rather than keeping a half-typed word in the document.
+      block.props[fieldName] = String(raw).trim();
+    } else if (kind === 'text') {
+      // One side of the pair changes and the other is carried over untouched. Writing a bare string here would be a
+      // second document format, and a preview keystroke that replaced the object would silently delete the text of the
+      // language the Owner was not looking at.
+      var side = lang === 'en' ? 'en' : 'fa';
+      var pair = studioTextPair(block.props[fieldName]);
+      pair[side] = String(raw);
+      block.props[fieldName] = pair;
+    } else if (kind === 'link' || kind === 'choice') {
       block.props[fieldName] = String(raw);
     }
     // The container the keystroke came from must not be rebuilt, or the caret is lost after the first character.
@@ -5232,7 +6882,10 @@
     if (!block) return;
     var editable = studioFields(block.type).find(function (field) { return field.name === data.field && field.kind === 'text'; });
     if (!editable) return;
-    applyStudioField(block.id, editable.name, 'text', data.text.slice(0, editable.max || 160), 'preview');
+    // The frame says which language it is showing, and that is the side the keystroke belongs to. Editing the Persian
+    // field because the panel assumes it would put English prose into the wrong language the moment the preview switches.
+    var side = data.lang === 'en' ? 'en' : 'fa';
+    applyStudioField(block.id, editable.name, 'text', data.text.slice(0, editable.max || 160), 'preview', side);
     setStudioStatus('متن در پیش‌نمایش ویرایش شد — تا ذخیره، روی سرور نیست.', false);
   }
 
@@ -5337,7 +6990,7 @@
     var sub = document.getElementById('studio-meta-sub');
     if (sub) sub.textContent = 'ویرایش ' + page.rev + ' · ' + (page.publishedRevision ? 'نسخهٔ زنده ' + page.publishedRevision : 'منتشر نشده');
     var link = document.getElementById('studio-preview-link');
-    if (link) link.href = '/studio/preview/' + encodeURIComponent(page.id) + '/?slot=draft';
+    if (link) link.href = studioPreviewUrl(page.id, studioState.lang);
   }
 
   function openStudioMeta(id) {
@@ -5742,7 +7395,7 @@
       canvas.addEventListener('input', function (event) {
         var input = event.target.closest('input[data-studio-field]');
         if (!input) return;
-        applyStudioField(input.dataset.studioBlockId, input.dataset.studioField, 'text', input.value, 'canvas');
+        applyStudioField(input.dataset.studioBlockId, input.dataset.studioField, 'text', input.value, 'canvas', input.dataset.studioLang);
       });
       canvas.addEventListener('keydown', function (event) {
         var item = event.target.closest('[data-studio-block]');
@@ -5824,7 +7477,7 @@
         }
         var input = event.target.closest('[data-studio-field]');
         if (!input || input.type === 'checkbox') return;
-        applyStudioField(input.dataset.studioBlockId, input.dataset.studioField, input.dataset.studioKind, input.value, 'inspector');
+        applyStudioField(input.dataset.studioBlockId, input.dataset.studioField, input.dataset.studioKind, input.value, 'inspector', input.dataset.studioLang);
       };
       inspector.addEventListener('input', onInspectorChange);
       inspector.addEventListener('change', onInspectorChange);
@@ -5851,6 +7504,10 @@
       if (button) button.addEventListener('click', function () { setStudioDevice(name); });
     });
     setStudioDevice('desktop');
+    ['fa', 'en'].forEach(function (name) {
+      var button = document.getElementById('studio-lang-' + name);
+      if (button) button.addEventListener('click', function () { setStudioPreviewLang(name); });
+    });
 
     var select = document.getElementById('studio-page-select');
     if (select) select.addEventListener('change', function () {
@@ -6136,6 +7793,23 @@
       slug.dir = 'ltr';
       slug.textContent = String(product.slug || '');
       textWrap.appendChild(slug);
+      // The studio line is text in an existing cell, not a column: the table stays five wide and a filter still costs
+      // nothing, while the owner can see which works a page depends on before touching a slug.
+      var usage = document.createElement('small');
+      usage.className = 'product-studio-usage';
+      usage.textContent = studioUsageLine(product);
+      if (usage.textContent) textWrap.appendChild(usage);
+      // The group line is a second text node in the same cell, for the same reason: the table stays five wide and a
+      // filter or a keystroke never costs a request.
+      var filed = document.createElement('small');
+      filed.className = 'product-group-usage';
+      filed.textContent = groupUsageLine(product);
+      if (filed.textContent) textWrap.appendChild(filed);
+      // A third text line in the same cell, for the same reason as the two above it: the table stays five wide.
+      var langs = document.createElement('small');
+      langs.className = 'product-lang-usage';
+      langs.textContent = productLanguageLine(product);
+      textWrap.appendChild(langs);
       nameWrap.appendChild(textWrap);
       nameCell.appendChild(nameWrap);
       row.appendChild(nameCell);
@@ -6177,6 +7851,7 @@
       appendProductAction(actions, product, 'edit', 'ویرایش');
       appendProductAction(actions, product, 'preview', 'پیش‌نمایش');
       appendProductAction(actions, product, 'detail', 'جزئیات');
+      appendProductAction(actions, product, 'images', 'تصویرها');
       appendProductAction(actions, product, 'delete', 'حذف');
       actionsCell.appendChild(actions);
       row.appendChild(actionsCell);
@@ -6185,25 +7860,35 @@
   }
 
   function productDetailRows(product) {
-    var fa = product.translations && product.translations.fa;
-    var en = product.translations && product.translations.en;
     var plateLabels = { 'art-orbit': 'مدار', 'art-fold': 'تاخوردگی', 'art-still': 'سکون' };
     return [
       ['نام مرجع', String(product.title || '—')],
       ['شناسهٔ پیوند', String(product.slug || '—')],
-      ['نام فارسی', fa && fa.title ? String(fa.title) : '— (همان نام مرجع)'],
-      ['نام انگلیسی', en && en.title ? String(en.title) : '— (همان نام مرجع)'],
       ['طرح نمایش', plateLabels[product.artworkKey] || String(product.artworkKey || '—')],
       ['توضیح مرجع', String(product.description || '—')],
-      ['مشخصات', Array.isArray(product.specs) && product.specs.length
-        ? product.specs.map(function (spec) { return String(spec.label || '') + ': ' + String(spec.value || ''); }).join(' — ')
-        : '—'],
+      ['مشخصات', Array.isArray(product.specs) && product.specs.length ? specLine(product.specs) : '—'],
+      // These six rows say what each audience actually reads, in the order the page resolves it: the language asked
+      // for, then the other language, then the reference record. A blank would read as a defect; the named source does not.
+      ['نام فارسی', productCopyText(product, 'fa', 'title', '— (همان نام مرجع)')],
+      ['نام انگلیسی', productCopyText(product, 'en', 'title', '— (همان نام مرجع)')],
+      ['توضیح فارسی', productCopyText(product, 'fa', 'description', '— (همان توضیح مرجع)')],
+      ['توضیح انگلیسی', productCopyText(product, 'en', 'description', '— (همان توضیح مرجع)')],
+      ['مشخصات فارسی', productCopyText(product, 'fa', 'specs', '— (همان مشخصات مرجع)')],
+      ['مشخصات انگلیسی', productCopyText(product, 'en', 'specs', '— (همان مشخصات مرجع)')],
       ['قیمت پایه', new Intl.NumberFormat('fa-IR').format(Number(product.basePriceToman || 0)) + ' تومان'],
       ['هزینهٔ ورود', new Intl.NumberFormat('fa-IR').format(Number(product.entryFeeToman || 0)) + ' تومان'],
       ['زمان آغاز', formatAdminProductDate(product.opensAt)],
       ['زمان پایان', formatAdminProductDate(product.closesAt)],
       ['وضعیت مزایده', String(product.status || 'نامشخص')],
       ['نمایش عمومی', product.hidden ? 'پنهان' : 'در فهرست عمومی'],
+      ['صفحه‌های استودیو', studioUsageLine(product) || 'خوانده نشد'],
+      ['صفحهٔ اثر در استودیو', (function () {
+        var references = studioRefsOf(product);
+        if (!references) return '—';
+        if (!references.artworkPage) return 'صفحه‌ای برای این اثر ساخته نشده';
+        return references.artworkPage.slug + ' — ' + studioStatusLabel(references.artworkPage.status);
+      })()],
+      ['قفسه‌بندی آثار', groupUsageLine(product) || 'خوانده نشد'],
       ['ساخته‌شده', formatAdminProductDate(product.createdAt)],
       ['آخرین ویرایش', formatAdminProductDate(product.updatedAt)]
     ];
@@ -6235,6 +7920,12 @@
     surface.scrollIntoView({ block: 'nearest' });
   }
 
+  // Both preview addresses are the public document with a language appended, so the switch can never point the frame at
+  // a route a visitor would not get.
+  function artworkPreviewUrl(path) {
+    return path + '?lang=' + (artworkPreviewLang === 'en' ? 'en' : 'fa');
+  }
+
   // The artwork preview is the same document the public page will render, framed at a device width: one component for
   // the owner and for the visitor, so a preview cannot flatter a work the public surface would show differently.
   function openArtworkPreview(product) {
@@ -6252,7 +7943,8 @@
     note.textContent = product.hidden
       ? 'این اثر پنهان است؛ پیش‌نمایش را همان قطعه‌بندی صفحهٔ اثر نشان می‌دهد، اما بازدیدکننده آن را در فهرست نمی‌بیند.'
       : 'همان قطعه‌بندی که صفحهٔ عمومی یک اثر را می‌سازد.';
-    frame.src = '/studio/preview/artwork/' + encodeURIComponent(slug) + '/';
+    artworkPreviewPath = '/studio/preview/artwork/' + encodeURIComponent(slug) + '/';
+    frame.src = artworkPreviewUrl(artworkPreviewPath);
     surface.hidden = false;
     setArtworkDevice(artworkPreviewDevice);
     surface.scrollIntoView({ block: 'nearest' });
@@ -6272,7 +7964,8 @@
     if (note) {
       note.textContent = 'همان قطعه‌بندی که صفحهٔ فهرست آثار خواهد داشت. تا وقتی سایت در حالت coming soon است، این صفحه عمومی نیست و فقط مدیر آن را می‌بیند.';
     }
-    frame.src = '/studio/preview/showcase/';
+    artworkPreviewPath = '/studio/preview/showcase/';
+    frame.src = artworkPreviewUrl(artworkPreviewPath);
     surface.hidden = false;
     setArtworkDevice(artworkPreviewDevice);
     surface.scrollIntoView({ block: 'nearest' });
@@ -6281,8 +7974,10 @@
   function closeArtworkPreview() {
     var surface = document.getElementById('artwork-preview');
     var frame = document.getElementById('artwork-preview-frame');
+    artworkPreviewPath = '';
     if (frame) frame.src = 'about:blank';
     if (surface) surface.hidden = true;
+    reportArtworkPreviewLine();
   }
 
   function setArtworkDevice(device) {
@@ -6297,22 +7992,251 @@
       button.classList.toggle('is-active', active);
       button.setAttribute('aria-pressed', String(active));
     });
-    reportArtworkWidth();
+    reportArtworkPreviewLine();
   }
 
-  function reportArtworkWidth() {
+  // Changing the language reloads the frame on the same document route, because the preview document reads ?lang= the
+  // way the public page does. Nothing here saves, publishes or touches the product record.
+  function setArtworkPreviewLang(lang) {
+    var value = lang === 'en' ? 'en' : 'fa';
+    if (artworkPreviewLang === value) return;
+    artworkPreviewLang = value;
+    ['fa', 'en'].forEach(function (name) {
+      var button = document.getElementById('artwork-lang-' + name);
+      if (!button) return;
+      var active = name === value;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    var frame = document.getElementById('artwork-preview-frame');
+    if (frame && artworkPreviewPath) frame.src = artworkPreviewUrl(artworkPreviewPath);
+    reportArtworkPreviewLine();
+  }
+
+  // The caption names the language the frame is drawing, so a pressed button is never the only evidence of what the
+  // owner is looking at, and it still says the language when the frame reports no width.
+  function reportArtworkPreviewLine() {
     var node = document.getElementById('artwork-preview-width');
     var frame = document.getElementById('artwork-preview-frame');
-    if (!node || !frame) return;
+    if (!node) return;
+    if (!artworkPreviewPath) { node.textContent = ''; return; }
+    var parts = ['پیش‌نمایش «' + (artworkPreviewLang === 'en' ? 'انگلیسی' : 'فارسی') + '» نمایش داده می‌شود'];
     var width = 0;
     try {
-      width = frame.contentWindow && frame.contentWindow.innerWidth ? frame.contentWindow.innerWidth : 0;
+      width = frame && frame.contentWindow && frame.contentWindow.innerWidth ? frame.contentWindow.innerWidth : 0;
     } catch (error) {
       width = 0;
     }
-    node.textContent = width
-      ? 'عرض کادر پیش‌نمایش ' + width + ' پیکسل است — همان عرضی که اثر در آن چیده می‌شود.'
-      : '';
+    if (width) parts.push('عرض کادر پیش‌نمایش ' + width + ' پیکسل است — همان عرضی که اثر در آن چیده می‌شود');
+    node.textContent = parts.join(' · ') + '.';
+  }
+
+  // Phase F1 — the studio read is deliberately kept off the products promise. A store without migration 0019 answers
+  // 503 here, and the catalog table must still list every work; an unreadable index leaves the rows silent instead of
+  // claiming a use the panel cannot prove.
+  function loadStudioReferences() {
+    if (studioRefsLoaded) return Promise.resolve(studioRefsCache);
+    if (studioRefsRequest) return studioRefsRequest;
+    studioRefsRequest = adminSessionReady.then(function () {
+      return api('/api/admin/studio/references');
+    }).then(function (data) {
+      studioRefsCache = data && data.available === true ? data : null;
+      studioRefsLoaded = Boolean(studioRefsCache);
+      studioRefsRequest = null;
+      if (studioRefsCache) {
+        if (Array.isArray(adminProductsCache)) renderAdminProducts();
+        // The groups panel reads the same index. Repainting here rather than at its own call site keeps one scan
+        // answering both tables, so the two panels cannot end up with different opinions about the studio.
+        if (groupList !== null) renderGroupRows();
+      }
+      return studioRefsCache;
+    }, function () {
+      studioRefsCache = null;
+      studioRefsLoaded = false;
+      studioRefsRequest = null;
+      return null;
+    });
+    return studioRefsRequest;
+  }
+
+  function forgetStudioReferences() {
+    studioRefsLoaded = false;
+    studioRefsRequest = null;
+    studioRefsCache = null;
+  }
+
+  function studioRefsOf(product) {
+    var slug = product && product.slug;
+    if (!slug || !studioRefsCache || !studioRefsCache.works) return null;
+    return studioRefsCache.works[slug] || { listingPages: [], artworkPage: null, publishedPages: 0 };
+  }
+
+  // Phase F2 — the same contract as the studio read. A store without migration 0022 answers 503 and the cache stays
+  // empty, so the rows say nothing about groups instead of claiming a library of none, and the read never sits on the
+  // critical path of the list: the table is on screen before this arrives.
+  function loadGroupMemberships() {
+    if (groupMemLoaded) return Promise.resolve(groupMemCache);
+    if (groupMemRequest) return groupMemRequest;
+    groupMemRequest = adminSessionReady.then(function () {
+      return api('/api/admin/groups/memberships');
+    }).then(function (data) {
+      groupMemCache = data && data.available === true ? data : null;
+      groupMemLoaded = Boolean(groupMemCache);
+      groupMemRequest = null;
+      if (groupMemCache && Array.isArray(adminProductsCache)) renderAdminProducts();
+      return groupMemCache;
+    }, function () {
+      groupMemCache = null;
+      groupMemLoaded = false;
+      groupMemRequest = null;
+      return null;
+    });
+    return groupMemRequest;
+  }
+
+  // A group write changes which works are filed, so the catalogue's copy of that fact is dropped rather than patched:
+  // the next list re-reads the truth from the server.
+  function forgetGroupMemberships() {
+    groupMemLoaded = false;
+    groupMemRequest = null;
+    groupMemCache = null;
+  }
+
+  function groupMembershipsOf(product) {
+    var id = product && product.id;
+    if (!id || !groupMemCache || !groupMemCache.memberships) return null;
+    return groupMemCache.memberships[id] || [];
+  }
+
+  function groupNames(list) {
+    var names = list.slice(0, 3).map(function (item) { return item.title && item.title.fa ? item.title.fa : item.slug; }).join('، ');
+    return list.length > 3 ? names + ' و ' + faNumber(list.length - 3) + ' دیگر' : names;
+  }
+
+  // A work already carrying a category is the one membership the Owner cannot add by surprise, so the editor names the
+  // category it will collide with before the write leaves, from the same index the artwork rows read.
+  function groupCategoryHeld(productId) {
+    var list = groupMemCache && groupMemCache.memberships ? groupMemCache.memberships[String(productId || '')] : null;
+    if (!Array.isArray(list)) return null;
+    var held = list.filter(function (item) { return item.kind === 'category'; });
+    return held.length ? held[0] : null;
+  }
+
+  // One short line per row: the collections that file this work and the category it carries. "بدون مجموعه و دسته" is
+  // stated as such, because an unfiled work is the fact that makes creating a group worth doing.
+  function groupUsageLine(product) {
+    var list = groupMembershipsOf(product);
+    if (!list) return '';
+    if (groupMemCache.complete === false) return 'بررسی گروه‌ها کامل نشد';
+    var collections = list.filter(function (item) { return item.kind === 'collection'; });
+    var categories = list.filter(function (item) { return item.kind === 'category'; });
+    var parts = [];
+    if (collections.length) parts.push(faNumber(collections.length) + ' مجموعه: ' + groupNames(collections));
+    if (categories.length) parts.push('دسته: ' + groupNames(categories));
+    return parts.length ? parts.join(' · ') : 'بدون مجموعه و دسته';
+  }
+
+  function faNumber(value) {
+    return new Intl.NumberFormat('fa-IR').format(Number(value || 0));
+  }
+
+  // An untranslated field is not a broken record: the page serves that field from the other language, and only falls
+  // back to the reference text when neither side is written. It is still a decision the owner has not made, so a row
+  // says how many of the three copy fields each language really carries. Both numbers come from the list payload this
+  // panel already holds, so a catalog of any size costs no extra request.
+  function translatedFieldCount(record) {
+    var value = record && typeof record === 'object' ? record : {};
+    var count = 0;
+    if (String(value.title || '').trim()) count += 1;
+    if (String(value.description || '').trim()) count += 1;
+    if (Array.isArray(value.specs) && value.specs.length) count += 1;
+    return count;
+  }
+
+  function productLanguageLine(product) {
+    var translations = product.translations && typeof product.translations === 'object' ? product.translations : {};
+    return 'فارسی ' + faNumber(translatedFieldCount(translations.fa)) + ' از ۳ متن · انگلیسی '
+      + faNumber(translatedFieldCount(translations.en)) + ' از ۳ متن';
+  }
+
+  function specLine(specs) {
+    return specPairs(specs, ' — ');
+  }
+
+  // What a reader in one language is actually served for one copy field, following the same order the public renderer
+  // uses: the language asked for, then the other language, then the reference record. The panel names the source rather
+  // than leaving the row empty, so an unwritten side reads as a decision still to make instead of a page gone blank.
+  function productCopyText(product, language, key, referenceLabel) {
+    var translations = product.translations && typeof product.translations === 'object' ? product.translations : {};
+    var other = language === 'fa' ? 'en' : 'fa';
+    var otherName = other === 'fa' ? 'فارسی' : 'انگلیسی';
+    var wanted = translations[language] || {};
+    var fallback = translations[other] || {};
+    if (key === 'specs') {
+      if (Array.isArray(wanted.specs) && wanted.specs.length) return specLine(wanted.specs);
+      if (Array.isArray(fallback.specs) && fallback.specs.length) return 'برگشت به مشخصات ' + otherName;
+      return referenceLabel;
+    }
+    if (String(wanted[key] || '').trim()) return String(wanted[key]);
+    if (String(fallback[key] || '').trim()) {
+      return 'برگشت به ' + (key === 'title' ? 'نام ' : 'توضیح ') + otherName;
+    }
+    return referenceLabel;
+  }
+
+  function studioPageNames(pages) {
+    var names = pages.slice(0, 3).map(function (page) { return page.slug; }).join('، ');
+    return pages.length > 3 ? names + ' و ' + faNumber(pages.length - 3) + ' دیگر' : names;
+  }
+
+  // One short line per row: how many studio pages name this work, whether any of them is live, and whether the work has
+  // an artwork page. "No studio use" is stated as such, because the absence is the fact that makes a rename safe.
+  function studioUsageLine(product) {
+    var references = studioRefsOf(product);
+    if (!references) return '';
+    if (studioRefsCache.complete === false) return 'بررسی استودیو کامل نشد';
+    var parts = [];
+    if (references.listingPages.length) {
+      parts.push(faNumber(references.listingPages.length) + ' صفحه: ' + studioPageNames(references.listingPages));
+      if (references.publishedPages) parts.push('زنده در ' + faNumber(references.publishedPages));
+    }
+    if (references.artworkPage) parts.push('صفحهٔ اثر');
+    return parts.length ? parts.join(' · ') : 'بدون استفاده در استودیو';
+  }
+
+  // The Persian mirror of the server guard, built from the same index the row shows. The refusal itself stays the
+  // server's: this only says, before and after, what that refusal will be about.
+  function studioRefusalMessage(product, verb) {
+    var action = verb === 'delete' ? 'حذف' : 'تغییر شناسه';
+    var references = studioRefsOf(product);
+    if (!references) {
+      return 'تا وقتی صفحه‌های استودیو خوانده نشده‌اند، ' + action + ' انجام نمی‌شود. یک بار فهرست آثار را تازه کنید.';
+    }
+    if (studioRefsCache.complete === false) {
+      return 'بیش از ' + faNumber(studioRefsCache.scanned) + ' صفحه در استودیو ثبت است، پس نمی‌توان مطمئن شد که این اثر هیچ‌جا نام برده نشده. '
+        + 'پیش از ' + action + '، صفحه‌های استودیو را کم کنید.';
+    }
+    var parts = [];
+    if (references.listingPages.length) {
+      parts.push(faNumber(references.listingPages.length) + ' صفحهٔ استودیو این اثر را نام می‌برد: '
+        + studioPageNames(references.listingPages)
+        + (references.publishedPages ? ' (' + faNumber(references.publishedPages) + ' صفحهٔ زنده)' : '')
+        + '.');
+    }
+    if (references.artworkPage) parts.push('صفحهٔ اثری به شناسهٔ «' + references.artworkPage.slug + '» در استودیو باز است.');
+    if (!parts.length) return '';
+    parts.push(verb === 'delete'
+      ? 'تا این صفحه‌ها اثر را ندارند، حذف ممکن نیست؛ اگر فقط نباید دیده شود، اثر را پنهان کنید.'
+      : 'اول شناسه را در همان صفحه‌ها عوض کنید، سپس شناسهٔ اثر را.');
+    return parts.join(' ');
+  }
+
+  // The server refuses a detached write in its own English guard text; the panel answers in Persian. Both describe the
+  // same condition because the panel read the same index the guard reads.
+  function productRefusalText(error, product, verb) {
+    var message = error && error.message ? String(error.message) : '';
+    if (!/studio/i.test(message)) return message;
+    return studioRefusalMessage(product, verb) || message;
   }
 
   function loadAdminProducts() {
@@ -6342,6 +8266,8 @@
       renderAdminProducts();
       adminProductsLoaded = true;
       adminProductsRequest = null;
+      loadGroupMemberships();
+      return loadStudioReferences();
     }).catch(function (error) {
       body.textContent = '';
       count.textContent = 'خطا در دریافت آثار';
@@ -6359,7 +8285,15 @@
   function deleteAdminProduct(product) {
     if (adminProductSavePending || !product || !product.id) return;
     var title = String(product.title || product.slug || product.id);
-    if (typeof window.confirm === 'function' && !window.confirm('اثر «' + title + '» حذف شود؟ حذف فقط برای اثری که ورودی یا پرداخت ندارد ممکن است.')) return;
+    // The guard the server will run is shown here first, in Persian, so the owner is never asked to confirm a delete
+    // that cannot happen. A stale cache still reaches the server, which decides on its own read.
+    var refusal = studioRefusalMessage(product, 'delete');
+    if (refusal && studioRefsOf(product)) {
+      showProductFormMessage(refusal, true);
+      return;
+    }
+    if (typeof window.confirm === 'function' && !window.confirm('اثر «' + title + '» حذف شود؟ حذف فقط برای اثری که ورودی یا پرداخت ندارد ممکن است. '
+      + 'پیوند این اثر با کتابخانهٔ تصویر برداشته می‌شود؛ خود فایل‌ها در کتابخانه می‌مانند. ' + groupDeleteSentence(product))) return;
     setProductFormBusy(true);
     showProductFormMessage('در حال حذف اثر...', false);
     adminSessionReady.then(function () {
@@ -6368,13 +8302,15 @@
       adminProductsLoaded = false;
       adminProductsRequest = null;
       adminProductsCache = null;
+      forgetStudioReferences();
+      forgetGroupMemberships();
       setProductFormBusy(false);
       return loadAdminProducts().then(function () {
         showProductFormMessage(adminProductsLoaded ? 'اثر حذف شد.' : 'اثر حذف شد، اما تازه‌سازی فهرست ناموفق بود.', !adminProductsLoaded);
       });
     }).catch(function (error) {
       setProductFormBusy(false);
-      showProductFormMessage(error && error.message ? error.message : 'حذف اثر انجام نشد.', true);
+      showProductFormMessage(productRefusalText(error, product, 'delete') || 'حذف اثر انجام نشد.', true);
     });
   }
 
@@ -6421,10 +8357,14 @@
     field.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   }
 
-  function specsToTextarea(specs) {
+  function specPairs(specs, separator) {
     return Array.isArray(specs)
-      ? specs.map(function (spec) { return String(spec.label || '') + ': ' + String(spec.value || ''); }).join('\n')
+      ? specs.map(function (spec) { return String(spec.label || '') + ': ' + String(spec.value || ''); }).join(separator)
       : '';
+  }
+
+  function specsToTextarea(specs) {
+    return specPairs(specs, '\n');
   }
 
   function setProductTranslationFields(language, translation) {
@@ -6510,6 +8450,7 @@
       if (action === 'delete') deleteAdminProduct(product);
       else if (action === 'preview') openArtworkPreview(product);
       else if (action === 'detail') showProductDetail(product);
+      else if (action === 'images') openMediaAttachForProduct(String(product.id));
       else openProductEditor(product);
     });
     var searchInput = document.getElementById('product-search');
@@ -6534,6 +8475,10 @@
     ['desktop', 'tablet', 'mobile'].forEach(function (name) {
       var button = document.getElementById('artwork-device-' + name);
       if (button) button.addEventListener('click', function () { setArtworkDevice(name); });
+    });
+    ['fa', 'en'].forEach(function (name) {
+      var button = document.getElementById('artwork-lang-' + name);
+      if (button) button.addEventListener('click', function () { setArtworkPreviewLang(name); });
     });
 
     form.addEventListener('submit', function (event) {
@@ -6610,6 +8555,9 @@
       };
       var method = id ? 'PUT' : 'POST';
       var path = id ? '/api/admin/products/' + encodeURIComponent(id) : '/api/admin/products';
+      // The guard runs against the slug the studio pages still name, not the one being typed, so the record is taken
+      // from the cache while it still holds the old value.
+      var editedProduct = id ? (adminProductsCache || []).filter(function (item) { return item && item.id === id; })[0] : null;
       setProductFormBusy(true);
       showProductFormMessage('در حال ذخیرهٔ اثر...', false);
       adminSessionReady.then(function () { return api(path, { method: method, body: payload }); }).then(function (data) {
@@ -6617,6 +8565,7 @@
         adminProductsLoaded = false;
         adminProductsRequest = null;
         adminProductsCache = null;
+        forgetStudioReferences();
         setProductFormBusy(false);
         closeProductEditor();
         return loadAdminProducts().then(function () {
@@ -6628,6 +8577,7 @@
         setProductFormBusy(false);
         var message = error && error.message ? error.message : '';
         if (/slug/i.test(message) && /(already in use|unique)/i.test(message)) message = 'این شناسهٔ پیوند قبلاً استفاده شده است؛ شناسهٔ دیگری انتخاب کنید.';
+        else if (/studio/i.test(message)) message = productRefusalText(error, editedProduct, 'rename') || message;
         showProductFormMessage(message || 'ذخیرهٔ اثر انجام نشد.', true);
       });
     });
@@ -6867,6 +8817,1576 @@
       button.disabled = false;
       button.removeAttribute('aria-busy');
     });
+  }
+
+  // Phase E4: the media library. This panel describes image files and how artworks use them. It does not upload,
+  // render or delete bytes, because where bytes may live is still an Owner decision
+  // (docs/media-storage-platform-review.md), and every statement about that below is read from the server rather than
+  // asserted here: the status route answers with the backend's own reason, and the assets route answers 503 with the
+  // migration it is waiting for.
+  var mediaList = null;
+  var mediaListRequest = null;
+  var mediaStatusData = null;
+  var mediaSelectedId = '';
+  var mediaDetail = null;
+  var mediaDetailRequest = null;
+  // Which artwork the in-flight or last-accepted detail read belongs to. A second click while the first read is
+  // running must not be answered with the first file's detail: the card, the label fields and every write that reads
+  // them belong to whatever this says.
+  var mediaDetailRequestId = '';
+  var mediaFilters = { q: '', format: '', usage: '', sort: 'recent' };
+  var mediaWritePending = false;
+  var mediaSearchTimer = null;
+  var mediaAttachProductId = '';
+  var mediaAttachChoice = { main: null, cover: null, gallery: [] };
+  var mediaAttachLoaded = false;
+  var mediaFormatLabels = { png: 'PNG', jpeg: 'JPEG', webp: 'WebP', avif: 'AVIF' };
+  var mediaSlotLabels = { main: 'تصویر اصلی', cover: 'کاور', gallery: 'گالری' };
+
+  function mediaEl(id) { return document.getElementById(id); }
+  function mediaNumber(value) { return new Intl.NumberFormat('fa-IR').format(Number(value) || 0); }
+  function mediaBytes(value) {
+    var bytes = Number(value) || 0;
+    if (bytes < 1024) return mediaNumber(bytes) + ' بایت';
+    if (bytes < 1048576) return mediaNumber(Math.round(bytes / 1024)) + ' کیلوبایت';
+    return mediaNumber(Math.round(bytes / 10240) / 100) + ' مگابایت';
+  }
+  function mediaRatio(width, height) {
+    var left = Number(width) || 0;
+    var right = Number(height) || 0;
+    if (!left || !right) return '—';
+    var remainder = left;
+    var divisor = right;
+    while (divisor) { var step = remainder % divisor; remainder = divisor; divisor = step; }
+    return (left / remainder) + ':' + (right / remainder);
+  }
+  function mediaOrientation(width, height) {
+    var left = Number(width) || 0;
+    var right = Number(height) || 0;
+    if (!left || !right) return 'ابعاد نامشخص';
+    if (left === right) return 'مربع';
+    return left > right ? 'افقی' : 'عمودی';
+  }
+  function setMediaMessage(id, text, isError) {
+    var node = mediaEl(id);
+    if (!node) return;
+    node.textContent = text;
+    node.classList.toggle('is-error', Boolean(isError));
+  }
+  function setMediaBusy(busy) {
+    mediaWritePending = busy;
+    ['media-refresh', 'media-save-meta', 'media-detach', 'media-delete', 'media-attach-save', 'media-gallery-add'].forEach(function (id) {
+      var control = mediaEl(id);
+      if (!control) return;
+      control.disabled = busy;
+      if (busy) control.setAttribute('aria-busy', 'true');
+      else control.removeAttribute('aria-busy');
+    });
+  }
+  function mediaAssetById(id) {
+    return (mediaList || []).find(function (asset) { return asset && asset.id === id; }) || null;
+  }
+  function mediaFact(label, value, mono) {
+    var wrap = document.createElement('div');
+    var term = document.createElement('dt');
+    term.textContent = label;
+    var valueNode = document.createElement('dd');
+    if (mono) {
+      var code = document.createElement('code');
+      code.dir = 'ltr';
+      code.textContent = value;
+      valueNode.appendChild(code);
+    } else {
+      valueNode.textContent = value;
+    }
+    wrap.appendChild(term);
+    wrap.appendChild(valueNode);
+    return wrap;
+  }
+
+  function renderMediaCallout() {
+    var note = mediaEl('media-backend-note');
+    if (!note) return;
+    if (!mediaStatusData) { note.textContent = 'وضعیت نگهداری فایل خوانده نشده است.'; return; }
+    if (!mediaStatusData.installed) {
+      note.textContent = 'جدول کتابخانه در این پایگاه داده ساخته نشده است؛ این پنل تا اعمال مهاجرت 0021_media_library.sql '
+        + 'فقط همان چیزی را نشان می‌دهد که سرور گزارش می‌کند.';
+      return;
+    }
+    if (!mediaStatusData.backend) {
+      note.textContent = 'هیچ محل نگهداری فایل انتخاب نشده است، بنابراین نه آپلودی پذیرفته می‌شود و نه تصویری قابل نمایش است.';
+      return;
+    }
+    note.textContent = 'محل نگهداری انتخاب‌شده: ' + mediaStatusData.backend + ' — '
+      + (mediaStatusData.servesBytes ? 'فایل قابل سرو است.' : (mediaStatusData.reason || 'فایل قابل سرو نیست.'));
+  }
+
+  function renderMediaSummary() {
+    var node = mediaEl('media-summary');
+    if (!node) return;
+    if (!mediaStatusData || !mediaStatusData.installed) { node.textContent = 'کتابخانه نصب نشده است'; return; }
+    var counts = mediaStatusData.counts || {};
+    node.textContent = mediaNumber(counts.assets) + ' توصیف فایل · ' + mediaNumber(counts.attached) + ' به‌کاررفته · '
+      + mediaBytes(counts.bytes);
+  }
+
+  function renderMediaRows() {
+    var body = mediaEl('media-rows');
+    var wrap = mediaEl('media-table-wrap');
+    var empty = mediaEl('media-empty');
+    if (!body || !wrap || !empty) return;
+    var assets = mediaList || [];
+    body.textContent = '';
+    var filtered = assets.length !== (mediaStatusData && mediaStatusData.counts ? mediaStatusData.counts.assets : assets.length);
+    var emptyTitle = mediaEl('media-empty-title');
+    var emptyNote = mediaEl('media-empty-note');
+    if (emptyTitle) emptyTitle.textContent = filtered ? 'تصویری با این فیلترها نیست' : 'تصویری ثبت نشده است';
+    if (emptyNote) emptyNote.textContent = filtered ? 'جستجو یا فیلتر را تغییر دهید.' : 'هیچ فایلی هنوز توصیف نشده است.';
+    wrap.hidden = assets.length === 0;
+    empty.hidden = assets.length !== 0;
+    assets.forEach(function (asset) {
+      var row = document.createElement('tr');
+      if (asset.id === mediaSelectedId) row.className = 'is-selected';
+      var labelCell = document.createElement('td');
+      var strong = document.createElement('strong');
+      strong.textContent = String(asset.label || '—');
+      labelCell.appendChild(strong);
+      var digest = document.createElement('small');
+      digest.className = 'media-digest';
+      digest.dir = 'ltr';
+      digest.textContent = String(asset.digest || '').slice(0, 12);
+      labelCell.appendChild(digest);
+      row.appendChild(labelCell);
+      var dimsCell = document.createElement('td');
+      var dims = document.createElement('span');
+      dims.className = 'media-dims';
+      dims.dir = 'ltr';
+      dims.textContent = (asset.width || 0) + '×' + (asset.height || 0);
+      dimsCell.appendChild(dims);
+      var shape = document.createElement('small');
+      shape.className = 'muted';
+      shape.textContent = mediaOrientation(asset.width, asset.height) + ' ' + mediaRatio(asset.width, asset.height);
+      dimsCell.appendChild(shape);
+      row.appendChild(dimsCell);
+      var sizeCell = document.createElement('td');
+      sizeCell.textContent = mediaBytes(asset.byteLength);
+      row.appendChild(sizeCell);
+      var formatCell = document.createElement('td');
+      var pill = document.createElement('span');
+      pill.className = 'status-pill';
+      pill.textContent = mediaFormatLabels[asset.format] || String(asset.format || '—');
+      formatCell.appendChild(pill);
+      row.appendChild(formatCell);
+      var useCell = document.createElement('td');
+      useCell.textContent = asset.uses ? mediaNumber(asset.uses) + ' جای' : 'بدون استفاده';
+      row.appendChild(useCell);
+      var actionCell = document.createElement('td');
+      var actions = document.createElement('div');
+      actions.className = 'row-actions';
+      [['info', 'اطلاعات'], ['attach', 'اتصال']].forEach(function (pair) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'small-action';
+        button.dataset.mediaAction = pair[0];
+        button.dataset.mediaAsset = asset.id;
+        button.setAttribute('aria-label', pair[1] + ' «' + String(asset.label || '') + '»');
+        button.textContent = pair[1];
+        actions.appendChild(button);
+      });
+      actionCell.appendChild(actions);
+      row.appendChild(actionCell);
+      body.appendChild(row);
+    });
+  }
+
+  function mediaQuery() {
+    var parts = [];
+    if (mediaFilters.q) parts.push('q=' + encodeURIComponent(mediaFilters.q));
+    if (mediaFilters.format) parts.push('format=' + encodeURIComponent(mediaFilters.format));
+    if (mediaFilters.usage) parts.push('usage=' + encodeURIComponent(mediaFilters.usage));
+    if (mediaFilters.sort) parts.push('sort=' + encodeURIComponent(mediaFilters.sort));
+    return parts.length ? '?' + parts.join('&') : '';
+  }
+
+  function loadAdminMediaAssets() {
+    var query = '/api/admin/media/assets' + mediaQuery();
+    mediaListRequest = api(query).then(function (data) {
+      mediaListRequest = null;
+      mediaList = data && Array.isArray(data.assets) ? data.assets : [];
+      renderMediaRows();
+      setMediaMessage('media-status', mediaList.length
+        ? mediaNumber(mediaList.length) + ' توصیف فایل خوانده شد. خودِ فایل در هیچ مکانی نگهداری نمی‌شود.'
+        : 'تصویری در این فهرست نیست.', false);
+      return mediaList;
+    }, function (error) {
+      mediaListRequest = null;
+      mediaList = [];
+      renderMediaRows();
+      setMediaMessage('media-status', error.message || 'فهرست کتابخانه خوانده نشد.', true);
+      return null;
+    });
+    return mediaListRequest;
+  }
+
+  function loadAdminMedia(force) {
+    if (mediaList && !force) { renderMediaRows(); return Promise.resolve(mediaList); }
+    setMediaMessage('media-status', 'در حال خواندن کتابخانه…', false);
+    var refresh = mediaEl('media-refresh');
+    if (refresh) refresh.disabled = true;
+    return api('/api/admin/media/status').then(function (data) {
+      mediaStatusData = data && typeof data === 'object' ? data : null;
+      renderMediaCallout();
+      renderMediaSummary();
+      if (mediaEl('media-refresh')) mediaEl('media-refresh').disabled = false;
+      if (!mediaStatusData || !mediaStatusData.installed) {
+        mediaList = [];
+        renderMediaRows();
+        setMediaMessage('media-status', mediaStatusData && mediaStatusData.reason
+          ? mediaStatusData.reason : 'کتابخانه در این پایگاه داده نصب نشده است.', true);
+        return null;
+      }
+      return loadAdminMediaAssets();
+    }, function (error) {
+      if (mediaEl('media-refresh')) mediaEl('media-refresh').disabled = false;
+      mediaStatusData = null;
+      mediaList = null;
+      renderMediaCallout();
+      renderMediaSummary();
+      renderMediaRows();
+      setMediaMessage('media-status', error.message || 'وضعیت کتابخانه خوانده نشد.', true);
+      return null;
+    });
+  }
+
+  function closeMediaDetail() {
+    mediaSelectedId = '';
+    mediaDetail = null;
+    // Closing while a read is running retires it: an answer that arrives after the Owner closed the card must not
+    // reopen it with a file nobody is looking at any more.
+    mediaDetailRequestId = '';
+    var card = mediaEl('media-detail-card');
+    if (card) card.hidden = true;
+    renderMediaRows();
+  }
+
+  function renderMediaDetail() {
+    var card = mediaEl('media-detail-card');
+    if (!card) return;
+    if (!mediaDetail || !mediaDetail.asset) { card.hidden = true; return; }
+    var asset = mediaDetail.asset;
+    var delivery = mediaDetail.delivery || {};
+    var uses = Array.isArray(mediaDetail.uses) ? mediaDetail.uses : [];
+    card.hidden = false;
+    var title = mediaEl('media-detail-title');
+    if (title) title.textContent = 'اطلاعات فایل';
+    var sub = mediaEl('media-detail-sub');
+    if (sub) sub.textContent = String(asset.label || '—');
+    var ratio = mediaEl('media-preview-ratio');
+    if (ratio) ratio.textContent = (asset.width || 0) + '×' + (asset.height || 0) + ' · ' + mediaRatio(asset.width, asset.height);
+    var previewNote = mediaEl('media-preview-note');
+    if (previewNote) {
+      previewNote.textContent = delivery.available
+        ? 'آدرس فایل: ' + String(asset.objectKey || '')
+        : 'فایل نمایش داده نمی‌شود: ' + String(delivery.reason || 'محل نگهداری فایل انتخاب نشده است.');
+    }
+    var preview = mediaEl('media-preview');
+    if (preview) preview.classList.toggle('is-unavailable', !delivery.available);
+    var facts = mediaEl('media-facts');
+    if (facts) {
+      facts.textContent = '';
+      facts.appendChild(mediaFact('قالب', mediaFormatLabels[asset.format] || String(asset.format || '—'), false));
+      facts.appendChild(mediaFact('ابعاد', (asset.width || 0) + ' در ' + (asset.height || 0) + ' پیکسل ('
+        + mediaOrientation(asset.width, asset.height) + ')', false));
+      facts.appendChild(mediaFact('اندازهٔ فایل', mediaBytes(asset.byteLength), false));
+      facts.appendChild(mediaFact('اثر انگشت SHA-256', String(asset.digest || '—'), true));
+      facts.appendChild(mediaFact('کلید فایل', String(asset.objectKey || '—'), true));
+      facts.appendChild(mediaFact('توصیف در', formatAdminSessionTime(asset.addedAt), false));
+      facts.appendChild(mediaFact('آخرین ویرایش', formatAdminSessionTime(asset.updatedAt) + ' · نسخه ' + mediaNumber(asset.revision), false));
+      facts.appendChild(mediaFact('سرو فایل', delivery.available ? 'در دسترس' : 'ممکن نیست', false));
+    }
+    var label = mediaEl('media-label');
+    if (label) label.value = String(asset.label || '');
+    var altEn = mediaEl('media-alt-en');
+    if (altEn) altEn.value = String(asset.altEn || '');
+    var altFa = mediaEl('media-alt-fa');
+    if (altFa) altFa.value = String(asset.altFa || '');
+    var deps = mediaEl('media-deps');
+    if (deps) {
+      deps.textContent = '';
+      uses.forEach(function (link) {
+        var item = document.createElement('li');
+        var name = document.createElement('strong');
+        name.textContent = String(link.productTitle || link.productId || '—');
+        item.appendChild(name);
+        var slot = document.createElement('span');
+        slot.textContent = (mediaSlotLabels[link.slot] || String(link.slot || '—'))
+          + (link.slot === 'gallery' ? ' · جایگاه ' + mediaNumber(link.position) : '');
+        item.appendChild(slot);
+        var code = document.createElement('code');
+        code.dir = 'ltr';
+        code.textContent = String(link.productId || '');
+        item.appendChild(code);
+        deps.appendChild(item);
+      });
+    }
+    var depsNote = mediaEl('media-deps-note');
+    if (depsNote) {
+      depsNote.textContent = uses.length
+        ? mediaNumber(uses.length) + ' اثر این فایل را نام می‌برد. تا وقتی این فهرست خالی نباشد، حذف پذیرفته نمی‌شود.'
+        : 'هیچ اثری این فایل را نام نمی‌برد.';
+    }
+    var detach = mediaEl('media-detach');
+    if (detach) detach.disabled = mediaWritePending || uses.length === 0;
+    var remove = mediaEl('media-delete');
+    if (remove) remove.disabled = mediaWritePending || uses.length !== 0;
+    var save = mediaEl('media-save-meta');
+    if (save) save.disabled = mediaWritePending;
+    setMediaMessage('media-detail-status', delivery.available
+      ? 'این فایل سرو می‌شود.'
+      : 'این فایل سرو نمی‌شود؛ کتابخانه فقط توصیف آن را نگه می‌دارد.', !delivery.available);
+  }
+
+  // The card between two reads: nothing of the previous file stays visible or writable. The label and alt fields are
+  // the body of a metadata save, so text left in them from another asset is text that would land on the wrong file.
+  function paintMediaLoading(id) {
+    var card = mediaEl('media-detail-card');
+    if (card) card.hidden = false;
+    var title = mediaEl('media-detail-title');
+    if (title) title.textContent = 'اطلاعات فایل';
+    var sub = mediaEl('media-detail-sub');
+    if (sub) sub.textContent = String(id || '—');
+    var ratio = mediaEl('media-preview-ratio');
+    if (ratio) ratio.textContent = '—';
+    var previewNote = mediaEl('media-preview-note');
+    if (previewNote) previewNote.textContent = '';
+    ['media-label', 'media-alt-en', 'media-alt-fa'].forEach(function (fieldId) {
+      var field = mediaEl(fieldId);
+      if (field) field.value = '';
+    });
+    var deps = mediaEl('media-deps');
+    if (deps) deps.textContent = '';
+    var depsNote = mediaEl('media-deps-note');
+    if (depsNote) depsNote.textContent = '';
+    ['media-detach', 'media-delete', 'media-save-meta'].forEach(function (buttonId) {
+      var button = mediaEl(buttonId);
+      if (button) button.disabled = true;
+    });
+    setMediaMessage('media-detail-status', 'در حال خواندن…', false);
+  }
+
+  function selectAdminMedia(id) {
+    // The click is honoured first: the row highlight, the attach card and the gallery add all read mediaSelectedId,
+    // so it must name the file the Owner pointed at, not the one whose read happens to be in flight.
+    mediaSelectedId = id;
+    renderMediaRows();
+    if (mediaDetailRequest) return mediaDetailRequest;
+    mediaDetail = null;
+    mediaDetailRequestId = id;
+    var request = api('/api/admin/media/assets/' + encodeURIComponent(id)).then(function (data) {
+      // A later selection owns the card. An answer for the file before it is dropped rather than painted, and it
+      // must not clear the marker of the read that is now the current one.
+      mediaDetailRequest = null;
+      mediaDetailRequestId = '';
+      mediaDetail = data && data.asset ? data : null;
+      renderMediaDetail();
+      if (!mediaDetail) setMediaMessage('media-detail-status', 'پاسخ سرور قابل خواندن نبود.', true);
+      return mediaDetail;
+    }, function (error) {
+      mediaDetailRequest = null;
+      mediaDetailRequestId = '';
+      mediaDetail = null;
+      var card = mediaEl('media-detail-card');
+      if (card) card.hidden = false;
+      setMediaMessage('media-detail-status', error.message || 'اطلاعات فایل خوانده نشد.', true);
+      return null;
+    });
+    mediaDetailRequest = request;
+    return request;
+  }
+
+  function afterMediaWrite(message, isError) {
+    setMediaBusy(false);
+    if (message) setMediaMessage('media-detail-status', message, isError);
+    return loadAdminMedia(true).then(function () {
+      if (mediaSelectedId) return selectAdminMedia(mediaSelectedId);
+      return null;
+    });
+  }
+
+  function saveAdminMediaMetadata(event) {
+    if (event) event.preventDefault();
+    if (!mediaDetail || !mediaDetail.asset || mediaWritePending) return;
+    var label = mediaEl('media-label');
+    var altEn = mediaEl('media-alt-en');
+    var altFa = mediaEl('media-alt-fa');
+    mediaWritePending = true;
+    setMediaBusy(true);
+    setMediaMessage('media-detail-status', 'در حال ذخیره…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/media/assets/' + encodeURIComponent(mediaDetail.asset.id), {
+        method: 'PUT',
+        body: {
+          revision: Number(mediaDetail.asset.revision) || 1,
+          label: label ? label.value.trim() : undefined,
+          altEn: altEn ? altEn.value.trim() : undefined,
+          altFa: altFa ? altFa.value.trim() : undefined
+        }
+      });
+    }).then(function () {
+      return afterMediaWrite('متن‌ها ذخیره شد.', false);
+    }, function (error) {
+      return afterMediaWrite(error.message || 'ذخیرهٔ متن‌ها انجام نشد.', true);
+    });
+  }
+
+  function detachAdminMedia() {
+    if (!mediaDetail || !mediaDetail.asset || mediaWritePending) return;
+    var uses = Array.isArray(mediaDetail.uses) ? mediaDetail.uses : [];
+    if (!uses.length) return;
+    if (typeof window.confirm === 'function'
+      && !window.confirm('این فایل از ' + mediaNumber(uses.length) + ' اثر جدا می‌شود. ادامه داده شود؟')) return;
+    mediaWritePending = true;
+    setMediaBusy(true);
+    setMediaMessage('media-detail-status', 'در حال جداکردن…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/media/assets/' + encodeURIComponent(mediaDetail.asset.id) + '/detach', { method: 'POST' });
+    }).then(function (data) {
+      var detached = data && Number(data.detached) ? Number(data.detached) : 0;
+      return afterMediaWrite(mediaNumber(detached) + ' پیوند جدا شد.', false);
+    }, function (error) {
+      return afterMediaWrite(error.message || 'جداکردن انجام نشد.', true);
+    });
+  }
+
+  function deleteAdminMedia() {
+    if (!mediaDetail || !mediaDetail.asset || mediaWritePending) return;
+    if (typeof window.confirm === 'function'
+      && !window.confirm('توصیف این فایل حذف شود؟ خودِ فایل در هیچ مکانی نیست و حذف نمی‌شود.')) return;
+    var id = mediaDetail.asset.id;
+    mediaWritePending = true;
+    setMediaBusy(true);
+    setMediaMessage('media-detail-status', 'در حال حذف…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/media/assets/' + encodeURIComponent(id), { method: 'DELETE' });
+    }).then(function () {
+      closeMediaDetail();
+      mediaWritePending = false;
+      setMediaBusy(false);
+      setMediaMessage('media-status', 'توصیف فایل حذف شد.', false);
+      return loadAdminMedia(true);
+    }, function (error) {
+      return afterMediaWrite(error.message || 'حذف انجام نشد.', true);
+    });
+  }
+
+  function mediaProductOptions() {
+    var select = mediaEl('media-attach-product');
+    if (!select) return;
+    var products = Array.isArray(adminProductsCache) ? adminProductsCache : [];
+    var previous = mediaAttachProductId;
+    select.textContent = '';
+    var placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = products.length ? 'یک اثر انتخاب کنید' : 'اثری خوانده نشده است';
+    select.appendChild(placeholder);
+    products.forEach(function (product) {
+      var option = document.createElement('option');
+      option.value = String(product.id || '');
+      option.textContent = String(product.title || product.slug || product.id || '—');
+      select.appendChild(option);
+    });
+    select.value = previous && products.some(function (product) { return String(product.id) === previous; }) ? previous : '';
+  }
+
+  function mediaAssetOptions(select, selectedId, allowEmpty, emptyLabel) {
+    if (!select) return;
+    select.textContent = '';
+    if (allowEmpty) {
+      var none = document.createElement('option');
+      none.value = '';
+      none.textContent = emptyLabel;
+      select.appendChild(none);
+    }
+    (mediaList || []).forEach(function (asset) {
+      var option = document.createElement('option');
+      option.value = asset.id;
+      option.textContent = String(asset.label || asset.id) + ' · ' + (asset.width || 0) + '×' + (asset.height || 0);
+      select.appendChild(option);
+    });
+    select.value = selectedId || '';
+    if (select.value !== (selectedId || '')) select.value = '';
+  }
+
+  function renderMediaAttach() {
+    var card = mediaEl('media-attach-card');
+    if (!card) return;
+    card.hidden = !mediaAttachLoaded;
+    mediaAssetOptions(mediaEl('media-attach-main'), mediaAttachChoice.main, true, 'بدون تصویر اصلی');
+    mediaAssetOptions(mediaEl('media-attach-cover'), mediaAttachChoice.cover, true, 'بدون کاور');
+    var list = mediaEl('media-gallery-list');
+    if (list) {
+      list.textContent = '';
+      mediaAttachChoice.gallery.forEach(function (id, index) {
+        var asset = mediaAssetById(id);
+        var item = document.createElement('li');
+        var label = document.createElement('strong');
+        label.textContent = (asset && asset.label) || id;
+        item.appendChild(label);
+        var dims = document.createElement('span');
+        dims.dir = 'ltr';
+        dims.textContent = asset ? (asset.width || 0) + '×' + (asset.height || 0) : '';
+        item.appendChild(dims);
+        var controls = document.createElement('span');
+        controls.className = 'row-actions';
+        [['up', '↑', index > 0], ['down', '↓', index < mediaAttachChoice.gallery.length - 1], ['remove', 'حذف', true]].forEach(function (pair) {
+          var button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'small-action';
+          button.dataset.mediaGallery = pair[0];
+          button.dataset.mediaAsset = id;
+          button.disabled = !pair[2];
+          button.setAttribute('aria-label', pair[0] === 'up' ? 'بالا بردن جایگاه ' + mediaNumber(index + 1)
+            : pair[0] === 'down' ? 'پایین بردن جایگاه ' + mediaNumber(index + 1) : 'حذف از گالری');
+          button.textContent = pair[1];
+          controls.appendChild(button);
+        });
+        item.appendChild(controls);
+        list.appendChild(item);
+      });
+    }
+    var note = mediaEl('media-gallery-note');
+    if (note) {
+      note.textContent = mediaAttachChoice.gallery.length
+        ? mediaNumber(mediaAttachChoice.gallery.length) + ' تصویر در گالری؛ ترتیب همان جایگاه ذخیره می‌شود.'
+        : 'گالری خالی است.';
+    }
+    var add = mediaEl('media-gallery-add');
+    if (add) {
+      add.disabled = mediaWritePending || !mediaSelectedId
+        || mediaAttachChoice.gallery.indexOf(mediaSelectedId) >= 0
+        || mediaAttachChoice.gallery.length >= 25;
+    }
+    var save = mediaEl('media-attach-save');
+    if (save) save.disabled = mediaWritePending || !mediaAttachProductId;
+    var sub = mediaEl('media-attach-title');
+    if (sub) sub.textContent = 'اتصال کتابخانه به اثر';
+  }
+
+  function openMediaAttach(productId) {
+    mediaAttachProductId = String(productId || '');
+    mediaAttachLoaded = true;
+    mediaAttachChoice = { main: null, cover: null, gallery: [] };
+    var card = mediaEl('media-attach-card');
+    if (card) card.hidden = false;
+    mediaProductOptions();
+    var select = mediaEl('media-attach-product');
+    if (select) select.value = mediaAttachProductId;
+    renderMediaAttach();
+    if (!mediaAttachProductId) {
+      setMediaMessage('media-attach-status', 'برای دیدن اتصال‌ها یک اثر انتخاب کنید.', false);
+      return Promise.resolve(null);
+    }
+    setMediaMessage('media-attach-status', 'در حال خواندن اتصال‌ها…', false);
+    return api('/api/admin/media/products/' + encodeURIComponent(mediaAttachProductId)).then(function (data) {
+      var media = data && data.media ? data.media : null;
+      mediaAttachChoice = media
+        ? {
+          main: media.main && media.main.assetId ? media.main.assetId : null,
+          cover: media.cover && media.cover.assetId ? media.cover.assetId : null,
+          gallery: Array.isArray(media.gallery) ? media.gallery.map(function (link) { return link.assetId; }) : []
+        }
+        : { main: null, cover: null, gallery: [] };
+      if (!mediaList || !mediaList.length) {
+        return loadAdminMedia(true).then(function () {
+          renderMediaAttach();
+          setMediaMessage('media-attach-status', 'اتصال‌ها خوانده شد.', false);
+          return media;
+        });
+      }
+      renderMediaAttach();
+      setMediaMessage('media-attach-status', 'اتصال‌ها خوانده شد.', false);
+      return media;
+    }, function (error) {
+      setMediaMessage('media-attach-status', error.message || 'اتصال‌ها خوانده نشد.', true);
+      return null;
+    });
+  }
+
+  function moveMediaGallery(id, direction) {
+    var index = mediaAttachChoice.gallery.indexOf(id);
+    if (index < 0) return;
+    var target = direction === 'up' ? index - 1 : index + 1;
+    if (target < 0 || target >= mediaAttachChoice.gallery.length) return;
+    var next = mediaAttachChoice.gallery.slice();
+    next[target] = mediaAttachChoice.gallery[index];
+    next[index] = mediaAttachChoice.gallery[target];
+    mediaAttachChoice.gallery = next;
+    renderMediaAttach();
+  }
+
+  function saveMediaAttach() {
+    if (!mediaAttachProductId || mediaWritePending) return;
+    var main = mediaEl('media-attach-main');
+    var cover = mediaEl('media-attach-cover');
+    mediaWritePending = true;
+    setMediaBusy(true);
+    setMediaMessage('media-attach-status', 'در حال ذخیره…', false);
+    adminSessionReady.then(function () {
+      return api('/api/admin/media/products/' + encodeURIComponent(mediaAttachProductId), {
+        method: 'PUT',
+        body: {
+          main: main && main.value ? main.value : null,
+          cover: cover && cover.value ? cover.value : null,
+          gallery: mediaAttachChoice.gallery.slice()
+        }
+      });
+    }).then(function (data) {
+      mediaWritePending = false;
+      setMediaBusy(false);
+      var media = data && data.media ? data.media : null;
+      if (media) {
+        mediaAttachChoice = {
+          main: media.main && media.main.assetId ? media.main.assetId : null,
+          cover: media.cover && media.cover.assetId ? media.cover.assetId : null,
+          gallery: Array.isArray(media.gallery) ? media.gallery.map(function (link) { return link.assetId; }) : []
+        };
+      }
+      setMediaMessage('media-attach-status', 'اتصال‌ها ذخیره شد.', false);
+      return loadAdminMedia(true).then(function () { renderMediaAttach(); });
+    }, function (error) {
+      mediaWritePending = false;
+      setMediaBusy(false);
+      setMediaMessage('media-attach-status', error.message || 'ذخیرهٔ اتصال‌ها انجام نشد.', true);
+      return null;
+    });
+  }
+
+  // Two ways in. From the artwork list, "تصویرها" switches to this section and loads that artwork's connections.
+  // From the library list, "اتصال" opens the same card with the chosen image ready to add. The products cache is
+  // lazily loaded by its own tab, so it is asked for here rather than assumed.
+  function openMediaAttachForProduct(productId) {
+    mediaPendingAttachProduct = String(productId || '');
+    var tab = document.querySelector('[data-tab="media"]');
+    if (tab) tab.click();
+    return Promise.resolve(loadAdminProducts()).then(function () {
+      return openMediaAttach(mediaPendingAttachProduct);
+    }, function () {
+      return openMediaAttach(mediaPendingAttachProduct);
+    });
+  }
+
+  function showMediaAttachCard() {
+    mediaAttachLoaded = true;
+    mediaProductOptions();
+    renderMediaAttach();
+    if (!mediaList) return loadAdminMedia(true).then(function () { renderMediaAttach(); });
+    return Promise.resolve(null);
+  }
+
+  function initializeAdminMediaPanel() {
+    var search = mediaEl('media-search');
+    if (search) {
+      search.addEventListener('input', function () {
+        if (mediaSearchTimer) window.clearTimeout(mediaSearchTimer);
+        mediaSearchTimer = window.setTimeout(function () {
+          mediaFilters.q = search.value.trim().slice(0, 80);
+          loadAdminMediaAssets();
+        }, 320);
+      });
+    }
+    [['media-format', 'format'], ['media-usage', 'usage'], ['media-sort', 'sort']].forEach(function (pair) {
+      var select = mediaEl(pair[0]);
+      if (!select) return;
+      select.addEventListener('change', function () {
+        mediaFilters[pair[1]] = select.value;
+        loadAdminMediaAssets();
+      });
+    });
+    var refresh = mediaEl('media-refresh');
+    if (refresh) refresh.addEventListener('click', function () { loadAdminMedia(true); });
+    var rows = mediaEl('media-rows');
+    if (rows) {
+      rows.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-media-action]');
+        if (!button) return;
+        var id = button.dataset.mediaAsset;
+        if (!id) return;
+        if (button.dataset.mediaAction === 'info') selectAdminMedia(id);
+        else selectAdminMedia(id).then(showMediaAttachCard);
+      });
+    }
+    var detailClose = mediaEl('media-detail-close');
+    if (detailClose) detailClose.addEventListener('click', closeMediaDetail);
+    var metaForm = mediaEl('media-meta-form');
+    if (metaForm) metaForm.addEventListener('submit', saveAdminMediaMetadata);
+    ['media-label', 'media-alt-en', 'media-alt-fa'].forEach(function (id) {
+      var field = mediaEl(id);
+      if (!field) return;
+      field.addEventListener('input', function () {
+        var save = mediaEl('media-save-meta');
+        if (save && !mediaWritePending) save.disabled = false;
+      });
+    });
+    var detach = mediaEl('media-detach');
+    if (detach) detach.addEventListener('click', detachAdminMedia);
+    var remove = mediaEl('media-delete');
+    if (remove) remove.addEventListener('click', deleteAdminMedia);
+    var attachClose = mediaEl('media-attach-close');
+    if (attachClose) attachClose.addEventListener('click', function () {
+      mediaAttachLoaded = false;
+      mediaAttachProductId = '';
+      var card = mediaEl('media-attach-card');
+      if (card) card.hidden = true;
+    });
+    var attachProduct = mediaEl('media-attach-product');
+    if (attachProduct) attachProduct.addEventListener('change', function () { openMediaAttach(attachProduct.value); });
+    var attachSave = mediaEl('media-attach-save');
+    if (attachSave) attachSave.addEventListener('click', saveMediaAttach);
+    var gallery = mediaEl('media-gallery-list');
+    if (gallery) {
+      gallery.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-media-gallery]');
+        if (!button) return;
+        var id = button.dataset.mediaAsset;
+        var action = button.dataset.mediaGallery;
+        if (action === 'remove') {
+          mediaAttachChoice.gallery = mediaAttachChoice.gallery.filter(function (item) { return item !== id; });
+          renderMediaAttach();
+          return;
+        }
+        moveMediaGallery(id, action);
+      });
+    }
+    var galleryAdd = mediaEl('media-gallery-add');
+    if (galleryAdd) galleryAdd.addEventListener('click', function () {
+      if (!mediaSelectedId || mediaAttachChoice.gallery.indexOf(mediaSelectedId) >= 0) return;
+      if (mediaAttachChoice.gallery.length >= 25) return;
+      mediaAttachChoice.gallery = mediaAttachChoice.gallery.concat([mediaSelectedId]);
+      renderMediaAttach();
+    });
+    ['media-attach-main', 'media-attach-cover'].forEach(function (id) {
+      var select = mediaEl(id);
+      if (!select) return;
+      select.addEventListener('change', function () {
+        mediaAttachChoice[id === 'media-attach-main' ? 'main' : 'cover'] = select.value || null;
+      });
+    });
+  }
+
+  var mediaPendingAttachProduct = '';
+
+  // Phase F2 — collections and categories. One section serves both words because one table does: the kind select is the
+  // only place the Owner chooses which rule applies, and the database refuses the violation — a second category on one
+  // work, a published group with nothing in it, a membership rewritten in place — rather than trusting this panel to
+  // have said so first. Nothing here uploads, prices or hides anything: a group is a way of naming works, and the
+  // visitor's projection of it is a separate read behind the gate that already decides what a visitor may see.
+  var groupList = null;
+  var groupListRequest = null;
+  var groupLimits = { maxWorks: 100, listMax: 200 };
+  var groupFilters = { q: '', kind: '', status: '' };
+  var groupSearchTimer = null;
+  var groupWritePending = false;
+  var groupEditorOpen = false;
+  var groupEditId = '';
+  var groupEditSlug = '';
+  var groupEditRev = 0;
+  var groupEditStatus = 'draft';
+  var groupEditWorks = [];
+  var groupEditSavedWorks = '';
+  var groupKindLabels = { collection: 'مجموعه', category: 'دسته‌بندی' };
+  var groupStatusLabels = { draft: 'پیش‌نویس', published: 'منتشرشده' };
+  var groupPositionMax = 999;
+
+  function groupEl(id) { return document.getElementById(id); }
+  function groupNumber(value) { return new Intl.NumberFormat('fa-IR').format(Number(value) || 0); }
+  function groupFieldValue(id) {
+    var node = groupEl(id);
+    return node && typeof node.value === 'string' ? node.value : '';
+  }
+
+  function setGroupMessage(id, text, isError) {
+    var node = groupEl(id);
+    if (!node) return;
+    node.textContent = text;
+    node.classList.toggle('is-error', Boolean(isError));
+  }
+
+  // A disabled control is the honest affordance here: kind cannot change after the row exists, and there is no
+  // membership to save before the group itself has been written.
+  function syncGroupControls() {
+    var pending = groupWritePending;
+    var saved = Boolean(groupEditId);
+    var set = function (id, disabled) { var node = groupEl(id); if (node) node.disabled = disabled; };
+    set('group-refresh', pending);
+    set('group-new', pending);
+    set('group-save', pending || !groupEditorOpen);
+    set('group-publish', pending || !saved);
+    set('group-delete', pending || !saved);
+    set('group-work-pick', pending || !saved);
+    set('group-works-save', pending || !saved || groupEditWorks.join(',') === groupEditSavedWorks);
+    var kind = groupEl('group-kind');
+    if (kind) kind.disabled = !pending && saved;
+  }
+
+  function groupBusy(busy, text) {
+    groupWritePending = Boolean(busy);
+    syncGroupControls();
+    if (text) setGroupMessage('group-edit-status', text, false);
+  }
+
+  function groupQuery() {
+    var parts = [];
+    if (groupFilters.q) parts.push('q=' + encodeURIComponent(groupFilters.q));
+    if (groupFilters.kind) parts.push('kind=' + encodeURIComponent(groupFilters.kind));
+    if (groupFilters.status) parts.push('status=' + encodeURIComponent(groupFilters.status));
+    return parts.length ? '?' + parts.join('&') : '';
+  }
+
+  // The studio half of the group panel. A group's membership is a foreign key and follows it anywhere, but a
+  // collection block stores the group's slug inside its own document, and that is the one thing a rename or a delete
+  // cannot carry along. The panel reads the same cached index the products panel uses, so a row and the server's guard
+  // answer from one scan rather than from two opinions.
+  function groupStudioRefs(slug) {
+    if (!slug || !studioRefsCache || !studioRefsCache.groups) return null;
+    return studioRefsCache.groups[slug] || { listingPages: [], publishedPages: 0 };
+  }
+
+  function groupStudioLine(slug) {
+    if (!studioRefsCache) return '';
+    if (studioRefsCache.complete === false) return 'بررسی استودیو کامل نشد';
+    var references = groupStudioRefs(slug);
+    if (!references) return 'استودیو خوانده نشده';
+    if (!references.listingPages.length) return 'بدون استفاده در استودیو';
+    return faNumber(references.listingPages.length) + ' صفحهٔ استودیو: ' + studioPageNames(references.listingPages)
+      + (references.publishedPages ? ' (زنده در ' + faNumber(references.publishedPages) + ')' : '');
+  }
+
+  // The Persian mirror of assertGroupDetached, from the same index the guard reads. An unread studio is not an empty
+  // one: the panel waits for the read instead of guessing that a rename is safe.
+  function groupStudioRefusal(slug, verb) {
+    var action = verb === 'delete' ? 'حذف' : 'تغییر شناسه';
+    if (!studioRefsCache) {
+      return 'تا وقتی صفحه‌های استودیو خوانده نشده‌اند، ' + action + ' انجام نمی‌شود. یک بار فهرست گروه‌ها را تازه کنید.';
+    }
+    if (studioRefsCache.complete === false) {
+      return 'بیش از ' + faNumber(studioRefsCache.scanned) + ' صفحه در استودیو ثبت است، پس نمی‌توان مطمئن شد که این گروه '
+        + 'هیچ‌جا نام برده نشده. پیش از ' + action + '، صفحه‌های استودیو را کم کنید.';
+    }
+    var references = groupStudioRefs(slug);
+    if (!references || !references.listingPages.length) return '';
+    return faNumber(references.listingPages.length) + ' صفحهٔ استودیو این گروه را نام می‌برد: '
+      + studioPageNames(references.listingPages)
+      + (references.publishedPages ? ' (' + faNumber(references.publishedPages) + ' صفحهٔ زنده)' : '')
+      + '. ' + (verb === 'delete'
+        ? 'تا از آن صفحه‌ها برداشته نشود، حذف ممکن نیست؛ اگر فقط نباید دیده شود، انتشارش را بردارید.'
+        : 'اول نام را در همان صفحه‌ها عوض کنید، سپس شناسهٔ گروه را.');
+  }
+
+  // The server refuses in its own English guard text; the panel answers in Persian. Only the sentences this surface can
+  // actually cause are rewritten — everything else reaches the Owner as the server said it.
+  function groupServerText(error) {
+    var message = error && error.message ? String(error.message) : '';
+    if (!message) return 'کار انجام نشد.';
+    if (/0022|has not been applied|no such table/i.test(message)) {
+      return 'مجموعه‌ها در این پایگاه داده موجود نیستند: مهاجرت 0022_work_groups.sql هنوز اعمال نشده است. '
+        + 'تا اعمال آن، این پنل نه گروهی را خالی نشان می‌دهد و نه چیزی می‌نویسد.';
+    }
+    // The server names the pages in its own sentence; the panel keeps those Latin slugs and says what to do with them.
+    // Rewriting the whole thing from the client cache would be a second opinion about a write that already happened.
+    if (/Studio pages still name this group/i.test(message)) {
+      return 'استودیو هنوز این گروه را نام می‌برد، پس کار انجام نشد: ' + message.replace(/^.*:\s*/, '');
+    }
+    if (/Too many studio pages/i.test(message)) {
+      return 'صفحه‌های استودیو بیشتر از آن است که بتوان مطمئن شد این گروه هیچ‌جا نام برده نشده؛ '
+        + 'پیش از این کار، صفحه‌های استودیو را کم کنید.';
+    }
+    if (/revision|changed since|another window/i.test(message)) {
+      return 'این گروه پس از بارگذاری این پنل عوض شده است. «تازه‌سازی» بزنید و دوباره بخواهید.';
+    }
+    if (/no works yet|cannot be published/i.test(message)) {
+      return 'گروهی که هیچ اثری ندارد منتشر نمی‌شود؛ اول دست‌کم یک اثر اضافه کنید.';
+    }
+    if (/created as a draft/i.test(message)) return 'گروه همیشه به‌صورت پیش‌نویس ساخته می‌شود.';
+    if (/at most one category/i.test(message)) {
+      return 'این اثر هم‌اکنون یک دسته‌بندی دارد؛ تا از همان دسته برداشته نشده، دستهٔ دومی نمی‌گیرد.';
+    }
+    if (/back-stamped/i.test(message)) return 'گروه نمی‌تواند پیش از زمان ساخت خود تاریخ بخورد.';
+    if (/same position/i.test(message)) return 'دو اثر نمی‌توانند یک ترتیب داشته باشند.';
+    if (/already used/i.test(message)) return 'این شناسهٔ پیوند را گروه دیگری دارد.';
+    if (/must be lowercase/i.test(message)) {
+      return 'شناسهٔ پیوند فقط حرف کوچک لاتین، رقم و خط تیره است و با حرف یا رقم شروع می‌شود.';
+    }
+    if (/must name catalogue ids|not in the database|Unknown work/i.test(message)) {
+      return 'یکی از آثار در فهرست نیست. فهرست آثار را تازه کنید و دوباره بچینید.';
+    }
+    if (/is required|must be text|too long|must not contain markup/i.test(message)) {
+      return 'نام یا شناسهٔ گروه کامل نیست یا طولش از حد مجاز بیشتر است.';
+    }
+    if (/must be between/i.test(message)) return 'ترتیب نمایش باید عددی بین ۰ تا ' + groupNumber(groupPositionMax) + ' باشد.';
+    if (/must be confirmed/i.test(message)) return 'انتشار یا لغو انتشار باید تأیید شود.';
+    if (/not found/i.test(message)) return 'گروه پیدا نشد؛ شاید حذف شده باشد.';
+    return message;
+  }
+
+  function groupFiltersActive() {
+    return Boolean(groupFilters.q || groupFilters.kind || groupFilters.status);
+  }
+
+  function renderGroupCallout() {
+    var note = groupEl('group-model-note');
+    if (!note) return;
+    if (!groupList) {
+      note.textContent = 'تا وقتی فهرست گروه‌ها خوانده نشود، چیزی دربارهٔ نوع‌ها یا قاعدهٔ آن‌ها گفته نمی‌شود.';
+      return;
+    }
+    note.textContent = 'نوع یک گروه پس از ساخت عوض نمی‌شود: «مجموعه» دستی و ترتیب‌دار است و یک اثر می‌تواند در چند مجموعه باشد؛ '
+      + '«دسته‌بندی» یک برچسب است و هر اثر حداکثر یکی دارد. منتشرکردن گروه هیچ اثری را زنده نمی‌کند — اثری که پنهان یا '
+      + 'پیش‌نویس باشد در شمار گروه می‌آید ولی برای بازدیدکننده دیده نمی‌شود.';
+  }
+
+  function renderGroupSummary() {
+    var node = groupEl('group-summary');
+    if (!node) return;
+    if (!groupList) { node.textContent = 'خوانده نشده'; return; }
+    var collections = 0;
+    var categories = 0;
+    var published = 0;
+    groupList.forEach(function (group) {
+      if (group.kind === 'category') categories += 1; else collections += 1;
+      if (group.status === 'published') published += 1;
+    });
+    node.textContent = (groupFiltersActive() ? 'در این خواندن: ' : '')
+      + groupNumber(collections) + ' مجموعه و ' + groupNumber(categories) + ' دسته · '
+      + groupNumber(published) + ' منتشرشده';
+  }
+
+  function renderGroupRows() {
+    var body = groupEl('group-rows');
+    var wrap = groupEl('group-table-wrap');
+    var empty = groupEl('group-empty');
+    if (!body || !wrap || !empty) return;
+    var groups = groupList || [];
+    body.textContent = '';
+    wrap.hidden = groups.length === 0;
+    empty.hidden = groups.length !== 0 || groupList === null;
+    var emptyTitle = groupEl('group-empty-title');
+    var emptyNote = groupEl('group-empty-note');
+    if (emptyTitle) emptyTitle.textContent = groupFiltersActive() ? 'گروهی با این فیلترها نیست' : 'گروهی ثبت نشده است';
+    if (emptyNote) {
+      emptyNote.textContent = groupFiltersActive()
+        ? 'جستجو یا فیلتر را تغییر دهید.'
+        : 'هنوز مجموعه یا دسته‌بندی‌ای ساخته نشده است.';
+    }
+    groups.forEach(function (group) {
+      var row = document.createElement('tr');
+      if (group.id === groupEditId) row.className = 'is-selected';
+      var nameCell = document.createElement('td');
+      var strong = document.createElement('strong');
+      strong.textContent = String((group.title && group.title.fa) || group.slug || '—');
+      nameCell.appendChild(strong);
+      var en = document.createElement('small');
+      en.dir = 'ltr';
+      en.textContent = String((group.title && group.title.en) || '');
+      nameCell.appendChild(en);
+      var slug = document.createElement('small');
+      slug.className = 'group-slug';
+      slug.dir = 'ltr';
+      slug.textContent = String(group.slug || '');
+      nameCell.appendChild(slug);
+      // Text in an existing cell, not a column, exactly as the catalogue row does it: the studio read arrives after the
+      // table and repaints the rows, so no filter or keystroke costs a request, and a row never claims a use the
+      // panel cannot prove.
+      var studioLine = document.createElement('small');
+      studioLine.className = 'group-studio-usage';
+      studioLine.textContent = groupStudioLine(group.slug);
+      if (studioLine.textContent) nameCell.appendChild(studioLine);
+      row.appendChild(nameCell);
+      var kindCell = document.createElement('td');
+      var kindPill = document.createElement('span');
+      kindPill.className = 'group-kind is-' + (group.kind === 'category' ? 'category' : 'collection');
+      kindPill.textContent = groupKindLabels[group.kind] || String(group.kind || '—');
+      kindCell.appendChild(kindPill);
+      row.appendChild(kindCell);
+      var countCell = document.createElement('td');
+      var counts = document.createElement('span');
+      counts.className = 'group-counts';
+      counts.textContent = groupNumber(group.workCount) + ' / ' + groupNumber(group.visibleCount);
+      countCell.appendChild(counts);
+      var countNote = document.createElement('small');
+      countNote.textContent = Number(group.visibleCount) < Number(group.workCount)
+        ? 'بعضی آثار برای بازدیدکننده نیست' : 'همه برای بازدیدکننده';
+      countCell.appendChild(countNote);
+      row.appendChild(countCell);
+      var statusCell = document.createElement('td');
+      var status = document.createElement('span');
+      status.className = 'status-pill ' + (group.status === 'published' ? 'listed-status' : 'hidden-status');
+      status.textContent = groupStatusLabels[group.status] || String(group.status || 'نامشخص');
+      statusCell.appendChild(status);
+      var rev = document.createElement('small');
+      rev.className = 'muted';
+      rev.textContent = 'نسخه ' + groupNumber(group.revision);
+      statusCell.appendChild(rev);
+      row.appendChild(statusCell);
+      var positionCell = document.createElement('td');
+      positionCell.textContent = groupNumber(group.position);
+      row.appendChild(positionCell);
+      var actionCell = document.createElement('td');
+      var actions = document.createElement('div');
+      actions.className = 'row-actions';
+      var open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'small-action';
+      open.dataset.groupAction = 'open';
+      open.dataset.groupId = String(group.id);
+      open.setAttribute('aria-label', 'ویرایش «' + String((group.title && group.title.fa) || group.slug || '') + '»');
+      open.textContent = 'ویرایش';
+      actions.appendChild(open);
+      actionCell.appendChild(actions);
+      row.appendChild(actionCell);
+      body.appendChild(row);
+    });
+  }
+
+  function loadAdminGroupList() {
+    var request = api('/api/admin/groups' + groupQuery());
+    groupListRequest = request.then(function (data) {
+      groupListRequest = null;
+      if (!data || !Array.isArray(data.groups)) throw new Error('ساختار پاسخ گروه‌ها معتبر نیست.');
+      groupList = data.groups;
+      if (Number(data.maxWorks) > 0) groupLimits.maxWorks = Number(data.maxWorks);
+      if (Number(data.listMax) > 0) groupLimits.listMax = Number(data.listMax);
+      // Off the list promise, like the catalogue fires it: an unread studio leaves the rows silent, and the repaint
+      // happens in the read itself.
+      loadStudioReferences();
+      renderGroupRows();
+      renderGroupSummary();
+      renderGroupCallout();
+      syncGroupControls();
+      setGroupMessage('group-status', groupList.length
+        ? groupNumber(groupList.length) + ' گروه خوانده شد.'
+          + (groupList.length >= groupLimits.listMax ? ' فهرست به ' + groupNumber(groupLimits.listMax)
+            + ' گروه محدود شد؛ فیلتر را تنگ‌تر کنید.' : '')
+        : 'گروهی در این خواندن نیست.', false);
+      return groupList;
+    }, function (error) {
+      groupListRequest = null;
+      // An unread list is not an empty one: the table stays blank and the status line says why, so a missing migration
+      // never invites the Owner to re-create rows that exist.
+      groupList = null;
+      renderGroupRows();
+      renderGroupSummary();
+      renderGroupCallout();
+      syncGroupControls();
+      setGroupMessage('group-status', groupServerText(error), true);
+      return null;
+    });
+    return groupListRequest;
+  }
+
+  function loadAdminGroups(force) {
+    if (groupList && !force) {
+      renderGroupRows();
+      renderGroupSummary();
+      renderGroupCallout();
+      syncGroupControls();
+      return Promise.resolve(groupList);
+    }
+    setGroupMessage('group-status', 'در حال خواندن گروه‌ها…', false);
+    var refresh = groupEl('group-refresh');
+    if (refresh) refresh.disabled = true;
+    return loadAdminGroupList().then(function (groups) {
+      var node = groupEl('group-refresh');
+      if (node) node.disabled = groupWritePending;
+      var create = groupEl('group-new');
+      if (create) create.disabled = groupWritePending || groups === null;
+      return groups;
+    });
+  }
+
+  function groupProductTitle(productId) {
+    var found = (Array.isArray(adminProductsCache) ? adminProductsCache : []).filter(function (product) {
+      return product && product.id === productId;
+    })[0];
+    if (!found) return null;
+    return { title: String(found.title || productId), slug: String(found.slug || '') };
+  }
+
+  function renderGroupWorkOptions() {
+    var select = groupEl('group-work-add');
+    if (!select) return;
+    var products = Array.isArray(adminProductsCache) ? adminProductsCache : [];
+    select.textContent = '';
+    var placeholder = document.createElement('option');
+    placeholder.value = '';
+    var available = products.filter(function (product) {
+      return product && product.id && groupEditWorks.indexOf(product.id) < 0;
+    });
+    placeholder.textContent = !products.length
+      ? 'هیچ اثری در فهرست نیست'
+      : (available.length ? 'افزودن اثر…' : 'همهٔ آثار در این گروه هستند');
+    select.appendChild(placeholder);
+    available.forEach(function (product) {
+      var option = document.createElement('option');
+      option.value = String(product.id);
+      option.textContent = String(product.title || product.id) + (product.hidden ? ' (پنهان)' : '');
+      select.appendChild(option);
+    });
+  }
+
+  function renderGroupWorkList() {
+    var list = groupEl('group-work-list');
+    if (!list) return;
+    list.textContent = '';
+    groupEditWorks.forEach(function (productId, index) {
+      var item = document.createElement('li');
+      var name = document.createElement('strong');
+      var known = groupProductTitle(productId);
+      name.textContent = known ? known.title : 'اثری که در فهرست نیست';
+      item.appendChild(name);
+      var slug = document.createElement('span');
+      slug.className = 'group-work-slug';
+      slug.dir = 'ltr';
+      slug.textContent = known ? known.slug : String(productId);
+      item.appendChild(slug);
+      var note = known ? '' : 'این شناسه در پایگاه داده نیست؛ ذخیره رد می‌شود.';
+      if (!note && groupEditKindIsCategory() && groupCategoryHeld(productId)) {
+        note = 'هم‌اکنون دستهٔ «' + String((groupCategoryHeld(productId).title || {}).fa || groupCategoryHeld(productId).slug) + '» را دارد';
+      }
+      if (note) {
+        var warn = document.createElement('span');
+        warn.textContent = note;
+        item.appendChild(warn);
+      }
+      [['up', 'بالا'], ['down', 'پایین'], ['remove', 'بیرون']].forEach(function (pair) {
+        if (pair[0] === 'up' && index === 0) return;
+        if (pair[0] === 'down' && index === groupEditWorks.length - 1) return;
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'small-action';
+        button.dataset.workAction = pair[0];
+        button.dataset.workId = productId;
+        button.setAttribute('aria-label', pair[1] + ' «' + name.textContent + '»');
+        button.textContent = pair[1];
+        item.appendChild(button);
+      });
+      list.appendChild(item);
+    });
+    renderGroupWorkNote();
+  }
+
+  function renderGroupWorkNote() {
+    var note = groupEl('group-work-note');
+    if (!note) return;
+    if (!groupEditId) {
+      note.textContent = 'آثار به گروه تازه افزوده می‌شوند؛ ذخیرهٔ گروه لازم است تا فهرست ثبت شود.';
+      return;
+    }
+    var changed = groupEditWorks.join(',') !== groupEditSavedWorks;
+    var hidden = groupEditWorks.filter(function (productId) {
+      return !groupProductTitle(productId);
+    }).length;
+    note.textContent = (groupEditWorks.length
+      ? groupNumber(groupEditWorks.length) + ' اثر در این چیدمان (سقف ' + groupNumber(groupLimits.maxWorks) + ').'
+      : 'هیچ اثری در این چیدمان نیست.')
+      + (changed ? ' هنوز ذخیره نشده است.' : ' همان چیزی است که در پایگاه داده ثبت است.')
+      + (hidden ? ' ' + groupNumber(hidden) + ' شناسه در فهرست آثار نیست.' : '');
+  }
+
+  function groupEditKindIsCategory() {
+    return groupKindOfForm() === 'category';
+  }
+
+  function groupKindOfForm() {
+    var select = groupEl('group-kind');
+    if (select && select.value === 'category') return 'category';
+    if (select && select.value === 'collection') return 'collection';
+    return groupEditId ? groupEditKindLocked : 'collection';
+  }
+
+  var groupEditKindLocked = 'collection';
+
+  function showGroupEditor(create) {
+    groupEditorOpen = true;
+    var card = groupEl('group-edit-card');
+    if (card) card.hidden = false;
+    if (create) {
+      groupEditId = '';
+      groupEditRev = 0;
+      groupEditStatus = 'draft';
+      groupEditKindLocked = 'collection';
+      groupEditWorks = [];
+      groupEditSavedWorks = '';
+      ['group-slug', 'group-title-fa', 'group-title-en', 'group-summary-fa', 'group-summary-en'].forEach(function (id) {
+        var node = groupEl(id);
+        if (node) node.value = '';
+      });
+      var position = groupEl('group-position');
+      if (position) position.value = '0';
+      var kind = groupEl('group-kind');
+      if (kind) { kind.value = 'collection'; kind.disabled = false; }
+      var title = groupEl('group-edit-title');
+      if (title) title.textContent = 'گروه تازه';
+      var sub = groupEl('group-edit-sub');
+      if (sub) sub.textContent = 'پیش‌نویس ساخته می‌شود و تا خالی است منتشر نمی‌شود.';
+      var publish = groupEl('group-publish');
+      if (publish) publish.textContent = 'انتشار';
+      setGroupMessage('group-edit-status', 'گروه تازه ساخته می‌شود؛ نوعش بعداً عوض نمی‌شود.', false);
+      renderGroupWorkOptions();
+      renderGroupWorkList();
+    }
+    syncGroupControls();
+  }
+
+  function closeGroupEditor() {
+    groupEditorOpen = false;
+    groupEditId = '';
+    groupEditSlug = '';
+    groupEditRev = 0;
+    groupEditStatus = 'draft';
+    groupEditWorks = [];
+    groupEditSavedWorks = '';
+    var card = groupEl('group-edit-card');
+    if (card) card.hidden = true;
+    renderGroupRows();
+    syncGroupControls();
+  }
+
+  // The detail read is the only source the editor is filled from, so a row of the list never guesses at a title pair or
+  // at a revision the server has already moved on.
+  function fillGroupEditor(group, works) {
+    groupEditId = String(group.id);
+    groupEditSlug = String(group.slug || '');
+    groupEditRev = Number(group.revision) || 0;
+    groupEditStatus = group.status === 'published' ? 'published' : 'draft';
+    groupEditKindLocked = group.kind === 'category' ? 'category' : 'collection';
+    groupEditWorks = works.map(function (work) { return String(work.productId); });
+    groupEditSavedWorks = groupEditWorks.join(',');
+    var kind = groupEl('group-kind');
+    if (kind) kind.value = groupEditKindLocked;
+    var fields = {
+      'group-slug': group.slug,
+      'group-title-fa': group.title && group.title.fa,
+      'group-title-en': group.title && group.title.en,
+      'group-summary-fa': group.summary && group.summary.fa,
+      'group-summary-en': group.summary && group.summary.en,
+      'group-position': group.position
+    };
+    Object.keys(fields).forEach(function (id) {
+      var node = groupEl(id);
+      if (node) node.value = fields[id] === undefined || fields[id] === null ? '' : String(fields[id]);
+    });
+    var title = groupEl('group-edit-title');
+    if (title) title.textContent = 'ویرایش «' + String((group.title && group.title.fa) || group.slug) + '»';
+    var sub = groupEl('group-edit-sub');
+    if (sub) {
+      sub.textContent = String(group.slug || '') + ' · ' + (groupKindLabels[groupEditKindLocked] || 'گروه') + ' · نسخه '
+        + groupNumber(groupEditRev) + ' · ' + (groupStatusLabels[groupEditStatus] || 'نامشخص');
+    }
+    var publish = groupEl('group-publish');
+    if (publish) publish.textContent = groupEditStatus === 'published' ? 'برداشتن از فهرست' : 'انتشار';
+    renderGroupWorkOptions();
+    renderGroupWorkList();
+    syncGroupControls();
+  }
+
+  function openAdminGroup(id) {
+    showGroupEditor(false);
+    setGroupMessage('group-edit-status', 'در حال خواندن گروه…', false);
+    return Promise.resolve(ensureGroupCatalog()).then(function () {
+      return api('/api/admin/groups/' + encodeURIComponent(id));
+    }).then(function (data) {
+      if (!data || !data.group) throw new Error('ساختار پاسخ گروه معتبر نیست.');
+      fillGroupEditor(data.group, Array.isArray(data.works) ? data.works : []);
+      setGroupMessage('group-edit-status', 'گروه خوانده شد.', false);
+      renderGroupRows();
+      return true;
+    }, function (error) {
+      setGroupMessage('group-edit-status', groupServerText(error), true);
+      closeGroupEditor();
+      return false;
+    });
+  }
+
+  // The membership picker reads the catalogue, and the catalogue panel owns that read. Asking for it here rather than
+  // duplicating the fetch keeps one list in memory and one truth about which works exist.
+  function ensureGroupCatalog() {
+    if (Array.isArray(adminProductsCache)) return Promise.resolve(adminProductsCache);
+    return Promise.resolve(loadAdminProducts()).then(function () {
+      return Array.isArray(adminProductsCache) ? adminProductsCache : [];
+    }, function () { return []; });
+  }
+
+  // Every write ends by reading the server back rather than painting what the form asked for: a trigger that refused
+  // the write, or a revision another window moved, has to be visible in the panel before the Owner trusts it again.
+  function afterGroupWrite(id, doneText) {
+    groupWritePending = false;
+    forgetGroupMemberships();
+    if (Array.isArray(adminProductsCache)) loadGroupMemberships();
+    syncGroupControls();
+    return Promise.resolve(loadAdminGroups(true)).then(function () {
+      return openAdminGroup(id);
+    }).then(function (read) {
+      setGroupMessage('group-edit-status', read ? doneText : doneText + ' اما گروه دوباره خوانده نشد.', !read);
+      return read;
+    });
+  }
+
+  function groupFormBody() {
+    var position = Math.floor(Number(groupFieldValue('group-position')));
+    var body = {
+      slug: groupFieldValue('group-slug').trim(),
+      titleFa: groupFieldValue('group-title-fa').trim(),
+      titleEn: groupFieldValue('group-title-en').trim(),
+      summaryFa: groupFieldValue('group-summary-fa').trim(),
+      summaryEn: groupFieldValue('group-summary-en').trim(),
+      position: position
+    };
+    var problem = '';
+    if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(body.slug)) {
+      problem = 'شناسهٔ پیوند فقط حرف کوچک لاتین، رقم و خط تیره است و با حرف یا رقم شروع می‌شود.';
+    } else if (!body.titleFa || !body.titleEn) {
+      problem = 'نام فارسی و نام انگلیسی هر دو لازم است.';
+    } else if (!isFinite(position) || position < 0 || position > groupPositionMax) {
+      problem = 'ترتیب نمایش باید عددی بین ۰ تا ' + groupNumber(groupPositionMax) + ' باشد.';
+    }
+    return { body: body, problem: problem };
+  }
+
+  function saveAdminGroup(event) {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    if (groupWritePending || !groupEditorOpen) return;
+    var read = groupFormBody();
+    if (read.problem) {
+      setGroupMessage('group-edit-status', read.problem, true);
+      return;
+    }
+    var isNew = !groupEditId;
+    var body = read.body;
+    var url;
+    if (isNew) {
+      body.kind = groupKindOfForm();
+      body.works = groupEditWorks.slice();
+      url = '/api/admin/groups';
+    } else {
+      // The rename is the only part of a group save that a studio document can be stranded by — membership is keyed by
+      // id and follows the row. Shown before the write, in Persian, so the Owner is never told a save succeeded that the
+      // server was always going to refuse. A stale cache still reaches the server, which decides on its own read.
+      if (body.slug !== groupEditSlug) {
+        var refusal = groupStudioRefusal(groupEditSlug, 'rename');
+        if (refusal && groupStudioRefs(groupEditSlug)) {
+          setGroupMessage('group-edit-status', refusal, true);
+          return;
+        }
+      }
+      body.rev = groupEditRev;
+      url = '/api/admin/groups/' + encodeURIComponent(groupEditId);
+    }
+    groupBusy(true, isNew ? 'در حال ساخت گروه…' : 'در حال ذخیرهٔ گروه…');
+    api(url, { method: isNew ? 'POST' : 'PUT', body: body }).then(function (data) {
+      return afterGroupWrite((data && data.group && data.group.id) || groupEditId,
+        isNew ? 'گروه ساخته شد؛ پیش‌نویس است تا منتشرشود.' : 'گروه ذخیره شد.');
+    }, function (error) {
+      groupBusy(false);
+      setGroupMessage('group-edit-status', groupServerText(error), true);
+    });
+  }
+
+  // Publishing is a confirmed second action, and a repeat of the state the group already in is reported as nothing
+  // happening — the server does not record a decision that was not taken, and neither does the panel pretend.
+  function toggleAdminGroupStatus() {
+    if (groupWritePending || !groupEditId) return;
+    var next = groupEditStatus === 'published' ? 'draft' : 'published';
+    var sentence = next === 'published'
+      ? 'این گروه منتشر شود؟ فقط اثری که در فهرست عمومی است برای بازدیدکننده دیده می‌شود؛ انتشار گروه هیچ اثری را زنده نمی‌کند.'
+      : 'انتشار این گروه برداشته شود؟ خود آثار دست‌نخورده می‌مانند و فقط این قفسه از فهرست عمومی بیرون می‌آید.';
+    if (typeof window.confirm === 'function' && !window.confirm(sentence)) return;
+    groupBusy(true, 'در حال تغییر وضعیت گروه…');
+    api('/api/admin/groups/' + encodeURIComponent(groupEditId) + '/status', {
+      method: 'POST', body: { status: next, rev: groupEditRev, confirm: true }
+    }).then(function (data) {
+      var group = data && data.group ? data.group : null;
+      return afterGroupWrite(groupEditId, data && data.changed === false
+        ? 'گروه همان وضعیتی را داشت که می‌خواستید؛ چیزی تغییر نکرد.'
+        : (group && group.status === 'published' ? 'گروه منتشر شد.' : 'انتشار گروه برداشته شد.'));
+    }, function (error) {
+      groupBusy(false);
+      setGroupMessage('group-edit-status', groupServerText(error), true);
+    });
+  }
+
+  function deleteAdminGroup() {
+    if (groupWritePending || !groupEditId) return;
+    var name = groupFieldValue('group-title-fa') || groupFieldValue('group-slug') || groupEditId;
+    var refusal = groupStudioRefusal(groupEditSlug, 'delete');
+    if (refusal && groupStudioRefs(groupEditSlug)) {
+      setGroupMessage('group-edit-status', refusal, true);
+      return;
+    }
+    if (typeof window.confirm === 'function' && !window.confirm('گروه «' + name + '» حذف شود؟ '
+      + groupNumber(groupEditWorks.length) + ' اثر در این گروه است؛ هیچ‌کدام حذف نمی‌شوند و فقط از این قفسه بیرون می‌آیند.')) return;
+    var id = groupEditId;
+    groupBusy(true, 'در حال حذف گروه…');
+    api('/api/admin/groups/' + encodeURIComponent(id) + '?rev=' + encodeURIComponent(groupEditRev), { method: 'DELETE' })
+      .then(function () {
+        closeGroupEditor();
+        groupWritePending = false;
+        forgetGroupMemberships();
+        if (Array.isArray(adminProductsCache)) loadGroupMemberships();
+        syncGroupControls();
+        return loadAdminGroups(true);
+      }).then(function () {
+        setGroupMessage('group-status', 'گروه حذف شد.', false);
+      }, function (error) {
+        groupBusy(false);
+        setGroupMessage('group-edit-status', groupServerText(error), true);
+      });
+  }
+
+  function addAdminGroupWork() {
+    if (groupWritePending || !groupEditId) return;
+    var select = groupEl('group-work-add');
+    var productId = select && typeof select.value === 'string' ? select.value : '';
+    if (!productId) return;
+    if (groupEditWorks.indexOf(productId) >= 0) return;
+    if (groupEditWorks.length >= groupLimits.maxWorks) {
+      setGroupMessage('group-work-note', 'سقف یک گروه ' + groupNumber(groupLimits.maxWorks) + ' اثر است.', true);
+      return;
+    }
+    if (groupEditKindIsCategory()) {
+      var held = groupCategoryHeld(productId);
+      if (held && held.id !== groupEditId) {
+        setGroupMessage('group-work-note', 'این اثر دستهٔ «' + String((held.title || {}).fa || held.slug)
+          + '» را دارد؛ یک اثر فقط یک دسته‌بندی می‌گیرد، پس اول از همان دسته برداشته شود.', true);
+        return;
+      }
+    }
+    groupEditWorks = groupEditWorks.concat([productId]);
+    renderGroupWorkOptions();
+    renderGroupWorkList();
+    syncGroupControls();
+  }
+
+  function moveAdminGroupWork(productId, direction) {
+    var index = groupEditWorks.indexOf(productId);
+    var target = direction === 'up' ? index - 1 : index + 1;
+    if (index < 0 || target < 0 || target >= groupEditWorks.length) return;
+    var next = groupEditWorks.slice();
+    next[index] = next[target];
+    next[target] = productId;
+    groupEditWorks = next;
+    renderGroupWorkList();
+    syncGroupControls();
+  }
+
+  function saveAdminGroupWorks() {
+    if (groupWritePending || !groupEditId) return;
+    groupBusy(true, 'در حال ذخیرهٔ آثار گروه…');
+    api('/api/admin/groups/' + encodeURIComponent(groupEditId) + '/works', {
+      method: 'PUT', body: { works: groupEditWorks.slice(), rev: groupEditRev }
+    }).then(function (data) {
+      return afterGroupWrite(groupEditId, data && data.changed === false
+        ? 'چیدمان همان بود که ثبت شده بود؛ چیزی تغییر نکرد.'
+        : 'آثار گروه ذخیره شد و ترتیب از سرور خوانده شد.');
+    }, function (error) {
+      groupBusy(false);
+      setGroupMessage('group-edit-status', groupServerText(error), true);
+    });
+  }
+
+  // A work reports its groups in the row and the detail panel, and the delete confirmation names the shelves it will
+  // leave. Membership is by id, so unlike a studio rename there is nothing to fix afterwards — only to say.
+  function groupDeleteSentence(product) {
+    var list = groupMembershipsOf(product);
+    if (!list) {
+      return 'اگر این اثر در مجموعه‌ای باشد، از همان مجموعه بیرون می‌آید و خود گروه حذف نمی‌شود.';
+    }
+    if (!list.length) return 'این اثر در هیچ مجموعه یا دسته‌بندی‌ای ثبت نیست، پس هیچ گروهی با حذفش تغییر نمی‌کند.';
+    var collections = list.filter(function (item) { return item.kind === 'collection'; }).length;
+    var categories = list.filter(function (item) { return item.kind === 'category'; }).length;
+    var parts = [];
+    if (collections) parts.push(groupNumber(collections) + ' مجموعه');
+    if (categories) parts.push(groupNumber(categories) + ' دسته‌بندی');
+    return 'این اثر در ' + parts.join(' و ') + ' ثبت است؛ با حذف از آن‌ها بیرون می‌آید و گروه‌ها می‌مانند.';
+  }
+
+  function initializeAdminGroupsPanel() {
+    var search = groupEl('group-search');
+    if (search) {
+      search.addEventListener('input', function () {
+        if (groupSearchTimer) window.clearTimeout(groupSearchTimer);
+        groupSearchTimer = window.setTimeout(function () {
+          groupFilters.q = search.value.trim().slice(0, 80);
+          loadAdminGroupList();
+        }, 320);
+      });
+    }
+    [['group-kind-filter', 'kind'], ['group-status-filter', 'status']].forEach(function (pair) {
+      var select = groupEl(pair[0]);
+      if (!select) return;
+      select.addEventListener('change', function () {
+        groupFilters[pair[1]] = select.value === 'draft' || select.value === 'published' || select.value === 'collection'
+          || select.value === 'category' ? select.value : '';
+        loadAdminGroupList();
+      });
+    });
+    var refresh = groupEl('group-refresh');
+    if (refresh) refresh.addEventListener('click', function () { loadAdminGroups(true); });
+    var create = groupEl('group-new');
+    if (create) create.addEventListener('click', function () {
+      if (groupWritePending) return;
+      showGroupEditor(true);
+      Promise.resolve(ensureGroupCatalog()).then(function () { renderGroupWorkOptions(); renderGroupWorkList(); });
+    });
+    var rows = groupEl('group-rows');
+    if (rows) {
+      rows.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-group-action]');
+        if (!button) return;
+        if (button.dataset.groupAction === 'open') openAdminGroup(button.dataset.groupId);
+      });
+    }
+    var form = groupEl('group-form');
+    if (form) form.addEventListener('submit', saveAdminGroup);
+    ['group-slug', 'group-title-fa', 'group-title-en', 'group-summary-fa', 'group-summary-en', 'group-position'].forEach(function (id) {
+      var field = groupEl(id);
+      if (!field) return;
+      field.addEventListener('input', function () {
+        var save = groupEl('group-save');
+        if (save && !groupWritePending && groupEditorOpen) save.disabled = false;
+      });
+    });
+    var editClose = groupEl('group-edit-close');
+    if (editClose) editClose.addEventListener('click', closeGroupEditor);
+    var publish = groupEl('group-publish');
+    if (publish) publish.addEventListener('click', toggleAdminGroupStatus);
+    var remove = groupEl('group-delete');
+    if (remove) remove.addEventListener('click', deleteAdminGroup);
+    var workPick = groupEl('group-work-pick');
+    if (workPick) workPick.addEventListener('click', addAdminGroupWork);
+    var worksSave = groupEl('group-works-save');
+    if (worksSave) worksSave.addEventListener('click', saveAdminGroupWorks);
+    var workList = groupEl('group-work-list');
+    if (workList) {
+      workList.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-work-action]');
+        if (!button || groupWritePending) return;
+        var productId = button.dataset.workId;
+        if (button.dataset.workAction === 'remove') {
+          groupEditWorks = groupEditWorks.filter(function (item) { return item !== productId; });
+          renderGroupWorkOptions();
+          renderGroupWorkList();
+          syncGroupControls();
+          return;
+        }
+        moveAdminGroupWork(productId, button.dataset.workAction);
+      });
+    }
+    var workAdd = groupEl('group-work-add');
+    if (workAdd) workAdd.addEventListener('change', function () {
+      var button = groupEl('group-work-pick');
+      if (button && !groupWritePending && groupEditId) button.disabled = !workAdd.value;
+    });
+    syncGroupControls();
   }
 
   (() => {

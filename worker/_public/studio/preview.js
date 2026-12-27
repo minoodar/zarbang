@@ -27,6 +27,10 @@
   // Slugs the server has already been asked about for this draft. A work that came back absent is not asked for again
   // on every keystroke; a frame reload clears the record so a newly public work can appear.
   var probedWorks = {};
+  // The connected shelves of the last server read, keyed by group slug. Same lifetime as lastWorks: it is the copy the
+  // page itself was served with, and an unsaved block asks for what is missing from it.
+  var lastGroupWorks = {};
+  var probedGroups = {};
 
   function language() {
     var value = params.get('lang');
@@ -69,6 +73,7 @@
       lang: language(),
       editing: true,
       works: [],
+      groupWorks: lastGroupWorks,
       formatPrice: function (amount) {
         var digits = new Intl.NumberFormat(language() === 'fa' ? 'fa-IR' : 'en-IR').format(Number(amount) || 0);
         return digits + ' تومان';
@@ -127,7 +132,9 @@
     node.addEventListener('keydown', onEditKey);
     node.addEventListener('blur', onEditBlur);
     node.focus();
-    setStatus('ویرایش در پیش‌نمایش — Enter ثبت، Esc بازگشت. هنوز ذخیره نشده است.', false);
+    // The frame shows one language, and a double-click edits that side of the pair. Naming it in the hint is what stops
+    // an owner from typing English into a Persian field because the box they clicked happened to hold Persian fallback.
+    setStatus('ویرایش ' + (language() === 'en' ? 'انگلیسی' : 'فارسی') + ' در پیش‌نمایش — Enter ثبت، Esc بازگشت. هنوز ذخیره نشده است.', false);
   }
 
   function onEditKey(event) {
@@ -148,7 +155,7 @@
     if (!commit) { current.node.textContent = current.before; return; }
     var text = String(current.node.textContent || '').replace(/\u00a0/g, ' ').trim();
     if (text === current.before) return;
-    send({ type: 'zarbang-studio:edit', blockId: current.blockId, field: current.field, text: text });
+    send({ type: 'zarbang-studio:edit', blockId: current.blockId, field: current.field, lang: language(), text: text });
   }
 
   function select(blockId, announce) {
@@ -184,6 +191,19 @@
     return slugs;
   }
 
+  // The group each connected collection block names. A block whose shelf is already in lastGroupWorks is not asked for
+  // again, which is what keeps a keystroke in the inspector from costing a request.
+  function draftGroupRefs(doc) {
+    var slugs = [];
+    (doc.blocks || []).forEach(function (block) {
+      var slug = block && block.props && block.props.group;
+      if (typeof slug !== 'string' || !slug) return;
+      slug = slug.trim();
+      if (slug && slugs.indexOf(slug) === -1) slugs.push(slug);
+    });
+    return slugs;
+  }
+
   function hasWork(list, slug) {
     for (var i = 0; i < list.length; i++) { if (list[i] && list[i].id === slug) return true; }
     return false;
@@ -191,12 +211,15 @@
 
   // The catalog is not part of a draft, so a work the owner picked a moment ago is not in the copy this frame holds.
   // It is asked for by name from the same endpoint the page itself came from, which resolves each name through the
-  // authorized list — a hidden or draft work returns nothing here just as it does for a visitor.
-  function fetchDraftWorks(slugs) {
+  // authorized list — a hidden or draft work returns nothing here just as it does for a visitor. A shelf the owner
+  // connected but has not saved travels the same request for the same reason.
+  function fetchDraftWorks(slugs, groups) {
     var route = routes();
     if (!route || route.mode !== 'page') return Promise.resolve();
+    if (!slugs.length && !groups.length) return Promise.resolve();
     var endpoint = '/api/admin/studio/pages/' + encodeURIComponent(route.id)
-      + '/preview?slot=draft&want=' + encodeURIComponent(slugs.join(','));
+      + '/preview?slot=draft&want=' + encodeURIComponent(slugs.join(','))
+      + '&wantGroups=' + encodeURIComponent(groups.join(','));
     return window.fetch(endpoint, {
       method: 'GET',
       credentials: 'same-origin',
@@ -207,11 +230,17 @@
     }).then(function (body) {
       if (!body || !body.payload) return;
       slugs.forEach(function (slug) { probedWorks[slug] = true; });
+      groups.forEach(function (slug) { probedGroups[slug] = true; });
       var extra = body.payload.works;
-      if (!Array.isArray(extra)) return;
-      extra.forEach(function (work) {
-        if (work && !hasWork(lastWorks, work.id)) lastWorks.push(work);
-      });
+      if (Array.isArray(extra)) {
+        extra.forEach(function (work) {
+          if (work && !hasWork(lastWorks, work.id)) lastWorks.push(work);
+        });
+      }
+      var shelves = body.payload.groupWorks;
+      if (shelves && typeof shelves === 'object') {
+        Object.keys(shelves).forEach(function (slug) { lastGroupWorks[slug] = shelves[slug]; });
+      }
     }, function () {});
   }
 
@@ -226,10 +255,12 @@
     }).then(function (result) {
       if (!result.response.ok) throw new Error((result.body && result.body.error) || 'پیش‌نمایش در دسترس نیست.');
       var payload = result.body.payload;
+      lastGroupWorks = payload.groupWorks && typeof payload.groupWorks === 'object' ? payload.groupWorks : {};
       var ctx = context();
       ctx.works = Array.isArray(payload.works) ? payload.works : [];
       lastWorks = ctx.works;
       probedWorks = {};
+      probedGroups = {};
       var node = window.ZarbangStudio.renderDocument(payload.doc, ctx);
       var label = route.slot === 'published'
         ? 'نسخهٔ منتشرشده · ویرایش ' + (payload.revision || 0)
@@ -253,8 +284,12 @@
     var missing = draftWorkRefs(doc).filter(function (slug) {
       return !hasWork(lastWorks, slug) && !probedWorks[slug];
     });
-    if (missing.length) {
-      fetchDraftWorks(missing).then(function () { paintDraft(doc); }, function () { paintDraft(doc); });
+    var missingShelves = draftGroupRefs(doc).filter(function (slug) {
+      return !lastGroupWorks[slug] && !probedGroups[slug];
+    });
+    if (missing.length || missingShelves.length) {
+      fetchDraftWorks(missing, missingShelves)
+        .then(function () { paintDraft(doc); }, function () { paintDraft(doc); });
       return;
     }
     paintDraft(doc);
@@ -280,6 +315,7 @@
       if (!result.response.ok) throw new Error((result.body && result.body.error) || 'پیش‌نمایش اثر در دسترس نیست.');
       var node = window.ZarbangStudio.renderArtwork(result.body.work, context());
       lastWorks = [];
+      lastGroupWorks = {};
       var note = result.body.hidden || result.body.status === 'draft'
         ? 'این اثر هنوز در فهرست عمومی نیست — پیش‌نمایش فقط برای مدیر دیده می‌شود.'
         : '';
@@ -306,6 +342,7 @@
       ctx.editing = false;
       var node = window.ZarbangStudio.renderShowcase(body.works, ctx);
       lastWorks = [];
+      lastGroupWorks = {};
       var gate = body.catalogOpen === false
         ? 'سایت هنوز بسته است (' + (body.siteMode || 'coming_soon') + ') — این صفحه عمومی نیست.'
         : 'فهرست عمومی همین حالا باز است.';

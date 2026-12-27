@@ -33,10 +33,13 @@
           <button class="nav-item" type="button" role="tab" id="nav-studio-pages" aria-controls="panel-studio-pages" aria-selected="false" data-tab="studio-pages"><span aria-hidden="true">▤</span> صفحات سایت</button>
           <p class="nav-group" aria-hidden="true">آثار و فروش</p>
           <button class="nav-item" type="button" role="tab" id="nav-products" aria-controls="panel-products" aria-selected="false" data-tab="products"><span aria-hidden="true">◈</span> آثار هنری</button>
+          <button class="nav-item" type="button" role="tab" id="nav-media" aria-controls="panel-media" aria-selected="false" data-tab="media"><span aria-hidden="true">▣</span> کتابخانهٔ تصویرها</button>
+          <button class="nav-item" type="button" role="tab" id="nav-groups" aria-controls="panel-groups" aria-selected="false" data-tab="groups"><span aria-hidden="true">▦</span> مجموعه‌ها و دسته‌بندی‌ها</button>
           <button class="nav-item" type="button" role="tab" id="nav-auction" aria-controls="panel-auction" aria-selected="false" data-tab="auction"><span aria-hidden="true">◐</span> مزایده</button>
           <button class="nav-item" type="button" role="tab" id="nav-entries" aria-controls="panel-entries" aria-selected="false" data-tab="entries"><span aria-hidden="true">◎</span> شرکت‌کنندگان</button>
           <button class="nav-item" type="button" role="tab" id="nav-orders" aria-controls="panel-orders" aria-selected="false" data-tab="orders"><span aria-hidden="true">◈</span> سفارش‌ها</button>
           <button class="nav-item" type="button" role="tab" id="nav-fulfilment" aria-controls="panel-fulfilment" aria-selected="false" data-tab="fulfilment"><span aria-hidden="true">◈</span> تحویل سفارش</button>
+          <button class="nav-item" type="button" role="tab" id="nav-customers" aria-controls="panel-customers" aria-selected="false" data-tab="customers"><span aria-hidden="true">◉</span> مشتریان</button>
           <p class="nav-group" aria-hidden="true">محتوای سایت</p>
           <button class="nav-item" type="button" role="tab" id="nav-pages" aria-controls="panel-pages" aria-selected="false" data-tab="pages"><span aria-hidden="true">▤</span> صفحات حقوقی</button>
           <button class="nav-item" type="button" role="tab" id="nav-content" aria-controls="panel-content" aria-selected="false" data-tab="content"><span aria-hidden="true">✎</span> مدیریت محتوای سایت</button>
@@ -45,6 +48,7 @@
           <p class="nav-group" aria-hidden="true">عملیات و وضعیت</p>
           <button class="nav-item" type="button" role="tab" id="nav-status" aria-controls="panel-status" aria-selected="false" data-tab="status"><span aria-hidden="true">◑</span> وضعیت سایت</button>
           <button class="nav-item" type="button" role="tab" id="nav-ops" aria-controls="panel-ops" aria-selected="false" data-tab="ops"><span aria-hidden="true">⚗</span> کنترل‌های عملیاتی</button>
+          <button class="nav-item" type="button" role="tab" id="nav-reports" aria-controls="panel-reports" aria-selected="false" data-tab="reports"><span aria-hidden="true">◔</span> گزارش‌ها</button>
           <button class="nav-item" type="button" role="tab" id="nav-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings"><span aria-hidden="true">⚙</span> تنظیمات و درگاه</button>
           <button class="nav-item" type="button" role="tab" id="nav-security" aria-controls="panel-security" aria-selected="false" data-tab="security"><span aria-hidden="true">◇</span> امنیت حساب</button>
         </nav>
@@ -85,9 +89,10 @@
               <label>ترتیب نمایش<input id="p-order" type="number" min="0" step="1" value="0"></label><label>طرح نمایش<select id="p-artwork"><option value="art-orbit">مدار</option><option value="art-fold">تاخوردگی</option><option value="art-still">سکون</option></select></label>
               </div></fieldset>
               <fieldset class="field-group field-wide"><legend>متن</legend>
-              <label class="field-wide">توضیح کوتاه<textarea id="p-description" name="description" rows="3" maxlength="3000"></textarea></label><label class="field-wide">مشخصات، هر مورد در یک خط با قالب «نام: مقدار»<textarea id="p-specs" rows="3"></textarea></label>
+              <p class="field-note">سقف هر فیلد در همین فرم همان عددی است که کارگاه می‌پذیرد: نام ۱۲۰، توضیح ۵۰۰۰، و مشخصات حداکثر ۳۰ مورد با نام تا ۸۰ و مقدار تا ۲۴۰ نویسه.</p>
+              <label class="field-wide">توضیح کوتاه<textarea id="p-description" name="description" rows="3" maxlength="5000"></textarea></label><label class="field-wide">مشخصات، هر مورد در یک خط با قالب «نام: مقدار»<textarea id="p-specs" rows="3"></textarea></label>
               <div class="field-wide translation-fields">
-                <p class="translation-hint">نام، توضیحات و مشخصات اصلی بالا مرجع و جایگزین هستند. ترجمه‌ها اختیاری‌اند؛ اگر زبانی ترجمه نداشته باشد، همان محتوای اصلی نمایش داده می‌شود.</p>
+                <p class="translation-hint">نام، توضیح و مشخصاتِ بالا مرجع هر دو زباند. انتخاب متن برای هر فیلد جدا انجام می‌شود: اول متن همان زبان، اگر خالی بود متن زبان دیگر، و اگر آن هم خالی بود همان متن مرجع. پس یک ترجمهٔ ننوشته، محتوای زبان دیگر را پاک نمی‌کند و صفحه را هم خالی نمی‌گذارد.</p>
                 <div class="form-grid translation-grid">
                   <label>نام فارسی (اختیاری)<input id="p-title-fa" maxlength="120" autocomplete="off"></label>
                   <label>نام انگلیسی (اختیاری)<input id="p-title-en" maxlength="120" dir="ltr" autocomplete="off"></label>
@@ -124,10 +129,16 @@
           </div>
           <div class="surface preview-surface" id="artwork-preview" hidden>
             <div class="section-heading"><div><h2 id="artwork-preview-title">پیش‌نمایش اثر</h2><p class="muted" id="artwork-preview-note">همان قطعه‌بندی که صفحهٔ عمومی یک اثر را می‌سازد.</p></div><button type="button" class="icon-button" id="artwork-preview-close" aria-label="بستن پیش‌نمایش">×</button></div>
-            <div class="device-switch" role="group" aria-label="اندازهٔ پیش‌نمایش">
-              <button type="button" class="button button-subtle" id="artwork-device-desktop" aria-pressed="false">دسکتاپ</button>
-              <button type="button" class="button button-subtle" id="artwork-device-tablet" aria-pressed="false">تبلت</button>
-              <button type="button" class="button button-subtle is-active" id="artwork-device-mobile" aria-pressed="true">موبایل</button>
+            <div class="preview-switches">
+              <div class="device-switch" role="group" aria-label="زبان پیش‌نمایش">
+                <button type="button" class="button button-subtle is-active" id="artwork-lang-fa" aria-pressed="true">فارسی</button>
+                <button type="button" class="button button-subtle" id="artwork-lang-en" aria-pressed="false">English</button>
+              </div>
+              <div class="device-switch" role="group" aria-label="اندازهٔ پیش‌نمایش">
+                <button type="button" class="button button-subtle" id="artwork-device-desktop" aria-pressed="false">دسکتاپ</button>
+                <button type="button" class="button button-subtle" id="artwork-device-tablet" aria-pressed="false">تبلت</button>
+                <button type="button" class="button button-subtle is-active" id="artwork-device-mobile" aria-pressed="true">موبایل</button>
+              </div>
             </div>
             <div class="preview-frame is-mobile" id="artwork-preview-shell"><iframe id="artwork-preview-frame" title="پیش‌نمایش اثر" loading="lazy" referrerpolicy="no-referrer"></iframe></div>
             <p class="preview-width" id="artwork-preview-width"></p>
@@ -208,9 +219,10 @@
             <section class="surface settings-card auction-lot-card" aria-labelledby="auction-lot-state-title">
               <div class="section-heading"><div><h2 id="auction-lot-state-title">وضعیت اثر انتخابی</h2><p class="muted">همهٔ اعداد از سرور خوانده می‌شوند؛ پنل هیچ مجموعی را حساب نمی‌کند.</p></div><span class="settings-icon" aria-hidden="true">◎</span></div>
               <div class="auction-facts" id="auction-facts"></div>
-              <div class="table-wrap" id="auction-participants-wrap" hidden><table class="auction-table"><caption class="visually-hidden">شرکت‌کنندگان این مزایده</caption><thead><tr><th scope="col">مشتری</th><th scope="col">تماس</th><th scope="col">قواعد</th><th scope="col">وضعیت</th><th scope="col">بیعانه</th><th scope="col">هزینهٔ ورود (تومان)</th><th scope="col">بیعانه (تومان)</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="auction-participant-rows"></tbody></table></div>
+              <div class="table-wrap" id="auction-participants-wrap" hidden><table class="auction-table"><caption class="visually-hidden">شرکت‌کنندگان این مزایده — نشانی رایانامه به‌صورت پنهان‌شده نمایش داده می‌شود و فقط با درخواست جداگانه و ثبت‌شده کامل دیده می‌شود</caption><thead><tr><th scope="col">مشتری</th><th scope="col">رایانامه (پنهان)</th><th scope="col">قواعد</th><th scope="col">وضعیت</th><th scope="col">بیعانه</th><th scope="col">هزینهٔ ورود (تومان)</th><th scope="col">بیعانه (تومان)</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="auction-participant-rows"></tbody></table></div>
               <div class="table-wrap" id="auction-bids-wrap" hidden><table class="auction-table"><caption class="visually-hidden">تاریخچهٔ پیشنهادهای این مزایده</caption><thead><tr><th scope="col">زمان (UTC)</th><th scope="col">مشتری</th><th scope="col">مبلغ (تومان)</th><th scope="col">وضعیت</th></tr></thead><tbody id="auction-bid-rows"></tbody></table></div>
               <div class="table-wrap" id="auction-ledger-wrap" hidden><table class="auction-table"><caption class="visually-hidden">دفتر دریافت و بازپرداخت این مزایده</caption><thead><tr><th scope="col">زمان (UTC)</th><th scope="col">مشتری</th><th scope="col">نوع</th><th scope="col">جهت</th><th scope="col">مبلغ (ریال)</th><th scope="col">مرجع</th></tr></thead><tbody id="auction-ledger-rows"></tbody></table></div>
+              <div class="table-wrap" id="auction-attempts-wrap" hidden><table class="auction-table"><caption class="visually-hidden">تلاش‌های دریافت این مزایده — این جدول پول جابه‌جا‌شده نیست، فقط ثبت می‌کند که دریافتی آغاز یا ناموفق شده است</caption><thead><tr><th scope="col">آغاز (UTC)</th><th scope="col">مشتری</th><th scope="col">نوع</th><th scope="col">وضعیت</th><th scope="col">مبلغ (تومان)</th><th scope="col">برچسب / مرجع</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="auction-attempt-rows"></tbody></table></div>
             </section>
             <section class="surface settings-card" aria-labelledby="auction-decision-title">
               <div class="section-heading"><div><h2 id="auction-decision-title">تصمیم مالک</h2><p class="muted">تصمیم فقط پس از بستن مزایده و فقط یک بار ثبت می‌شود؛ یادداشت در سوابق می‌ماند.</p></div><span class="settings-icon" aria-hidden="true">◇</span></div>
@@ -227,9 +239,11 @@
                 <label>نوع دریافت<select id="auction-capture-kind"><option value="entry">هزینهٔ ورود</option><option value="deposit">بیعانه</option><option value="buyer">ماندهٔ خریدار</option></select></label>
                 <label>مبلغ (تومان)<input id="auction-amount" type="number" min="0" step="1" inputmode="numeric"></label>
                 <label>مرجع درگاه (اختیاری)<input id="auction-provider-ref" type="text" maxlength="120" dir="ltr" autocomplete="off"></label>
+                <label>برچسب درگاه برای تلاش دریافت (اختیاری)<input id="auction-attempt-provider" type="text" maxlength="40" dir="ltr" autocomplete="off"></label>
                 <label>کلید یکتاسازی (۸ تا ۱۲۰ نویسه)<input id="auction-idempotency-key" type="text" minlength="8" maxlength="120" dir="ltr" autocomplete="off"></label>
               </div>
-              <div class="form-actions"><button class="button button-subtle" type="button" id="auction-record-capture">ثبت دستی دریافت</button><button class="button button-subtle" type="button" id="auction-record-refund">ثبت دستی بازپرداخت</button><button class="button button-subtle" type="button" id="auction-reconcile">هم‌سنجی</button></div>
+              <div class="form-actions"><button class="button button-subtle" type="button" id="auction-record-capture">ثبت دستی دریافت</button><button class="button button-subtle" type="button" id="auction-record-refund">ثبت دستی بازپرداخت</button><button class="button button-subtle" type="button" id="auction-begin-attempt">ثبت تلاش دریافت</button><button class="button button-subtle" type="button" id="auction-reconcile">هم‌سنجی</button></div>
+              <p class="auction-hint"><b>تلاش دریافت</b> یعنی «پول را مطالبه کردم، هنوز به دستم نرسیده». این دکمه هیچ ردیفی در دفتر حسابداری نمی‌نویسد و هیچ فراخوانی به درگاه انجام نمی‌دهد؛ اگر دریافت انجام شد، با «ثبت دستی دریافت» ثبتش کنید. یک تلاش باز برای هر نوع، همان‌جا بسته می‌شود و تا بسته نشدن، تلاش دومی باز نمی‌شود.</p>
               <fieldset class="auction-discount">
                 <legend>تخفیف تأییدشدهٔ مالک (اختیاری، فقط برای محاسبهٔ تسویه)</legend>
                 <div class="form-grid compact-grid">
@@ -284,6 +298,7 @@
                   <button class="button button-primary" type="button" id="ful-ship">ثبت ارسال</button>
                   <button class="button button-primary" type="button" id="ful-deliver">تأیید تحویل</button>
                   <button class="button button-danger-outline" type="button" id="ful-cancel">لغو سفارش</button>
+                  <button class="button button-primary" type="button" id="ful-tracking-save" hidden>ثبت اصلاح مرجع حمل</button>
                 </div>
                 <p class="fulfilment-note" id="ful-carrier-hint">—</p>
               </div>
@@ -292,11 +307,40 @@
               <p class="fulfilment-events-empty" id="fulfilment-events-empty" hidden>رویدادی ثبت نشده است.</p>
             </section>
             <section class="surface settings-card" aria-labelledby="fulfilment-new-title">
-              <div class="section-heading"><div><h2 id="fulfilment-new-title">سفارش تازه</h2><p class="muted">شناسهٔ اثر و شناسهٔ خریدارِ تأییدشده. پایگاه‌داده هر ترکیب دیگر را رد می‌کند.</p></div><span class="settings-icon" aria-hidden="true">⚑</span></div>
+              <div class="section-heading"><div><h2 id="fulfilment-new-title">سفارش تازه</h2><p class="muted">شناسهٔ اثر و شناسهٔ خریدارِ تأییدشده. پایگاه‌داده هر ترکیب دیگر را رد می‌کند.</p></div><div class="heading-actions"><button class="button button-subtle" type="button" id="ful-candidates-refresh">تازه‌سازی برنده‌ها</button><span class="settings-icon" aria-hidden="true">⚑</span></div></div>
+              <label>برندهٔ تأییدشده<select id="ful-candidate"><option value="">— دستی وارد می‌کنم —</option></select></label>
+              <p class="fulfilment-note" id="ful-candidate-note">برای ساخت سفارش از فهرست، یک برندهٔ تأییدشده را انتخاب کنید. این فهرست از همان رکورد تصمیم مزایده خوانده می‌شود و هیچ مبلغی نشان نمی‌دهد.</p>
               <label>شناسهٔ اثر<input id="ful-new-product" type="text" maxlength="80" dir="ltr" autocomplete="off"></label>
               <label>شناسهٔ خریدار<input id="ful-new-customer" type="text" maxlength="80" dir="ltr" autocomplete="off"></label>
               <div class="form-actions"><button class="button button-primary" type="button" id="ful-create">ساخت سفارش</button></div>
               <p class="security-hint">دو راه‌بستن در خودِ پایگاه‌داده است: سفارش فقط برای برندهٔ «confirmed» ساخته می‌شود و فقط به فاکتور نهایی همان خریدار؛ برای هر اثر و خریدار نیز تنها یک سفارش وجود دارد. اگر همان سفارش دوباره درخواست شود، پاسخ همان رکورد پیشین است و رکورد تازه‌ای نوشته نمی‌شود.</p>
+            </section>
+          </div>
+        </section>
+
+        <section class="page-panel" id="panel-customers" role="tabpanel" aria-labelledby="nav-customers" hidden>
+          <div class="page-heading"><div><p class="eyebrow">حساب‌های مشتری</p><h1>مشتریان</h1><p class="muted">حساب‌هایی که خودِ مشتری با ایمیل و پذیرش قوانین ساخته است. نشانی‌ها پوشیده نمایش داده می‌شوند و نشانی کامل با یک درخواست تأییدشده خوانده و در تاریخچه ثبت می‌گردد. هیچ فیلدی از مشتری اینجا ویرایش نمی‌شود و حسابی حذف نمی‌شود.</p></div><div class="heading-actions"><span class="content-summary" id="customer-summary" role="status" aria-live="polite">در حال خواندن…</span><button class="button button-subtle" type="button" id="customer-refresh">تازه‌سازی</button></div></div>
+          <div class="settings-grid">
+            <section class="surface settings-card" aria-labelledby="customer-list-title">
+              <div class="section-heading"><div><h2 id="customer-list-title">فهرست حساب‌ها</h2><p class="muted">فیلتر وضعیت و واژهٔ جستجو تنها روی همین فهرست خوانده‌شده اعمال می‌شوند؛ نشانی یا بخشی از آن به سرور فرستاده نمی‌شود تا در مسیر درخواست ثبت نگردد.</p></div><span class="settings-icon" aria-hidden="true">◉</span></div>
+              <p class="mode-status" id="customer-status" role="status" aria-live="polite">در حال خواندن حساب‌ها…</p>
+              <div class="filters"><label><span class="visually-hidden">جستجو در فهرست خوانده‌شده</span><input id="customer-search" type="search" autocomplete="off" placeholder="شناسه، نام یا نشانی پوشیده"></label><label><span class="visually-hidden">فیلتر وضعیت</span><select id="customer-status-filter"><option value="">همهٔ وضعیت‌ها</option><option value="active">فعال</option><option value="pending">در انتظار تأیید</option><option value="suspended">تعلیق‌شده</option></select></label></div>
+              <div class="table-wrap" id="customer-table-wrap" hidden><table class="ops-table"><caption class="visually-hidden">حساب‌ها با شناسه، نشانی پوشیده، نام، وضعیت، پذیرش قوانین و آخرین ورود</caption><thead><tr><th scope="col">شناسه</th><th scope="col">نشانی (پوشیده)</th><th scope="col">نام</th><th scope="col">وضعیت</th><th scope="col">قوانین</th><th scope="col">آخرین ورود</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="customer-rows"></tbody></table></div>
+              <div class="empty-state compact" id="customer-empty" hidden><strong id="customer-empty-title">حسابی ثبت نشده است</strong><p id="customer-empty-note">وضعیت جدول حساب‌ها خوانده نشده است.</p></div>
+              <p class="security-hint">فهرست تا تعدادی که سرور تعیین می‌کند خوانده می‌شود و بریده‌شدن آن روی صفحه گفته می‌شود. وضعیت «در انتظار تأیید» را تنها خود مشتری با تأیید ایمیل و پذیرش قوانین تغییر می‌دهد، پس هیچ میان‌بری برای فعال‌سازی آن وجود ندارد.</p>
+            </section>
+            <section class="surface settings-card" aria-labelledby="customer-card-title" id="customer-card" hidden>
+              <div class="section-heading"><div><h2 id="customer-card-title">حساب</h2><p class="muted" id="customer-card-sub">—</p></div><button class="button button-subtle" type="button" id="customer-close">بستن</button></div>
+              <p class="mode-status" id="customer-card-status" role="status" aria-live="polite">—</p>
+              <dl class="customer-facts" id="customer-facts"></dl>
+              <p class="customer-note" id="customer-companions">—</p>
+              <h3>سفارش‌های این حساب</h3>
+              <ul class="customer-lines" id="customer-orders"></ul>
+              <h3>جایگاه‌های مزایده</h3>
+              <ul class="customer-lines" id="customer-positions"></ul>
+              <p class="customer-email" id="customer-email" dir="ltr" hidden></p>
+              <div class="form-actions"><button class="button button-subtle" type="button" id="customer-reveal">خواندن نشانی کامل</button><button class="button button-danger-outline" type="button" id="customer-suspend">تعلیق حساب</button><button class="button button-primary" type="button" id="customer-activate">بازگرداندن حساب</button></div>
+              <p class="security-hint">تعلیق، نشست‌های ذخیره‌شده را در همان نوشتن باطل می‌کند و با بازگرداندن وضعیت بازنمی‌گردند. این پنل ایمیلی نمی‌فرستد، رمز را نمی‌خواند و حسابی را حذف نمی‌کند؛ پاک کردن داده‌های یک مشتری تصمیمی جداگانه است و در README به‌عنوان مورد عقب‌افتاده ثبت شده.</p>
             </section>
           </div>
         </section>
@@ -318,6 +362,95 @@
                 <button class="content-tab" type="button" role="tab" id="content-tab-notice" data-content-page="notice" aria-controls="content-group-notice" aria-selected="false" tabindex="-1">صفحهٔ به‌زودی</button>
               </div>
               <div class="content-groups" id="content-groups"></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="page-panel" id="panel-media" role="tabpanel" aria-labelledby="nav-media" hidden>
+          <div class="page-heading"><div><p class="eyebrow">تصویرهای آثار</p><h1>کتابخانهٔ تصویرها</h1><p class="muted">این کتابخانه توصیفِ فایل را نگه می‌دارد، نه خودِ فایل. انتخاب محل نگهداری فایل هنوز تصمیم مالک است و هیچ آپلودی باز نیست.</p></div><div class="heading-actions"><span class="content-summary" id="media-summary" role="status" aria-live="polite">در حال خواندن…</span><button class="button button-subtle" type="button" id="media-refresh" disabled>تازه‌سازی</button></div></div>
+          <p class="mode-status" id="media-status" role="status" aria-live="polite">در حال خواندن کتابخانه…</p>
+          <div class="info-callout"><span aria-hidden="true">i</span><p id="media-backend-note">وضعیت نگهداری فایل خوانده نشده است.</p></div>
+          <div class="settings-grid media-layout">
+            <section class="surface settings-card" aria-labelledby="media-list-title">
+              <div class="section-heading"><div><h2 id="media-list-title">تصویرهای ثبت‌شده</h2><p class="muted">جستجو در برچسب، متن جایگزین و اثر انگشت فایل.</p></div><span class="settings-icon" aria-hidden="true">▣</span></div>
+              <div class="filters">
+                <label><span class="visually-hidden">جستجو در کتابخانه</span><input id="media-search" type="search" autocomplete="off" placeholder="برچسب، متن جایگزین یا اثر انگشت"></label>
+                <label><span class="visually-hidden">فیلتر قالب</span><select id="media-format"><option value="">همهٔ قالب‌ها</option><option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option><option value="avif">AVIF</option></select></label>
+                <label><span class="visually-hidden">فیلتر وابستگی</span><select id="media-usage"><option value="">همهٔ تصویرها</option><option value="attached">به‌کاررفته</option><option value="unused">بدون استفاده</option></select></label>
+                <label><span class="visually-hidden">ترتیب</span><select id="media-sort"><option value="recent">تازه‌ترین</option><option value="oldest">قدیمی‌ترین</option><option value="largest">بزرگ‌ترین فایل</option><option value="label">برچسب</option></select></label>
+              </div>
+              <div class="table-wrap" id="media-table-wrap" hidden><table class="ops-table"><caption class="visually-hidden">تصویرهای کتابخانه با ابعاد، اندازه، قالب و تعداد استفاده</caption><thead><tr><th scope="col">برچسب</th><th scope="col">ابعاد</th><th scope="col">اندازه</th><th scope="col">قالب</th><th scope="col">استفاده</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="media-rows"></tbody></table></div>
+              <div class="empty-state compact" id="media-empty" hidden><strong id="media-empty-title">تصویری ثبت نشده است</strong><p id="media-empty-note">هیچ فایلی هنوز توصیف نشده است.</p></div>
+            </section>
+            <section class="surface settings-card" aria-labelledby="media-detail-title" id="media-detail-card" hidden>
+              <div class="section-heading"><div><h2 id="media-detail-title">اطلاعات فایل</h2><p class="muted" id="media-detail-sub">—</p></div><button class="button button-subtle" type="button" id="media-detail-close">بستن</button></div>
+              <p class="mode-status" id="media-detail-status" role="status" aria-live="polite">—</p>
+              <div class="media-preview" id="media-preview"><p class="media-preview-ratio" id="media-preview-ratio">—</p><p class="media-preview-note" id="media-preview-note">تصویر نمایش داده نمی‌شود.</p></div>
+              <dl class="media-facts" id="media-facts"></dl>
+              <h3>برچسب و متن جایگزین</h3>
+              <form id="media-meta-form" autocomplete="off">
+                <label for="media-label">برچسب<input id="media-label" name="label" maxlength="80"></label>
+                <label for="media-alt-en">متن جایگزین (انگلیسی)<textarea id="media-alt-en" name="altEn" rows="2" maxlength="200"></textarea></label>
+                <label for="media-alt-fa">متن جایگزین (فارسی)<textarea id="media-alt-fa" name="altFa" rows="2" maxlength="200"></textarea></label>
+                <p class="media-note" id="media-meta-note">فایل، ابعاد و اثر انگشت قابل ویرایش نیستند؛ فایل دیگر یک تصویر تازه است.</p>
+                <div class="form-actions"><button class="button button-primary" type="submit" id="media-save-meta" disabled>ذخیرهٔ متن‌ها</button></div>
+              </form>
+              <h3>وابستگی‌ها</h3>
+              <ul class="media-deps" id="media-deps"></ul>
+              <p class="media-note" id="media-deps-note">—</p>
+              <div class="row-actions"><button class="button button-subtle" type="button" id="media-detach" disabled>جداکردن از همهٔ آثار</button><button class="button button-danger-outline" type="button" id="media-delete" disabled>حذف توصیف فایل</button></div>
+            </section>
+            <section class="surface settings-card" aria-labelledby="media-attach-title" id="media-attach-card" hidden>
+              <div class="section-heading"><div><h2 id="media-attach-title">اتصال کتابخانه به اثر</h2><p class="muted">ذخیره، مجموعهٔ تصویرهای همین اثر را جایگزین می‌کند؛ همان کاری که «جداکردن» انجام می‌دهد، فقط با فهرست کامل‌تر.</p></div><button class="button button-subtle" type="button" id="media-attach-close">بستن</button></div>
+              <p class="mode-status" id="media-attach-status" role="status" aria-live="polite">—</p>
+              <label for="media-attach-product">اثر<select id="media-attach-product"><option value="">در حال بارگذاری آثار…</option></select></label>
+              <div class="form-grid">
+                <label for="media-attach-main">تصویر اصلی<select id="media-attach-main"><option value="">بدون تصویر اصلی</option></select></label>
+                <label for="media-attach-cover">کاور<select id="media-attach-cover"><option value="">بدون کاور</option></select></label>
+              </div>
+              <h3>گالری</h3>
+              <ol class="media-gallery" id="media-gallery-list"></ol>
+              <p class="media-note" id="media-gallery-note">—</p>
+              <div class="row-actions"><button class="button button-subtle" type="button" id="media-gallery-add" disabled>افزودن تصویر انتخابی به گالری</button></div>
+              <div class="form-actions"><button class="button button-primary" type="button" id="media-attach-save" disabled>ذخیرهٔ اتصال‌ها</button></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="page-panel" id="panel-groups" role="tabpanel" aria-labelledby="nav-groups" hidden>
+          <div class="page-heading"><div><p class="eyebrow">قفسه‌بندی آثار</p><h1>مجموعه‌ها و دسته‌بندی‌ها</h1><p class="muted">یک جدول با دو معنا: «مجموعه» دستی و ترتیب‌دار است و یک اثر می‌تواند در چند مجموعه باشد؛ «دسته‌بندی» یک برچسب است و هر اثر حداکثر یکی دارد. هیچ قیمت، هیچ وضعیت نمایش و هیچ رکورد مالی اینجا تغییر نمی‌کند.</p></div><div class="heading-actions"><span class="content-summary" id="group-summary" role="status" aria-live="polite">در حال خواندن…</span><button class="button button-subtle" type="button" id="group-refresh" disabled>تازه‌سازی</button><button class="button button-primary" type="button" id="group-new" disabled>گروه تازه</button></div></div>
+          <p class="mode-status" id="group-status" role="status" aria-live="polite">در حال خواندن گروه‌ها…</p>
+          <div class="info-callout"><span aria-hidden="true">i</span><p id="group-model-note">وضعیت جدول گروه‌ها خوانده نشده است.</p></div>
+          <div class="settings-grid group-layout">
+            <section class="surface settings-card" aria-labelledby="group-list-title">
+              <div class="section-heading"><div><h2 id="group-list-title">فهرست گروه‌ها</h2><p class="muted">جستجو در شناسهٔ پیوند و نام فارسی یا انگلیسی. فیلترها سمت پایگاه داده اعمال می‌شوند، پس فهرست همیشه کامل است.</p></div><span class="settings-icon" aria-hidden="true">▦</span></div>
+              <div class="filters">
+                <label><span class="visually-hidden">جستجو در گروه‌ها</span><input id="group-search" type="search" autocomplete="off" placeholder="شناسهٔ پیوند یا نام"></label>
+                <label><span class="visually-hidden">فیلتر نوع</span><select id="group-kind-filter"><option value="">همهٔ نوع‌ها</option><option value="collection">مجموعه</option><option value="category">دسته‌بندی</option></select></label>
+                <label><span class="visually-hidden">فیلتر وضعیت</span><select id="group-status-filter"><option value="">همهٔ وضعیت‌ها</option><option value="published">منتشرشده</option><option value="draft">پیش‌نویس</option></select></label>
+              </div>
+              <div class="table-wrap" id="group-table-wrap" hidden><table class="ops-table"><caption class="visually-hidden">گروه‌ها با نوع، تعداد آثار، تعداد قابل مشاهده برای بازدیدکننده، وضعیت و ترتیب</caption><thead><tr><th scope="col">نام</th><th scope="col">نوع</th><th scope="col">آثار</th><th scope="col">وضعیت</th><th scope="col">ترتیب</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="group-rows"></tbody></table></div>
+              <div class="empty-state compact" id="group-empty" hidden><strong id="group-empty-title">گروهی ثبت نشده است</strong><p id="group-empty-note">هیچ مجموعه یا دسته‌بندی‌ای ساخته نشده است.</p></div>
+            </section>
+            <section class="surface settings-card" aria-labelledby="group-edit-title" id="group-edit-card" hidden>
+              <div class="section-heading"><div><h2 id="group-edit-title">گروه تازه</h2><p class="muted" id="group-edit-sub">—</p></div><button class="button button-subtle" type="button" id="group-edit-close">بستن</button></div>
+              <p class="mode-status" id="group-edit-status" role="status" aria-live="polite">—</p>
+              <form id="group-form" autocomplete="off">
+                <label for="group-kind">نوع<select id="group-kind"><option value="collection">مجموعه</option><option value="category">دسته‌بندی</option></select></label>
+                <label for="group-slug">شناسهٔ پیوند<input id="group-slug" name="slug" type="text" maxlength="80" dir="ltr" autocomplete="off"></label>
+                <label for="group-title-fa">نام فارسی<input id="group-title-fa" name="titleFa" type="text" maxlength="120"></label>
+                <label for="group-title-en">نام انگلیسی<input id="group-title-en" name="titleEn" type="text" maxlength="160" dir="ltr" autocomplete="off"></label>
+                <label for="group-summary-fa">کوتاه‌متن فارسی<textarea id="group-summary-fa" name="summaryFa" rows="2" maxlength="500"></textarea></label>
+                <label for="group-summary-en">کوتاه‌متن انگلیسی<textarea id="group-summary-en" name="summaryEn" rows="2" maxlength="500" dir="ltr"></textarea></label>
+                <label for="group-position">ترتیب نمایش<input id="group-position" name="position" type="number" min="0" max="999" step="1" value="0" dir="ltr"></label>
+                <p class="group-note" id="group-form-note">—</p>
+                <div class="form-actions"><button class="button button-primary" type="submit" id="group-save" disabled>ذخیرهٔ گروه</button><button class="button button-subtle" type="button" id="group-publish" disabled>انتشار</button><button class="button button-danger-outline" type="button" id="group-delete" disabled>حذف گروه</button></div>
+              </form>
+              <h3>آثار این گروه</h3>
+              <div class="group-picker"><label for="group-work-add">افزودن اثر به انتهای فهرست<select id="group-work-add"><option value="">در حال بارگذاری آثار…</option></select></label><button class="button button-subtle" type="button" id="group-work-pick">افزودن</button></div>
+              <ol class="group-works" id="group-work-list"></ol>
+              <p class="group-note" id="group-work-note">—</p>
+              <div class="form-actions"><button class="button button-primary" type="button" id="group-works-save" disabled>ذخیرهٔ آثار و ترتیب</button></div>
             </section>
           </div>
         </section>
@@ -453,6 +586,22 @@
             <section class="surface settings-card session-card"><div class="section-heading"><div><h2>نشست‌های فعال</h2><p class="muted">دستگاه‌هایی که به حساب دسترسی دارند. خروج از همهٔ نشست‌ها به کد فعلی برنامه نیاز دارد.</p></div><button class="button button-danger-outline" type="button" id="logout-all">خروج از همهٔ نشست‌ها</button></div><div id="session-list" class="session-list"></div></section></div>
         </section>
 
+        <section class="page-panel" id="panel-reports" role="tabpanel" aria-labelledby="nav-reports" hidden>
+          <div class="page-heading"><div><p class="eyebrow">کارنامهٔ پنل</p><h1>گزارش‌ها</h1><p class="muted">این صفحه هیچ چیزی را تغییر نمی‌دهد و هیچ داده‌ای تازه نمی‌سازد؛ تنها همان رخدادهایی را نشان می‌دهد که هر نوشتن در پنل از پیش در تاریخچه ثبت کرده است.</p></div><div class="heading-actions"><span class="content-summary" id="report-summary" role="status" aria-live="polite">در حال خواندن…</span><button class="button button-subtle" type="button" id="report-refresh">تازه‌سازی</button></div></div>
+          <div class="settings-grid">
+            <section class="surface settings-card" aria-labelledby="report-audit-title">
+              <div class="section-heading"><div><h2 id="report-audit-title">تاریخچهٔ فعالیت</h2><p class="muted">این فهرست دو نیمه دارد: رخدادهایی که در همین پنل نوشته شده‌اند، و رخدادهایی که خودِ حساب مشتری انجام داده است. فیلتر حوزه، فیلتر منبع و واژهٔ جستجو تنها روی همان رخدادهای خوانده‌شده اعمال می‌شوند؛ برای یافتن یک رخداد دوباره به سرور درخواست فرستاده نمی‌شود.</p></div><span class="settings-icon" aria-hidden="true">◔</span></div>
+              <p class="mode-status" id="report-status" role="status" aria-live="polite">در حال خواندن رخدادها…</p>
+              <div class="filters"><label><span class="visually-hidden">جستجو در رخدادها</span><input id="report-search" type="search" autocomplete="off" placeholder="نام رخداد، حوزه یا شناسه"></label><label><span class="visually-hidden">فیلتر حوزه</span><select id="report-area"><option value="">همهٔ حوزه‌ها</option></select></label><label><span class="visually-hidden">فیلتر منبع رخداد</span><select id="report-source"><option value="">هر دو منبع</option><option value="panel">فقط پنل مدیر</option><option value="account">فقط سمت حساب</option></select></label></div>
+              <h3>رخدادها به تفکیک حوزه</h3>
+              <ul class="report-tally" id="report-tally"></ul>
+              <div class="table-wrap" id="report-table-wrap" hidden><table class="ops-table"><caption class="visually-hidden">رخدادهای ثبت‌شده با زمان، نام، حوزه و شناسهٔ رکورد</caption><thead><tr><th scope="col">زمان</th><th scope="col">رخداد</th><th scope="col">حوزه</th><th scope="col">شناسهٔ رکورد</th></tr></thead><tbody id="report-rows"></tbody></table></div>
+              <div class="empty-state compact" id="report-empty" hidden><strong id="report-empty-title">رخدادی ثبت نشده است</strong><p id="report-empty-note">تاریخچهٔ فعالیت خوانده نشده است.</p></div>
+              <p class="security-hint">تاریخچه فقط شناسهٔ درونی و بی‌معنای رکورد را نگه می‌دارد، نه محتوای آن: نشانی ایمیل، شمارهٔ تماس، مبلغ یا هیچ دادهٔ شخصی در این فهرست نیست و در هیچ‌یک از دو جدول تاریخچه ستونی برایشان وجود ندارد. پنجرهٔ خواندن کران‌دار است و کران‌دار بودنش روی صفحه گفته می‌شود.</p>
+            </section>
+          </div>
+        </section>
+
         <section class="page-panel" id="panel-studio-pages" role="tabpanel" aria-labelledby="nav-studio-pages" hidden>
           <div class="page-heading">
             <div><p class="eyebrow">استودیو</p><h1>صفحات سایت</h1><p class="muted">صفحه بسازید، تیتر و ابرهای SEO را دوزبانه بنویسید و فقط با یک اقدام آشکار منتشر کنید.</p></div>
@@ -555,15 +704,22 @@
             </section>
             <section class="surface studio-preview" aria-labelledby="studio-preview-title">
               <div class="section-heading"><div><h2 id="studio-preview-title">پیش‌نمایش زنده</h2><p class="muted">همین سند، همان رندرکنندهٔ سایت، فقط با نشانهٔ پیش‌نمایش.</p></div>
-                <div class="device-switch" role="group" aria-label="اندازهٔ نمایشگر">
-                  <button class="button button-subtle is-active" type="button" id="studio-device-desktop" aria-pressed="true">دسکتاپ</button>
-                  <button class="button button-subtle" type="button" id="studio-device-tablet" aria-pressed="false">تبلت</button>
-                  <button class="button button-subtle" type="button" id="studio-device-mobile" aria-pressed="false">موبایل</button>
+                <div class="preview-switches">
+                  <div class="device-switch" role="group" aria-label="زبان پیش‌نمایش">
+                    <button class="button button-subtle is-active" type="button" id="studio-lang-fa" aria-pressed="true">فارسی</button>
+                    <button class="button button-subtle" type="button" id="studio-lang-en" aria-pressed="false">English</button>
+                  </div>
+                  <div class="device-switch" role="group" aria-label="اندازهٔ نمایشگر">
+                    <button class="button button-subtle is-active" type="button" id="studio-device-desktop" aria-pressed="true">دسکتاپ</button>
+                    <button class="button button-subtle" type="button" id="studio-device-tablet" aria-pressed="false">تبلت</button>
+                    <button class="button button-subtle" type="button" id="studio-device-mobile" aria-pressed="false">موبایل</button>
+                  </div>
                 </div>
               </div>
+              <p class="studio-lang-summary" id="studio-lang-summary" role="status" aria-live="polite"></p>
               <div class="preview-frame" id="studio-preview-shell"><iframe id="studio-preview-frame" title="پیش‌نمایش صفحه" dir="rtl"></iframe></div>
               <p class="preview-width" id="studio-preview-width"></p>
-              <p class="studio-legend">تغییر اندازه هیچ‌چیز را ذخیره یا منتشر نمی‌کند. پیش‌نمایش محلی است و با بارگذاری دوبارهٔ پنل از نو ساخته می‌شود.</p>
+              <p class="studio-legend">تغییر اندازه یا زبان پیش‌نمایش هیچ‌چیز را ذخیره یا منتشر نمی‌کند. متن‌ها در همان سند دوزبانه‌اند و ذخیرهٔ پیش‌نویس یک اقدام جداست؛ پیش‌نمایش محلی است و با بارگذاری دوبارهٔ پنل از نو ساخته می‌شود.</p>
             </section>
           </div>
           <p class="muted" id="studio-status" role="status" aria-live="polite"></p>

@@ -46,6 +46,10 @@ async function createStoreEnv() {
       return bindings[0] === state.session.token_hash ? state.session : null;
     }
     if (sql.includes('FROM products WHERE hidden = 0')) return { count: state.summary.products };
+    if (sql.includes('SELECT slug FROM products WHERE id = ?')) {
+      const found = state.products.find((item) => item.id === bindings[0]);
+      return found ? { slug: found.slug } : null;
+    }
     if (sql.includes('FROM entries WHERE payment_status = \'paid\'')) return { count: state.summary.paid };
     if (sql.includes('FROM gateway_payments WHERE status = \'paid\'')) return { sum: state.summary.paidToman };
     if (sql.includes('SELECT count(*) AS count FROM entries WHERE product_id')) {
@@ -75,6 +79,9 @@ async function createStoreEnv() {
   }
 
   async function all(sql, bindings) {
+    // Phase F1 reads the studio reverse index before a rename or a delete. This file tests the record guards, so the
+    // studio answers "no page names this work" and the write proceeds to the constraint actually under test.
+    if (sql.includes('FROM studio_pages')) return { results: [] };
     if (sql.includes('FROM test_payment_orders AS o JOIN products AS p')) {
       const statusMatch = sql.includes('o.status = ?') ? bindings[0] : '';
       return {

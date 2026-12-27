@@ -29,6 +29,7 @@ const storeMigrationNames = (await readdir(storeMigrationUrl)).filter((name) => 
 const storeMigrationSql = new Map(await Promise.all(storeMigrationNames.map(async (name) =>
   [name, await readFile(new URL(name, storeMigrationUrl), 'utf8')])));
 const STUDIO_MIGRATION = '0019_studio_pages.sql';
+const GROUP_MIGRATION = '0022_work_groups.sql';
 assert.ok(storeMigrationNames.includes(STUDIO_MIGRATION), 'the studio migration must ship with the store set');
 
 const PUBLIC_DIR = new URL('../worker/_public/', import.meta.url);
@@ -52,11 +53,12 @@ function assetStub() {
 }
 
 // withStudioMigration=false reproduces the state every real database is in until the owner applies 0019 by itself.
-function createEnv({ withStudioMigration = true } = {}) {
+function createEnv({ withStudioMigration = true, withGroupMigration = true } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (const name of storeMigrationNames) {
     if (!withStudioMigration && name === STUDIO_MIGRATION) continue;
+    if (!withGroupMigration && name === GROUP_MIGRATION) continue;
     db.exec(storeMigrationSql.get(name));
   }
   const env = {
@@ -115,6 +117,21 @@ const HERO = {
 };
 const GALLERY = { id: 'b-gallery', type: 'gallery', props: { title: 'گالری', artworks: ['veiled-light'] } };
 const FOOTER = { id: 'b-footer', type: 'footer', props: { note: 'زربانگ', linkOneLabel: 'قوانین', linkOneHref: '/terms/', linkTwoLabel: 'ورود', linkTwoHref: '/login/' } };
+
+// Phase F2c: a collection block may connect itself to a work group, which is the one place a group reaches a visitor.
+const collectionBlock = (group, id = 'b-col') => ({ id, type: 'collection', props: { title: 'زمستان', body: 'گزیدهٔ زمستان.', group } });
+
+async function seedGroup(env, session, { slug, fa, en, works }) {
+  const created = await call('/api/admin/groups', env, {
+    method: 'POST', session, body: { kind: 'collection', slug, titleFa: fa, titleEn: en, works }
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.payload));
+  return created.payload.group;
+}
+
+const publishGroup = (env, session, group) => call('/api/admin/groups/' + group.id + '/status', env, {
+  method: 'POST', session, body: { status: 'published', rev: group.revision, confirm: true }
+});
 
 async function seededPage(env, session, { slug = 'winter', doc = { version: STUDIO_SCHEMA_VERSION, blocks: [HERO, GALLERY, FOOTER] } } = {}) {
   const created = await createPage(env, { slug, titleFa: 'زمستان', titleEn: 'Winter', doc }, session);
@@ -178,9 +195,14 @@ test('the studio contract declares exactly ten blocks and the renderer implement
     assert.ok(item.label && item.label.charCodeAt(0) > 0x0600, `${item.type} needs a Persian label for the RTL panel`);
     assert.ok(['structure', 'text', 'media', 'commerce', 'layout'].includes(item.group), `${item.type} must sit in a menu group`);
     for (const field of item.fields) {
-      assert.ok(['text', 'choice', 'link', 'artworkRefs'].includes(field.kind), `${item.type}.${field.name} has an unknown field kind`);
+      assert.ok(['text', 'choice', 'link', 'artworkRefs', 'groupRef'].includes(field.kind), `${item.type}.${field.name} has an unknown field kind`);
       if (field.kind === 'text') {
         assert.ok(field.max >= 20 && field.max <= 4000, `${item.type}.${field.name} must be bounded`);
+        // The panel builds one control per language from this list, so a field that reaches a visitor as prose has to
+        // declare both, and a field that does not (a link, a plate key) must not claim a language it cannot hold.
+        assert.deepEqual(field.languages, ['fa', 'en'], `${item.type}.${field.name} is copy and must carry both served languages`);
+      } else {
+        assert.equal(field.languages, null, `${item.type}.${field.name} is not copy and cannot be translated`);
       }
       if (field.kind === 'choice') assert.ok(field.values.includes(field.default), `${item.type}.${field.name} defaults to a value it rejects`);
       if (field.kind === 'choice') {
@@ -225,6 +247,15 @@ test('a document is normalised, and nothing executable can be stored in one', ()
   refuse({ blocks: [{ type: 'cta', props: { href: 'https://user:pass@evil.test/' } }] }, 'userinfo in a link');
   refuse({ blocks: [{ type: 'gallery', props: { artworks: 'veiled-light' } }] }, 'artwork refs must be a list');
   refuse({ blocks: [{ type: 'gallery', props: { artworks: ['Bad Slug'] } }] }, 'an invalid artwork slug');
+  refuse({ blocks: [{ type: 'collection', props: { group: 'Winter Sale' } }] }, 'a group reference must be a slug');
+  refuse({ blocks: [{ type: 'collection', props: { group: ['winter'] } }] }, 'a group reference is one name, not a list');
+  refuse({ blocks: [{ type: 'text', props: { group: 'winter' } }] }, 'only a block that declares a group may carry one');
+  assert.equal(validateStudioDoc({ blocks: [{ type: 'collection', props: {} }] }).blocks[0].props.group, '',
+    'a collection block with no group normalises to free-standing copy, so no stored page has to change');
+  assert.equal(validateStudioDoc({ blocks: [{ type: 'collection', props: { group: '  winter-sale  ' } }] }).blocks[0].props.group,
+    'winter-sale', 'the stored shelf name is the trimmed slug');
+  assert.deepEqual(STUDIO_BLOCKS.filter((item) => item.fields.some((field) => field.kind === 'groupRef')).map((item) => item.type),
+    ['collection'], 'one block connects to a group, and it is the one that introduces a shelf');
   refuse({ version: 99, blocks: [] }, 'an unknown schema version');
   refuse({ blocks: [], product: 'x' }, 'a product key on the document');
 
@@ -233,8 +264,9 @@ test('a document is normalised, and nothing executable can be stored in one', ()
     { id: 'b-1', type: 'hero', props: { title: '  زربانگ\n  زمستان  ', body: 'خط اول\nخط دوم' } },
     { id: 'b-2', type: 'gallery', props: { artworks: ['a-one', 'a-one', 'a-two'] } }
   ] });
-  assert.equal(cleaned.blocks[0].props.title, 'زربانگ زمستان', 'a single-line field collapses whitespace');
-  assert.equal(cleaned.blocks[0].props.body, 'خط اول\nخط دوم', 'a multiline field keeps its line breaks');
+  assert.equal(cleaned.blocks[0].props.title.fa, 'زربانگ زمستان', 'a single-line field collapses whitespace');
+  assert.equal(cleaned.blocks[0].props.body.fa, 'خط اول\nخط دوم', 'a multiline field keeps its line breaks');
+  assert.deepEqual(cleaned.blocks[0].props.title.en, '', 'and the language nobody typed stays an empty side, not the text repeated');
   assert.equal(cleaned.blocks[0].props.spacing, 'normal', 'a choice falls back to its default');
   assert.deepEqual(cleaned.blocks[1].props.artworks, ['a-one', 'a-two'], 'artwork refs are deduplicated in order');
 
@@ -263,6 +295,43 @@ test('a document is normalised, and nothing executable can be stored in one', ()
     'a foreign host on an ordinary path stays linkable');
   assert.equal(STUDIO_INTERNAL_LINKS.some((prefix) => STUDIO_PROTECTED_LINKS.includes(prefix)), false,
     'no route is both an allowed destination and a guarded one');
+});
+
+// Block copy is a pair of languages rather than a string in whichever language the owner happened to type first. The
+// rules that matter here are the ones an editor cannot see: each side is cleaned by the identical ceiling, an
+// untranslated side stays empty instead of being filled with a copy, and a document written before this rule is read
+// in the current shape rather than refused.
+test('block text holds both served languages, and neither side gets a looser rule than the other', () => {
+  const propsOf = (props, type = 'heading') => validateStudioDoc({ blocks: [{ id: 'b-1', type, props }] }).blocks[0].props;
+
+  const both = propsOf({ title: { fa: '  زمستان  ', en: '  Winter ' }, body: { en: 'خط یک\nخط دو' }, align: 'center' });
+  assert.deepEqual(both.title, { fa: 'زمستان', en: 'Winter' }, 'each side is trimmed, in the shipped fa-then-en order');
+  assert.deepEqual(both.body, { fa: '', en: 'خط یک\nخط دو' }, 'the side nobody typed stays empty rather than holding a copy');
+  assert.equal(both.align, 'center', 'a choice is one value, because it is a keyword the renderer switches on');
+
+  assert.deepEqual(propsOf({}).title, { fa: '', en: '' }, 'an absent field is two empty sides, one shape for the renderer');
+  assert.deepEqual(propsOf({ title: {} }).title, { fa: '', en: '' }, 'and an empty object is the same answer');
+  assert.deepEqual(propsOf({ title: 'زمستان' }).title, { fa: 'زمستان', en: '' },
+    'a bare string is read as Persian, the shape every older document holds');
+  assert.deepEqual(propsOf({ title: { fa: 'الف\n   ب' } }).title, { fa: 'الف ب', en: '' },
+    'a single-line field collapses whitespace in either language, not only in the first');
+
+  // The ceiling belongs to the field, so an English body cannot be made longer than a Persian one, and the message
+  // names which side failed — the owner is editing two boxes and has to know which one to shorten.
+  assert.throws(() => propsOf({ title: { fa: 'x'.repeat(161), en: 'ok' } }),
+    (error) => error.status === 400 && /title\.fa is longer than 160/.test(error.message), 'the Persian side is capped');
+  assert.throws(() => propsOf({ title: { fa: 'ok', en: 'x'.repeat(161) } }),
+    (error) => error.status === 400 && /title\.en is longer than 160/.test(error.message), 'and so is the English side');
+  assert.throws(() => propsOf({ title: { fa: 'زمستان', ru: 'зима' } }),
+    (error) => error.status === 400 && /ru/.test(error.message),
+    'an unserved language is refused by name instead of stored where nothing will ever show it');
+  assert.throws(() => propsOf({ title: [' الف', ' ب'] }), (error) => error.status === 400, 'a list is not a language pair');
+  assert.throws(() => propsOf({ title: { fa: 5 } }), (error) => error.status === 400 && /fa must be text/.test(error.message),
+    'and a side must be text');
+
+  const hero = propsOf({ title: { fa: 'زمستان', en: 'Winter' }, ctaHref: '/gallery/' }, 'hero');
+  assert.equal(hero.ctaHref, '/gallery/', 'a link stays one value; a route is not copy to be translated');
+  assert.equal(hero.artwork, 'art-orbit', 'a plate key is not copy either');
 });
 
 test('page input is validated as strictly as the document inside it', () => {
@@ -321,7 +390,7 @@ test('creating and saving a draft round-trips the document without touching the 
     assert.equal(saved.status, 200, JSON.stringify(saved.payload));
     assert.equal(saved.payload.page.rev, 2);
     assert.deepEqual(saved.payload.page.draftDoc.blocks.map((block) => block.id), ['b-gallery', 'b-hero-copy']);
-    assert.equal(saved.payload.page.draftDoc.blocks[1].props.title, 'زمستان ۱۴۰۵');
+    assert.equal(saved.payload.page.draftDoc.blocks[1].props.title.fa, 'زمستان ۱۴۰۵');
 
     const reloaded = await readPage(env, page.id, session);
     assert.deepEqual(reloaded.payload.page.draftDoc, saved.payload.page.draftDoc, 'what was saved is what is stored');
@@ -382,7 +451,7 @@ test('a full Persian page is refused by the document ceiling and never by the tr
     const saved = await savePage(env, page.id, payload, session);
     assert.equal(saved.status, 200, JSON.stringify(saved.payload));
     assert.equal(saved.payload.page.draftDoc.blocks.length, 14);
-    assert.equal(saved.payload.page.draftDoc.blocks[0].props.body.length, 4000);
+    assert.equal(saved.payload.page.draftDoc.blocks[0].props.body.fa.length, 4000);
 
     // Just past the ceiling the schema keeps the last word and names the document, not the request.
     const over = { version: STUDIO_SCHEMA_VERSION, blocks: texts(15) };
@@ -468,6 +537,54 @@ test('publishing is one explicit confirmed action and saving afterwards cannot c
   }
 });
 
+// A row written before block copy carried two languages is the state this studio is actually in: the Owner has pages
+// in a local store whose text fields are bare strings. Reading such a row answers with the shape every consumer
+// expects today, and the row itself is untouched — a read must never be the thing that rewrites a page. Only a save
+// the Owner asks for converts it, and converting it must not lose a character.
+test('a page stored before block copy carried two languages reads as a pair and survives the next save whole', async () => {
+  const { env, db } = createEnv();
+  const storedRow = (id) => JSON.parse(db.prepare('SELECT draft_doc AS doc FROM studio_pages WHERE id = ?').get(id).doc);
+  try {
+    const session = await adminSession(env);
+    await openSite(env, session);
+    const page = await seededPage(env, session, { doc: { version: STUDIO_SCHEMA_VERSION, blocks: [] } });
+    db.prepare('UPDATE studio_pages SET draft_doc = ? WHERE id = ?').run(JSON.stringify({
+      version: STUDIO_SCHEMA_VERSION,
+      blocks: [
+        { id: 'b-legacy', type: 'heading', props: { title: 'زمستان ۱۴۰۴', body: 'متن قدیمی', eyebrow: '', align: 'center' } },
+        { id: 'b-gallery', type: 'gallery', props: { title: 'گالری', artworks: ['veiled-light'] } }
+      ]
+    }), page.id);
+    assert.equal(storedRow(page.id).blocks[0].props.title, 'زمستان ۱۴۰۴', 'the row holds the shape it was written with');
+
+    const read = await readPage(env, page.id, session);
+    assert.equal(read.status, 200, JSON.stringify(read.payload));
+    assert.deepEqual(read.payload.page.draftDoc.blocks[0].props.title, { fa: 'زمستان ۱۴۰۴', en: '' },
+      'the panel is handed the pair, so it has one shape to build an editor from');
+    assert.equal(read.payload.page.draftDoc.blocks[0].props.align, 'center', 'a choice is left alone');
+    assert.deepEqual(read.payload.page.draftDoc.blocks[1].props.artworks, ['veiled-light'], 'and so is a list of slugs');
+    assert.equal(storedRow(page.id).blocks[0].props.title, 'زمستان ۱۴۰۴', 'reading a page did not write to it');
+
+    const draft = await previewPayload(env, page.id, session, 'draft');
+    assert.deepEqual(draft.payload.payload.doc.blocks[0].props.body, { fa: 'متن قدیمی', en: '' },
+      'the preview frame reads the same shape the panel does, so a fallback is not a preview-only artefact');
+
+    const published = await publishPage(env, page.id, { confirm: true, rev: read.payload.page.rev }, session);
+    assert.equal(published.status, 200, JSON.stringify(published.payload));
+    const served = await publicPage(env, 'winter');
+    assert.equal(served.status, 200);
+    assert.deepEqual(served.payload.doc.blocks[0].props.title, { fa: 'زمستان ۱۴۰۴', en: '' },
+      'a visitor is served the pair too; the page has one shape whoever asks for it');
+
+    const saved = await savePage(env, page.id, { rev: published.payload.page.rev, doc: published.payload.page.draftDoc }, session);
+    assert.equal(saved.status, 200, JSON.stringify(saved.payload));
+    assert.deepEqual(storedRow(page.id).blocks[0].props.title, { fa: 'زمستان ۱۴۰۴', en: '' },
+      'the row is converted when the Owner saves, not before, and the text that was there is still there');
+  } finally {
+    db.close();
+  }
+});
+
 test('a restore loads an old version into the draft and only a later publish makes it live', async () => {
   const { env, db } = createEnv();
   try {
@@ -482,7 +599,7 @@ test('a restore loads an old version into the draft and only a later publish mak
       doc: { version: STUDIO_SCHEMA_VERSION, blocks: [{ ...HERO, props: { ...HERO.props, title: 'عنوان دوم' } }] }
     }, session);
     const second = await publishPage(env, page.id, { confirm: true, rev: changed.payload.page.rev }, session);
-    assert.equal((await publicPage(env, 'winter')).payload.doc.blocks[0].props.title, 'عنوان دوم');
+    assert.equal((await publicPage(env, 'winter')).payload.doc.blocks[0].props.title.fa, 'عنوان دوم');
 
     assert.equal((await restoreRevision(env, page.id, 1, { rev: second.payload.page.rev }, session)).status, 400,
       'a restore must be confirmed');
@@ -492,14 +609,14 @@ test('a restore loads an old version into the draft and only a later publish mak
     assert.equal(restored.status, 200, JSON.stringify(restored.payload));
     assert.equal(restored.payload.restoredFrom, 1);
     assert.deepEqual(restored.payload.page.draftDoc, v1, 'the draft now holds the old text');
-    assert.equal((await publicPage(env, 'winter')).payload.doc.blocks[0].props.title, 'عنوان دوم',
+    assert.equal((await publicPage(env, 'winter')).payload.doc.blocks[0].props.title.fa, 'عنوان دوم',
       'the served page is untouched until the owner publishes again');
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM studio_revisions').get().count, 2,
       'a restore does not invent a history entry');
 
     const third = await publishPage(env, page.id, { confirm: true, rev: restored.payload.page.rev }, session);
     assert.equal(third.payload.revision, 3);
-    assert.equal((await publicPage(env, 'winter')).payload.doc.blocks[0].props.title, HERO.props.title);
+    assert.equal((await publicPage(env, 'winter')).payload.doc.blocks[0].props.title.fa, HERO.props.title);
     assert.deepEqual((await revisions(env, page.id, session)).payload.revisions.map((row) => row.revision), [3, 2, 1]);
 
     const missing = await call(PAGES + '/' + page.id + '/revisions/9', env, { session });
@@ -595,7 +712,7 @@ test('a stored document cannot carry an executable payload into a preview or a p
     const page = await createPage(env, { slug: 'hostile', doc: safe }, session);
     assert.equal(page.status, 201, JSON.stringify(page.payload));
     const stored = JSON.parse(db.prepare('SELECT draft_doc AS doc FROM studio_pages WHERE id = ?').get(page.payload.page.id).doc);
-    assert.equal(stored.blocks[0].props.title, '<script>alert(1)</script>', 'the text is stored verbatim as data');
+    assert.deepEqual(stored.blocks[0].props.title, { fa: '<script>alert(1)</script>', en: '' }, 'the text is stored verbatim as data in the language it was written');
     assert.equal(stored.blocks[0].props.ctaHref, '', 'no link field was written');
 
     const published = await publishPage(env, page.payload.page.id, { confirm: true, rev: page.payload.page.rev }, session);
@@ -603,7 +720,7 @@ test('a stored document cannot carry an executable payload into a preview or a p
     const served = await publicPage(env, 'hostile');
     assert.equal(served.status, 200);
     assert.match(served.headers.get('Content-Type'), /application\/json/, 'the payload is data, never a document');
-    assert.equal(served.payload.doc.blocks[0].props.body, hostile.blocks[0].props.body,
+    assert.equal(served.payload.doc.blocks[0].props.body.fa, hostile.blocks[0].props.body,
       'the copy is kept verbatim as text and escaped by the renderer, not by the transport');
     assert.equal(served.payload.doc.blocks[0].props.ctaHref, '', 'a refused link is normalised to no link, not kept');
     assert.equal(served.payload.doc.blocks[1].props.artwork, 'art-orbit');
@@ -643,6 +760,30 @@ test('preview documents are framed only by the panel and are never cacheable or 
     assert.equal(artworkDoc.status, 200, 'the artwork preview path is a real document');
     assert.equal(artworkDoc.headers.get('X-Frame-Options'), 'SAMEORIGIN');
 
+    // The products panel frames these same two documents with a language appended, because the translation the owner
+    // typed has to be readable somewhere inside the admin. The query must not widen what the gate admits.
+    const artworkToggled = await call('/studio/preview/artwork/veiled-light/?lang=en', env, { session });
+    assert.equal(artworkToggled.status, 200, 'the work preview accepts the language the panel writes');
+    assert.equal(artworkToggled.text, artworkDoc.text, 'the frame reads the query itself, so the Worker sends the same bytes');
+    assert.equal(artworkToggled.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    assert.equal((await call('/studio/preview/artwork/veiled-light/?lang=en', env, {})).status, 302,
+      'and a language query opens no hole in the session gate');
+    const showcase = await call('/studio/preview/showcase/?lang=en', env, { session });
+    assert.equal(showcase.status, 200, 'the artworks page preview takes the same query');
+    assert.equal(showcase.headers.get('X-Frame-Options'), 'SAMEORIGIN');
+    assert.equal((await call('/studio/preview/showcase/?lang=en', env, {})).status, 302);
+
+    // The panel's language toggle reloads this same document through a query the frame reads for itself. The gate belongs
+    // to the document, not to the address, so the toggled URL must be protected exactly as the plain one is.
+    const toggled = await call('/studio/preview/' + page.id + '/?slot=draft&lang=en', env, { session });
+    assert.equal(toggled.status, 200, 'the toggle address serves the same preview document');
+    assert.equal(toggled.headers.get('Cache-Control'), 'no-store');
+    assert.equal(toggled.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    assert.match(toggled.headers.get('Content-Security-Policy'), /frame-ancestors 'self'/);
+    assert.equal(toggled.text, doc.text, 'a language in the address changes what the frame draws, not what the Worker sends');
+    assert.equal((await call('/studio/preview/' + page.id + '/?slot=draft&lang=en', env, {})).status, 302,
+      'and it is no more reachable without a session than the unqueried one');
+
     // The carve-out stops at /studio/preview/. Everything else keeps the old headers.
     const admin = await call('/admin/', env, { session });
     assert.equal(admin.status, 200);
@@ -675,7 +816,7 @@ test('the preview payload is the public payload, and no private field appears in
     assert.deepEqual(preview.payload.payload, served.payload,
       'the preview and the public route answer with the same projection');
     assert.deepEqual(Object.keys(served.payload).sort(),
-      ['doc', 'kind', 'metaDescription', 'publishedAt', 'revision', 'seoTitle', 'slug', 'summary', 'title', 'works']);
+      ['doc', 'groupWorks', 'kind', 'metaDescription', 'publishedAt', 'revision', 'seoTitle', 'slug', 'summary', 'title', 'works']);
 
     // The draft slot differs only in the document it reads, and is never cacheable.
     const draft = await previewPayload(env, page.id, session, 'draft');
@@ -723,6 +864,125 @@ test('a work picked in an unsaved draft is resolved by name, and nothing the cat
     assert.deepEqual(served.payload.works, [], 'the public route ignores the parameter, so the projection keeps one door');
     const noParam = await previewPayload(env, page.id, session, 'draft');
     assert.deepEqual(noParam.payload.payload.works, [], 'a preview with no probe answers exactly what the stored document names');
+  } finally {
+    db.close();
+  }
+});
+
+test('a connected collection block projects its group as a shelf of visitor-visible works', async () => {
+  const { env, db } = createEnv();
+  try {
+    const session = await adminSession(env);
+    await openSite(env, session);
+    const first = await seedProduct(env, session, { slug: 'first-light', title: 'نور نخست' });
+    const second = await seedProduct(env, session, { slug: 'second-light', title: 'نور دوم' });
+    const hidden = await seedProduct(env, session, { slug: 'tucked', hidden: true, title: 'تا‌شده' });
+    const drafted = await seedProduct(env, session, { slug: 'unready', status: 'draft', title: 'آماده‌نشده' });
+    const winter = await seedGroup(env, session, { slug: 'winter', fa: 'زمستان', en: 'Winter', works: [first, second, hidden, drafted] });
+    const quiet = await seedGroup(env, session, { slug: 'quiet', fa: 'آرام', en: 'Quiet', works: [first] });
+    await publishGroup(env, session, winter);
+    const page = await seededPage(env, session, {
+      slug: 'series', doc: { version: STUDIO_SCHEMA_VERSION, blocks: [collectionBlock('winter')] }
+    });
+    await publishPage(env, page.id, { confirm: true, rev: page.rev }, session);
+
+    const served = await publicPage(env, 'series');
+    assert.equal(served.status, 200, JSON.stringify(served.payload));
+    assert.deepEqual(Object.keys(served.payload.groupWorks), ['winter'],
+      'only a group the published document names is projected, and a draft group is not');
+    const shelf = served.payload.groupWorks.winter;
+    assert.equal(shelf.slug, 'winter');
+    assert.deepEqual(shelf.title, { fa: 'زمستان', en: 'Winter' }, 'the shelf is titled by the group, not by the block copy');
+    assert.deepEqual(shelf.works.map((work) => work.id), ['first-light', 'second-light'],
+      'the works arrive in the owner\'s shelf order through the authorized catalogue list');
+    const dump = JSON.stringify(served.payload);
+    for (const name of ['tucked', 'unready', quiet.slug]) {
+      assert.equal(dump.includes(name), false, name + ' is a group member nothing may project to a visitor');
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('a shelf is capped, an empty group projects nothing, and an unapplied group migration cannot fail a page', async () => {
+  const { env, db } = createEnv();
+  try {
+    const session = await adminSession(env);
+    await openSite(env, session);
+    const ids = [];
+    for (let index = 0; index < 14; index += 1) {
+      ids.push(await seedProduct(env, session, { slug: 'work-' + index, title: 'اثر ' + index }));
+    }
+    const crowd = await seedGroup(env, session, { slug: 'crowd', fa: 'شلوغ', en: 'Crowd', works: ids });
+    await publishGroup(env, session, crowd);
+    const barren = await seedGroup(env, session, { slug: 'barren', fa: 'تهی', en: 'Barren', works: [] });
+    await call('/api/admin/groups/' + barren.id + '/works', env, { method: 'PUT', session, body: { works: [], rev: barren.revision } });
+    const hiddenAll = await seedGroup(env, session, {
+      slug: 'private-shelf', fa: 'خصوصی', en: 'Private Shelf',
+      works: [await seedProduct(env, session, { slug: 'only-one', hidden: true, title: 'تنها' })]
+    });
+    await publishGroup(env, session, hiddenAll);
+
+    const page = await seededPage(env, session, {
+      slug: 'series',
+      doc: { version: STUDIO_SCHEMA_VERSION, blocks: [collectionBlock('crowd', 'b-a'), collectionBlock('private-shelf', 'b-b')] }
+    });
+    await publishPage(env, page.id, { confirm: true, rev: page.rev }, session);
+    const served = await publicPage(env, 'series');
+    assert.equal(served.status, 200, JSON.stringify(served.payload));
+    assert.equal(served.payload.groupWorks.crowd.works.length, 12, 'a shelf is capped at the renderer\'s ceiling');
+    assert.deepEqual(served.payload.groupWorks['private-shelf'].works, [],
+      'a group whose every work is hidden projects an empty shelf the block can show as empty');
+    assert.equal(served.payload.groupWorks.barren, undefined, 'an unpublished group is not projected at all');
+  } finally {
+    db.close();
+  }
+
+  const bare = createEnv({ withGroupMigration: false });
+  try {
+    const session = await adminSession(bare.env);
+    await openSite(bare.env, session);
+    await seedProduct(bare.env, session, { slug: 'first-light', title: 'نور نخست' });
+    const page = await seededPage(bare.env, session, {
+      slug: 'series', doc: { version: STUDIO_SCHEMA_VERSION, blocks: [collectionBlock('winter')] }
+    });
+    await publishPage(bare.env, page.id, { confirm: true, rev: page.rev }, session);
+    const served = await publicPage(bare.env, 'series');
+    assert.equal(served.status, 200, 'a published page must not fail because a group migration is missing');
+    assert.deepEqual(served.payload.groupWorks, {}, 'the block draws its empty state instead of a shelf');
+  } finally {
+    bare.db.close();
+  }
+});
+
+test('a group connected in an unsaved draft is resolved by name, and the public route ignores the parameter', async () => {
+  const { env, db } = createEnv();
+  try {
+    const session = await adminSession(env);
+    await openSite(env, session);
+    const shown = await seedProduct(env, session, { slug: 'first-light', title: 'نور نخست' });
+    const secret = await seedProduct(env, session, { slug: 'tucked', hidden: true, title: 'تا‌شده' });
+    const winter = await seedGroup(env, session, { slug: 'winter', fa: 'زمستان', en: 'Winter', works: [shown, secret] });
+    await publishGroup(env, session, winter);
+    const page = await seededPage(env, session, {
+      slug: 'series', doc: { version: STUDIO_SCHEMA_VERSION, blocks: [HERO] }
+    });
+
+    const probe = await call(PAGES + '/' + page.id + '/preview?slot=draft&wantGroups=winter,nope,../admin,WINTER', env, { session });
+    assert.equal(probe.status, 200, JSON.stringify(probe.payload));
+    assert.deepEqual(Object.keys(probe.payload.payload.groupWorks), ['winter'],
+      'the live preview draws a shelf the stored document does not know about yet, and refuses a name that is not one');
+    assert.deepEqual(probe.payload.payload.groupWorks.winter.works.map((work) => work.id), ['first-light'],
+      'and a hidden member is missing here exactly as it is for a visitor');
+    assert.deepEqual(probe.payload.payload.doc.blocks.map((block) => block.id), ['b-hero'],
+      'the probe resolves names only; it never rewrites the draft the owner is holding');
+
+    await publishPage(env, page.id, { confirm: true, rev: (await readPage(env, page.id, session)).payload.page.rev }, session);
+    const served = await publicPage(env, 'series');
+    assert.equal(served.status, 200);
+    const widened = await call('/api/public/studio/pages/series?wantGroups=winter', env);
+    assert.deepEqual(widened.payload.groupWorks, served.payload.groupWorks,
+      'the public route ignores the parameter, so the projection keeps one door');
   } finally {
     db.close();
   }
@@ -869,6 +1129,9 @@ function filledDoc() {
       if (field.kind === 'choice') props[field.name] = field.values[0];
       else if (field.kind === 'link') props[field.name] = '/gallery/';
       else if (field.kind === 'artworkRefs') props[field.name] = [];
+      // A group reference is a slug, and the seeded store has no groups, so the filled document names one that does
+      // not exist — which is the case the public projection must answer with an empty shelf rather than an error.
+      else if (field.kind === 'groupRef') props[field.name] = 'winter';
       else props[field.name] = ' متن ' + field.name;
     }
     return { id: 'b-' + block.type, type: block.type, props };
@@ -930,6 +1193,7 @@ test('the preview document speaks to the panel over postMessage and trusts its o
   assert.equal(stop[0].includes('innerHTML'), false, 'an edit is read back as text, never as markup');
   assert.match(stop[0], /textContent/, 'the committed value comes from textContent');
   assert.match(stop[0], /send\(\{ type: 'zarbang-studio:edit'/, 'and is handed to the panel rather than applied here');
+  assert.match(stop[0], /lang: language\(\)/, 'an edit names the language the frame shows, so it cannot land in the other side');
   assert.match(stop[0], /current\.node\.textContent = current\.before/, 'Escape puts the old text back');
   assert.match(preview, /event\.target\.closest\([^)]*'\[data-field\]'/, 'only a node the renderer named can be edited');
   assert.match(preview, /editing = null;/, 'a repaint drops an edit in flight instead of committing it later');
@@ -1060,6 +1324,112 @@ test('the renderer hides work references the public catalog does not serve and k
   assert.equal(studio.safeHref('javascript:alert(1)'), '', 'a scripted scheme is never a link');
   assert.equal(studio.safeHref('https://cdn.example.test/assets/a.png'), 'https://cdn.example.test/assets/a.png',
     'an ordinary external link still renders');
+});
+
+test('the renderer draws the reader’s language, and an untranslated field falls back instead of going blank', async () => {
+  const { studio } = await loadRenderer();
+  const doc = {
+    version: STUDIO_SCHEMA_VERSION,
+    blocks: [
+      {
+        id: 'b-1', type: 'hero',
+        props: {
+          eyebrow: { fa: 'زربانگ', en: '' }, title: { fa: 'زمستان', en: 'Winter' },
+          body: { fa: '', en: 'Only the english was written.' }, ctaLabel: { fa: '', en: 'Enter' },
+          ctaHref: '/gallery/', artwork: 'art-orbit', spacing: 'normal'
+        }
+      },
+      { id: 'b-2', type: 'heading', props: { title: 'عنوان قدیمی', body: { fa: '', en: '' }, align: 'start' } }
+    ]
+  };
+  const persian = collect(studio.renderDocument(doc, { lang: 'fa', editing: false, works: [] }));
+  const english = collect(studio.renderDocument(doc, { lang: 'en', editing: false, works: [] }));
+
+  assert.equal(persian.texts.includes('زمستان'), true, 'a Persian reader gets the Persian title');
+  assert.equal(persian.texts.includes('Winter'), false, 'and never the side written for somebody else');
+  assert.equal(english.texts.includes('Winter'), true, 'an English reader gets the English one');
+  assert.equal(english.texts.includes('زمستان'), false, 'in either direction the choice is the same rule');
+
+  assert.equal(english.texts.includes('Only the english was written.'), true, 'a field written in one language is readable in it');
+  assert.equal(persian.texts.includes('Only the english was written.'), true,
+    'and where the reader’s language is empty, the other side is shown rather than a blank paragraph');
+  assert.equal(english.texts.includes('زربانگ'), true, 'the same fallback fills an untranslated eyebrow');
+  assert.equal(english.texts.includes('عنوان قدیمی'), true, 'a bare string from an older document still renders for both readers');
+
+  assert.deepEqual(persian.attrs.filter(([name]) => name === 'data-field').map(([, value]) => value).sort(),
+    ['eyebrow', 'title', 'body', 'title'].sort(), 'the editable names do not depend on the language drawn');
+});
+
+// The products panel now offers an English side of the artwork preview, and its detail rows promise a three-step
+// resolution per field. This is that promise executed against the shipped renderer: reference name, the other
+// language’s name, then the reference again — never a blank card.
+test('a work card names the work in the reader’s language, in the order the catalog resolves it', async () => {
+  const { studio } = await loadRenderer();
+  const price = (amount) => new Intl.NumberFormat('fa-IR').format(amount) + ' تومان';
+  const works = [
+    { id: 'both', name: 'مرجعِ هر دو', artwork: 'art-orbit', status: 'open', basePriceToman: 100, translations: { fa: { name: 'نام فارسی' }, en: { name: 'English name' } } },
+    { id: 'only-en', name: 'مرجعِ یک‌زبانه', artwork: 'art-fold', status: 'open', basePriceToman: 200, translations: { en: { name: 'Written in English only' } } },
+    { id: 'bare', name: 'بی‌ترجمه', artwork: 'art-still', status: 'draft', basePriceToman: 300, translations: {} }
+  ];
+  const doc = {
+    version: STUDIO_SCHEMA_VERSION,
+    blocks: [{ id: 'b-f', type: 'featured', props: { title: 'منتخب', artworks: ['both', 'only-en', 'bare'], columns: 'three' } }]
+  };
+  const names = (node) => { const out = []; walk(node, (item) => { if (item.className === 'zb-work__name') out.push(item.textContent); }); return out; };
+  const hrefs = (node) => collect(node).attrs.filter(([name]) => name === 'href').map(([, value]) => value);
+
+  const persian = studio.renderDocument(doc, { lang: 'fa', editing: false, works, formatPrice: price });
+  assert.deepEqual(names(persian), ['نام فارسی', 'Written in English only', 'بی‌ترجمه'],
+    'a Persian reader reads the Persian name, the English one where no Persian exists, and the reference where no translation does');
+  const english = studio.renderDocument(doc, { lang: 'en', editing: false, works, formatPrice: price });
+  assert.deepEqual(names(english), ['English name', 'Written in English only', 'بی‌ترجمه'],
+    'the same rule runs toward English, and a work with no translation at all is still titled');
+  assert.deepEqual(hrefs(english), hrefs(persian), 'the language changes the title only, never where the card links');
+});
+
+test('a connected collection block draws its shelf from the projection, and an unconnected one draws none', async () => {
+  const { studio } = await loadRenderer();
+  const works = [
+    { id: 'visible-light', name: 'نور', status: 'open', basePriceToman: 120000000, artwork: 'art-fold' },
+    { id: 'draft-piece', name: 'پیش‌نویس', status: 'draft', basePriceToman: 90000000, artwork: 'art-still' }
+  ];
+  const price = (amount) => new Intl.NumberFormat('fa-IR').format(amount) + ' تومان';
+  const block = (group) => ({ id: 'b-c', type: 'collection', props: { eyebrow: '', title: 'گزیده', body: '', group, ctaLabel: '', ctaHref: '' } });
+  const classes = (node) => { const out = []; walk(node, (item) => { if (item.className) out.push(item.className); }); return out; };
+  const winterShelf = { winter: { slug: 'winter', title: { fa: 'زمستان', en: 'Winter' }, works } };
+
+  const connectedNode = studio.renderDocument(
+    { version: STUDIO_SCHEMA_VERSION, blocks: [block('winter')] },
+    { lang: 'fa', editing: false, works: [], groupWorks: winterShelf, formatPrice: price }
+  );
+  const connected = collect(connectedNode);
+  assert.ok(classes(connectedNode).some((value) => value.includes('zb-collection__shelf')), 'a connected block draws a shelf');
+  assert.ok(connected.texts.some((text) => text.includes('۲ اثر از «زمستان»')),
+    'the count line names the group the owner connected, in Persian digits');
+  assert.deepEqual(connected.attrs.filter(([name]) => name === 'href').map(([, value]) => value),
+    ['/artwork/visible-light/', '/artwork/draft-piece/'],
+    'the shelf is drawn from the resolved works it was given, in their stored order');
+
+  const empty = collect(studio.renderDocument(
+    { version: STUDIO_SCHEMA_VERSION, blocks: [block('gone')] },
+    { lang: 'fa', editing: false, works: [], groupWorks: {}, formatPrice: price }
+  ));
+  assert.ok(empty.texts.some((text) => text.includes('هنوز اثر انتشاریافته‌ای')),
+    'a group the projection answers nothing for still draws its grid, so an empty shelf is visible as one');
+  assert.equal(empty.texts.some((text) => text.includes('gone')), false, 'and the stranded slug is never printed');
+
+  const plain = collect(studio.renderDocument(
+    { version: STUDIO_SCHEMA_VERSION, blocks: [block('')] },
+    { lang: 'fa', editing: false, works: [], groupWorks: winterShelf, formatPrice: price }
+  ));
+  assert.equal(plain.texts.some((text) => text.includes('زمستان')), false,
+    'a block that names no group projects no shelf, however readable the projection is');
+
+  const hostile = collect(studio.renderDocument(
+    { version: STUDIO_SCHEMA_VERSION, blocks: [block('<img src=x>')] },
+    { lang: 'fa', editing: false, works: [], groupWorks: {}, formatPrice: price }
+  ));
+  assert.equal(hostile.tags.includes('img'), false, 'a slug-shaped field cannot become a tag');
 });
 
 test('the page list compares a draft with the live version instead of showing a placeholder', async () => {

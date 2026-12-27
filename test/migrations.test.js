@@ -18,7 +18,8 @@ const storeTables = [
   'customer_email_tokens', 'customer_email_outbox', 'terms_versions',
   'auction_tariffs', 'auction_participation', 'auction_bids', 'auction_results', 'settlements', 'settlement_ledger',
   'fulfilment_orders', 'fulfilment_delivery', 'fulfilment_events', 'fulfilment_erasure',
-  'studio_pages', 'studio_revisions'
+  'studio_pages', 'studio_revisions', 'auction_payment_attempts',
+  'media_assets', 'media_product_links', 'work_groups', 'work_group_items'
 ];
 const visitorTables = ['public_visitors', 'public_visitor_rate_limits'];
 
@@ -78,7 +79,10 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0016_operational_switches.sql',
     '0017_order_fulfilment.sql',
     '0018_fulfilment_delivery_erasure.sql',
-    '0019_studio_pages.sql'
+    '0019_studio_pages.sql',
+    '0020_auction_payment_attempts.sql',
+    '0021_media_library.sql',
+    '0022_work_groups.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {
@@ -628,6 +632,460 @@ test('0019 stores studio pages with an append-only publish history', async () =>
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM entries').get().count, 0);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM products').get().count, 0, 'a studio document is not a product');
+  } finally {
+    db.close();
+  }
+});
+
+// 0020 gives the auction cycle its "failed" state. The invariant it has to hold at the database level, and not only in
+// store code, is that an attempt is an intent and never money: it cannot be reopened once resolved, it cannot claim
+// success without the capture it names, and it cannot be made to disappear while it is still outstanding.
+test('0020 makes a payment attempt one-way and unable to assert money', async () => {
+  const allNames = await migrationNames(storeUrl);
+  const attemptObjects = [
+    'auction_payment_attempts',
+    'auction_payment_attempts_lot', 'auction_payment_attempts_pair',
+    'auction_payment_attempts_one_way', 'auction_payment_attempts_resolved_needs_moment',
+    'auction_payment_attempts_failed_needs_reason', 'auction_payment_attempts_succeeded_needs_capture',
+    'auction_payment_attempts_undeletable'
+  ];
+  const db = new DatabaseSync(':memory:');
+  const insertAttempt = (overrides = {}) => db.prepare(`INSERT INTO auction_payment_attempts(id, product_id, customer_id,
+      participation_id, kind, state, amount_rial, provider, provider_reference, failure_reason, idempotency_key_hash,
+      started_at, resolved_at)
+    VALUES (@id, @product_id, @customer_id, @participation_id, @kind, @state, @amount_rial, @provider,
+      @provider_reference, @failure_reason, @idempotency_key_hash, @started_at, @resolved_at)`)
+    .run({ id: 'att-1', product_id: 'lot-1', customer_id: 'buyer-1', participation_id: 'part-1', kind: 'deposit',
+      state: 'pending', amount_rial: 20000000, provider: 'zibal-sim', provider_reference: 'auth-9', failure_reason: null,
+      idempotency_key_hash: 'a'.repeat(64), started_at: 1, resolved_at: null, ...overrides });
+  try {
+    await applyMigrations(db, storeUrl, allNames.filter((name) => name !== '0020_auction_payment_attempts.sql'));
+    assert.equal(tableNames(db).has('auction_payment_attempts'), false, '0020 must be the only source of the attempt table');
+    const before = storeSchema(db);
+    const gatesBefore = JSON.stringify(db.prepare('SELECT setting_key, setting_value FROM site_settings ORDER BY setting_key').all());
+
+    // 1. Additive and idempotent, with exactly its own objects.
+    await applyMigrations(db, storeUrl, ['0020_auction_payment_attempts.sql']);
+    const after = storeSchema(db);
+    const beforeByName = new Map(before.map((row) => [row.name, row.sql]));
+    const added = [];
+    for (const row of after) {
+      if (row.name.startsWith('sqlite_autoindex_')) continue;
+      if (beforeByName.has(row.name)) {
+        assert.equal(row.sql, beforeByName.get(row.name), `${row.name} must not be rewritten by 0020`);
+      } else {
+        added.push(row.name);
+      }
+    }
+    assert.deepEqual(added.sort(), [...attemptObjects].sort(), '0020 must add exactly its own objects');
+    await applyMigrations(db, storeUrl, ['0020_auction_payment_attempts.sql']);
+    assert.deepEqual(storeSchema(db), after, 're-applying 0020 must be a no-op');
+
+    // 2. Shape: an attempt holds no personal data and no balance, only what was asked for and what was decided.
+    assert.deepEqual([...columnNames(db, 'auction_payment_attempts')].sort(), [
+      'amount_rial', 'customer_id', 'failure_reason', 'id', 'idempotency_key_hash', 'kind', 'participation_id',
+      'product_id', 'provider', 'provider_reference', 'resolved_at', 'started_at', 'state'
+    ]);
+    for (const column of columnNames(db, 'auction_payment_attempts')) {
+      assert.equal(/email|phone|address|name|postal|city/.test(column), false,
+        `auction_payment_attempts.${column} must not hold a contact field`);
+    }
+
+    // 3. Seed the minimum legal parent chain, fictional rows only.
+    db.exec('PRAGMA foreign_keys = ON');
+    db.prepare(`INSERT INTO products(id, slug, title, description, specs_json, artwork_key, base_price_toman,
+      entry_fee_toman, opens_at, closes_at, status, hidden, display_order, created_at, updated_at)
+      VALUES ('lot-1', 'lot-1', 'Lot', 'Copy', '[]', 'art-orbit', 100, 10, NULL, NULL, 'draft', 0, 0, 1, 1)`).run();
+    db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at)
+      VALUES ('buyer-1', 'buyer1@example.test', 'hash', 'active', 1, 1, NULL)`).run();
+    db.prepare('INSERT INTO auction_tariffs(tariff_id, rules_json, fingerprint, created_at) VALUES (?, ?, ?, 1)')
+      .run('tariff-1', '{}', 'c'.repeat(64));
+    db.prepare(`INSERT INTO auction_participation(id, product_id, customer_id, tariff_id, status, deposit_status,
+      entry_fee_rial, deposit_rial, joined_at, updated_at)
+      VALUES ('part-1', 'lot-1', 'buyer-1', 'tariff-1', 'pending', 'none', 0, 0, 1, 1)`).run();
+    const resolveAttempt = (id, state, extra = {}) => db.prepare('UPDATE auction_payment_attempts SET state = ?, failure_reason = ?, resolved_at = ? WHERE id = ?')
+    .run(state, extra.reason ?? null, extra.resolvedAt === undefined ? 2 : extra.resolvedAt, id);
+
+    // 4. Column constraints: kind, state, a positive amount, and only a digest of the caller's key.
+    assert.throws(() => insertAttempt({ id: 'att-bad-kind', kind: 'shipping' }), /CHECK constraint failed/i);
+    assert.throws(() => insertAttempt({ id: 'att-bad-state', state: 'retrying' }), /CHECK constraint failed/i);
+    assert.throws(() => insertAttempt({ id: 'att-zero', amount_rial: 0 }), /CHECK constraint failed/i);
+    assert.throws(() => insertAttempt({ id: 'att-short-key', idempotency_key_hash: 'abc' }), /CHECK constraint failed/i,
+      'a stored key must be a full digest');
+    assert.throws(() => insertAttempt({ id: 'att-upper-key', idempotency_key_hash: 'A'.repeat(64) }), /CHECK constraint failed/i);
+    assert.throws(() => insertAttempt({ id: 'att-no-part', participation_id: 'part-missing' }), /FOREIGN KEY constraint failed/i,
+      'an attempt belongs to a real entry');
+    insertAttempt();
+    insertAttempt({ id: 'att-2', kind: 'entry', amount_rial: 500000, idempotency_key_hash: 'b'.repeat(64) });
+    assert.throws(() => insertAttempt({ id: 'att-dup-key', idempotency_key_hash: 'a'.repeat(64) }), /UNIQUE constraint failed/i,
+      'one idempotency key opens one attempt');
+
+    // 5. Money does not live here: writing an attempt leaves the ledger untouched, so a failed collection can never
+    //    appear as a payment in a balance or a reconciliation.
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM settlement_ledger').get().count, 0);
+    assert.equal(db.prepare('SELECT deposit_status FROM auction_participation WHERE id = ?').get('part-1').deposit_status, 'none',
+      '0020 must not move the participation state by itself');
+
+    // 6. Success is only a label on a capture that exists. With no ledger row, the attempt cannot claim it.
+    assert.throws(() => resolveAttempt('att-1', 'failed', { reason: null }), /states why it failed/i);
+    // 'abandoned' is the one closing that needs no other rule, so it isolates the requirement to stamp a moment.
+    assert.throws(() => db.prepare("UPDATE auction_payment_attempts SET state = 'abandoned' WHERE id = 'att-1'").run(),
+      /records the moment it resolved/i, 'a resolution carries its own moment');
+    assert.throws(() => resolveAttempt('att-1', 'succeeded'), /can only succeed against the captured payment it names/i);
+    // A capture of a different amount, or another kind, is not the payment this attempt named.
+    db.prepare(`INSERT INTO settlement_ledger(id, product_id, customer_id, kind, direction, amount_rial,
+      provider_reference, idempotency_key_hash, recorded_at)
+      VALUES ('led-other', 'lot-1', 'buyer-1', 'deposit', 'capture', 18000000, 'auth-9', ?, 2)`).run('a'.repeat(64));
+    assert.throws(() => resolveAttempt('att-1', 'succeeded'), /can only succeed against the captured payment it names/i);
+    db.prepare('DELETE FROM settlement_ledger WHERE id = ?').run('led-other');
+    db.prepare(`INSERT INTO settlement_ledger(id, product_id, customer_id, kind, direction, amount_rial,
+      provider_reference, idempotency_key_hash, recorded_at)
+      VALUES ('led-1', 'lot-1', 'buyer-1', 'deposit', 'capture', 20000000, 'auth-9', ?, 2)`).run('a'.repeat(64));
+    resolveAttempt('att-1', 'succeeded');
+    assert.equal(db.prepare('SELECT state, resolved_at FROM auction_payment_attempts WHERE id = ?').get('att-1').state, 'succeeded');
+
+    // 7. One-way and undeletable, so the Owner's statement about a payment cannot be rewritten or lost.
+    assert.throws(() => resolveAttempt('att-1', 'failed', { reason: 'changed my mind' }), /a resolved payment attempt is final/i);
+    assert.throws(() => db.prepare("UPDATE auction_payment_attempts SET state = 'pending', resolved_at = NULL WHERE id = 'att-1'").run(),
+      /a resolved payment attempt is final/i);
+    assert.throws(() => db.prepare("UPDATE auction_payment_attempts SET failure_reason = 'x' WHERE id = 'att-1'").run(),
+      /a resolved payment attempt is final/i, 'a resolved row cannot be edited around the state column either');
+    assert.throws(() => db.prepare('DELETE FROM auction_payment_attempts WHERE id = ?').run('att-1'),
+      /cannot be removed from the auction record/i);
+
+    // 8. Abandoning needs no reason, and invents none.
+    db.prepare("UPDATE auction_payment_attempts SET state = 'abandoned', resolved_at = 3 WHERE id = 'att-2'").run();
+    assert.equal(db.prepare('SELECT state, failure_reason FROM auction_payment_attempts WHERE id = ?').get('att-2').failure_reason, null,
+      'an abandoned attempt invents no reason');
+
+    // 9. No gate moves and no other surface changes.
+    assert.equal(JSON.stringify(db.prepare('SELECT setting_key, setting_value FROM site_settings ORDER BY setting_key').all()), gatesBefore,
+      '0020 must not add or change a site-mode or operational-switch row');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM fulfilment_orders').get().count, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM studio_pages').get().count, 0);
+  } finally {
+    db.close();
+  }
+});
+
+// 0021 is the media library, and the library is only a description: it records where a picture lives and what it is,
+// never the picture. The invariants that have to hold in the schema rather than in store code are that the storage
+// address is read off the digest so no caller-supplied string can become a path, that a row cannot be made to deny
+// the bytes it names, that an image an artwork is still using cannot be dropped, and that no bucket is implied.
+test('0021 describes an image without ever holding one', async () => {
+  const allNames = await migrationNames(storeUrl);
+  const mediaObjects = [
+    'media_assets', 'media_product_links',
+    'media_assets_added', 'media_product_links_product',
+    'media_product_links_single_main', 'media_product_links_single_cover',
+    'media_product_links_single_asset', 'media_product_links_gallery_order',
+    'media_assets_object_key_is_derived', 'media_assets_moment_is_recorded', 'media_assets_bytes_are_final',
+    'media_assets_revision_advances', 'media_assets_moment_moves_forward', 'media_assets_undeleted_while_in_use',
+    'media_product_links_position_is_gallery_only', 'media_product_links_immutable'
+  ];
+  const db = new DatabaseSync(':memory:');
+  const digest = (c) => c.repeat(64);
+  const insertAsset = (overrides = {}) => db.prepare(`INSERT INTO media_assets(id, label, alt_en, alt_fa, format,
+      byte_length, width_px, height_px, sha256, object_key, added_at, updated_at, revision)
+    VALUES (@id, @label, @alt_en, @alt_fa, @format, @byte_length, @width_px, @height_px, @sha256,
+      @object_key, @added_at, @updated_at, @revision)`)
+    .run({ id: 'med-1', label: 'Orbit plate', alt_en: null, alt_fa: null, format: 'png', byte_length: 4096,
+      width_px: 3840, height_px: 2160, sha256: digest('a'), object_key: 'media/' + digest('a') + '.png',
+      added_at: 1, updated_at: 1, revision: 1, ...overrides });
+  const insertLink = (overrides = {}) => db.prepare(`INSERT INTO media_product_links(id, asset_id, product_id, slot,
+      position, created_at) VALUES (@id, @asset_id, @product_id, @slot, @position, @created_at)`)
+    .run({ id: 'lnk-1', asset_id: 'med-1', product_id: 'lot-1', slot: 'main', position: 0, created_at: 1, ...overrides });
+  try {
+    await applyMigrations(db, storeUrl, allNames.filter((name) => name !== '0021_media_library.sql'));
+    assert.equal(tableNames(db).has('media_assets'), false, '0021 must be the only source of the asset table');
+    assert.equal(tableNames(db).has('media_product_links'), false, '0021 must be the only source of the link table');
+    const before = storeSchema(db);
+    const gatesBefore = JSON.stringify(db.prepare('SELECT setting_key, setting_value FROM site_settings ORDER BY setting_key').all());
+
+    // 1. Additive and idempotent, with exactly its own objects.
+    await applyMigrations(db, storeUrl, ['0021_media_library.sql']);
+    const after = storeSchema(db);
+    const beforeByName = new Map(before.map((row) => [row.name, row.sql]));
+    const added = [];
+    for (const row of after) {
+      if (row.name.startsWith('sqlite_autoindex_')) continue;
+      if (beforeByName.has(row.name)) {
+        assert.equal(row.sql, beforeByName.get(row.name), `${row.name} must not be rewritten by 0021`);
+      } else {
+        added.push(row.name);
+      }
+    }
+    assert.deepEqual(added.sort(), [...mediaObjects].sort(), '0021 must add exactly its own objects');
+    assert.deepEqual([...indexNames(db)].filter((name) => name.startsWith('media_')).sort(), [
+      'media_assets_added', 'media_product_links_gallery_order', 'media_product_links_product',
+      'media_product_links_single_asset', 'media_product_links_single_cover', 'media_product_links_single_main'
+    ], '0021 must declare exactly these indexes');
+    await applyMigrations(db, storeUrl, ['0021_media_library.sql']);
+    assert.deepEqual(storeSchema(db), after, 're-applying 0021 must be a no-op');
+
+    // 2. Shape: nothing in either table can hold a file. The store names bytes it does not contain.
+    assert.deepEqual([...columnNames(db, 'media_assets')].sort(), [
+      'added_at', 'alt_en', 'alt_fa', 'byte_length', 'format', 'height_px', 'id', 'label', 'object_key', 'revision',
+      'sha256', 'updated_at', 'width_px'
+    ]);
+    assert.deepEqual([...columnNames(db, 'media_product_links')].sort(),
+      ['asset_id', 'created_at', 'id', 'position', 'product_id', 'slot']);
+    for (const table of ['media_assets', 'media_product_links']) {
+      for (const column of columnNames(db, table)) {
+        assert.equal(/blob|_data|content|base64|payload|buffer|mimeType|mime/.test(column), false,
+          `${table}.${column} must not claim to carry file contents`);
+        assert.equal(/email|phone|address|postal|city|token|secret|key_json/.test(column), false,
+          `${table}.${column} must not hold a contact or credential field`);
+      }
+      const decl = db.prepare('SELECT sql FROM sqlite_master WHERE type = ? AND name = ?').get('table', table).sql;
+      assert.equal(/BLOB/i.test(decl), false, `${table} must store no binary column`);
+    }
+
+    // 3. The object key is derived, so it cannot name somebody else's storage or become a path.
+    insertAsset();
+    assert.equal(db.prepare('SELECT object_key FROM media_assets WHERE id = ?').get('med-1').object_key,
+      'media/' + digest('a') + '.png');
+    assert.throws(() => insertAsset({ id: 'med-key', sha256: digest('b'), object_key: 'media/' + digest('c') + '.png' }),
+      /the digest of the bytes it names/i, 'a key must be the digest it is filed under');
+    assert.throws(() => insertAsset({ id: 'med-path', sha256: digest('b'), object_key: 'media/../../etc/passwd' }),
+      /the digest of the bytes it names/i);
+    assert.throws(() => insertAsset({ id: 'med-ext', format: 'jpeg', sha256: digest('b'), object_key: 'media/' + digest('b') + '.png' }),
+      /the digest of the bytes it names/i, 'the extension follows the declared format');
+    insertAsset({ id: 'med-jpg', format: 'jpeg', sha256: digest('b'), object_key: 'media/' + digest('b') + '.jpg' });
+    assert.throws(() => insertAsset({ id: 'med-dup', label: 'Same picture, new label', sha256: digest('a'),
+      object_key: 'media/' + digest('a') + '.png' }), /UNIQUE constraint failed/i,
+      'a duplicate is the same bytes and therefore the same row');
+
+    // 4. Only a picture the project can show, at a size the platform can serve. Each case carries its own digest so
+    //    the rejection being observed is the one named.
+    const keyed = (c, format = 'png') => ({ sha256: digest(c), object_key: 'media/' + digest(c) + '.' + (format === 'jpeg' ? 'jpg' : format) });
+    assert.throws(() => insertAsset({ id: 'med-gif', format: 'gif', ...keyed('d', 'gif') }),
+      /CHECK constraint failed/i, 'an unfathomable format is not filed');
+    assert.throws(() => insertAsset({ id: 'med-huge', byte_length: 26214401, ...keyed('e') }),
+      /CHECK constraint failed/i);
+    assert.throws(() => insertAsset({ id: 'med-edge', width_px: 8193, ...keyed('f') }),
+      /CHECK constraint failed/i);
+    assert.throws(() => insertAsset({ id: 'med-dense', width_px: 8000, height_px: 5100, ...keyed('0') }),
+      /CHECK constraint failed/i, 'dimensions within each cap can still be an unreasonable canvas');
+    assert.throws(() => insertAsset({ id: 'med-long', label: 'x'.repeat(81), ...keyed('1') }),
+      /CHECK constraint failed/i, 'a label has a length');
+    assert.throws(() => insertAsset({ id: 'med-upper', sha256: 'A'.repeat(64), object_key: 'media/' + 'A'.repeat(64) + '.png' }),
+      /CHECK constraint failed/i, 'a digest is lowercase hex');
+    assert.throws(() => insertAsset({ id: 'med-time', added_at: 300, updated_at: 200, ...keyed('2') }),
+      /cannot be updated before it was added/i);
+    insertAsset({ id: 'med-3', ...keyed('c', 'webp'), format: 'webp' });
+
+    // 5. What the row says about the file is a claim about bytes that do not change, so it cannot be rewritten in
+    //    place even by a writer that obeys the revision rule.
+    assert.throws(() => db.prepare('UPDATE media_assets SET sha256 = ?, object_key = ?, revision = revision + 1, updated_at = 900 WHERE id = ?')
+      .run(digest('e'), 'media/' + digest('e') + '.png', 'med-1'), /cannot be rewritten in place/i);
+    assert.throws(() => db.prepare('UPDATE media_assets SET width_px = ?, revision = revision + 1, updated_at = 900 WHERE id = ?')
+      .run(1024, 'med-1'), /cannot be rewritten in place/i);
+    assert.throws(() => db.prepare('UPDATE media_assets SET format = ?, revision = revision + 1, updated_at = 900 WHERE id = ?')
+      .run('webp', 'med-1'), /cannot be rewritten in place/i);
+    assert.throws(() => db.prepare('UPDATE media_assets SET added_at = ?, revision = revision + 1, updated_at = 900 WHERE id = ?')
+      .run(2, 'med-1'), /cannot be rewritten in place/i);
+
+    // 6. The Owner's own words (label, alt text) are editable, versioned, and only forward.
+    assert.throws(() => db.prepare("UPDATE media_assets SET label = 'Renamed', updated_at = 900 WHERE id = 'med-1'").run(),
+      /advances its revision by exactly one/i, 'an edit without its version bump is a stale window overwriting a newer one');
+    assert.throws(() => db.prepare("UPDATE media_assets SET label = 'Renamed', updated_at = 900, revision = revision + 2 WHERE id = 'med-1'").run(),
+      /advances its revision by exactly one/i);
+    assert.throws(() => db.prepare("UPDATE media_assets SET label = 'Renamed', updated_at = 0, revision = revision + 1 WHERE id = 'med-1'").run(),
+      /cannot be back-stamped/i);
+    db.prepare("UPDATE media_assets SET label = 'Renamed', alt_fa = 'مدار', updated_at = 900, revision = revision + 1 WHERE id = 'med-1'").run();
+    assert.deepEqual({ ...db.prepare('SELECT label, alt_fa, revision, updated_at FROM media_assets WHERE id = ?').get('med-1') },
+      { label: 'Renamed', alt_fa: 'مدار', revision: 2, updated_at: 900 });
+
+    // 7. One main, one cover, one slot per picture per artwork, and a gallery that is actually ordered.
+    db.exec('PRAGMA foreign_keys = ON');
+    db.prepare(`INSERT INTO products(id, slug, title, description, specs_json, artwork_key, base_price_toman,
+      entry_fee_toman, opens_at, closes_at, status, hidden, display_order, created_at, updated_at)
+      VALUES ('lot-1', 'lot-1', 'Lot', 'Copy', '[]', 'art-orbit', 100, 10, NULL, NULL, 'draft', 0, 0, 1, 1)`).run();
+    db.prepare(`INSERT INTO products(id, slug, title, description, specs_json, artwork_key, base_price_toman,
+      entry_fee_toman, opens_at, closes_at, status, hidden, display_order, created_at, updated_at)
+      VALUES ('lot-2', 'lot-2', 'Lot two', 'Copy', '[]', 'art-fold', 100, 10, NULL, NULL, 'draft', 0, 0, 1, 1)`).run();
+    insertLink();
+    assert.throws(() => insertLink({ id: 'lnk-main2', asset_id: 'med-jpg' }), /UNIQUE constraint failed/i,
+      'an artwork has one main image');
+    insertLink({ id: 'lnk-cover', asset_id: 'med-jpg', slot: 'cover' });
+    assert.throws(() => insertLink({ id: 'lnk-again', slot: 'gallery' }), /UNIQUE constraint failed/i,
+      'one picture occupies one slot per artwork');
+    assert.throws(() => insertLink({ id: 'lnk-pos', product_id: 'lot-2', asset_id: 'med-3', slot: 'cover', position: 1 }),
+      /only gallery images carry a position/i);
+    insertLink({ id: 'lnk-g0', product_id: 'lot-2', slot: 'gallery', position: 0 });
+    assert.throws(() => insertLink({ id: 'lnk-g0b', asset_id: 'med-jpg', product_id: 'lot-2', slot: 'gallery', position: 0 }),
+      /UNIQUE constraint failed/i, 'two gallery images cannot share a position');
+    insertLink({ id: 'lnk-g1', asset_id: 'med-jpg', product_id: 'lot-2', slot: 'gallery', position: 1 });
+    assert.throws(() => insertLink({ id: 'lnk-g9', product_id: 'lot-2', asset_id: 'med-3', slot: 'gallery', position: 25 }),
+      /CHECK constraint failed/i, 'the gallery has a bound');
+    assert.throws(() => insertLink({ id: 'lnk-bad-asset', asset_id: 'med-nope', product_id: 'lot-2', slot: 'cover' }),
+      /FOREIGN KEY constraint failed/i, 'a link names a real image');
+    assert.throws(() => insertLink({ id: 'lnk-bad-lot', product_id: 'lot-nope', asset_id: 'med-3', slot: 'cover' }), /FOREIGN KEY constraint failed/i,
+      'a link names a real artwork');
+    assert.throws(() => db.prepare("UPDATE media_product_links SET slot = 'gallery' WHERE id = 'lnk-1'").run(),
+      /replaced rather than rewritten/i, 'a join row is a decision, not a draft');
+
+    // 8. Dependency-aware removal: detaching a join row is allowed and is the only way in, and an artwork's deletion
+    //    never eats the library.
+    assert.throws(() => db.prepare('DELETE FROM media_assets WHERE id = ?').run('med-1'),
+      /must be detached first/i);
+    db.prepare('DELETE FROM media_product_links WHERE id = ?').run('lnk-1');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM media_assets WHERE id = ?').get('med-1').count, 1,
+      'detaching one link leaves the description of the file in place');
+    assert.throws(() => db.prepare('DELETE FROM media_assets WHERE id = ?').run('med-1'),
+      /must be detached first/i, 'another artwork still names this picture');
+    db.prepare('DELETE FROM media_product_links WHERE asset_id = ?').run('med-1');
+    db.prepare('DELETE FROM media_assets WHERE id = ?').run('med-1');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM media_assets WHERE id = ?').get('med-1').count, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM media_product_links WHERE asset_id = ?').get('med-1').count, 0);
+    db.prepare('DELETE FROM products WHERE id = ?').run('lot-2');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM media_product_links WHERE product_id = ?').get('lot-2').count, 0,
+      'deleting an artwork detaches its images');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM media_assets WHERE id = ?').get('med-jpg').count, 1,
+      'deleting an artwork must not destroy the picture it used');
+    assert.equal(tableNames(db).has('media_assets'), true, 'emptying a table must not remove the library');
+
+    // 9. No gate moves and no other surface changes: the library is not a capability switch and seeds nothing.
+    assert.equal(JSON.stringify(db.prepare('SELECT setting_key, setting_value FROM site_settings ORDER BY setting_key').all()), gatesBefore,
+      '0021 must not add or change a site-mode or operational-switch row');
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM site_settings WHERE setting_key LIKE 'media_%'").get().count, 0,
+      '0021 must not invent a media switch');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM entries').get().count, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM gateway_payments').get().count, 0);
+  } finally {
+    db.close();
+  }
+});
+
+// 0022 is the collection/category relation, and the rules that matter there are rules about sets rather than about
+// text: a group must be filled before it goes live, a work carries one category, an order has one row per position,
+// and a membership is replaced rather than edited. Each is a trigger, so a writer this file has never met still
+// cannot get one of them wrong.
+test('0022 relates works to groups without owning anything else', async () => {
+  const allNames = await migrationNames(storeUrl);
+  const groupObjects = [
+    'work_groups', 'work_group_items', 'work_groups_list', 'work_group_items_group', 'work_group_items_product',
+    'work_group_items_order', 'work_groups_created_as_draft', 'work_groups_published_needs_a_work',
+    'work_groups_revision_advances', 'work_groups_moment_moves_forward', 'work_group_items_one_category_per_work',
+    'work_group_items_replaced_not_rewritten'
+  ];
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  const insertProduct = (id, overrides = {}) => db.prepare(`INSERT INTO products(id, slug, title, description, specs_json,
+      artwork_key, base_price_toman, entry_fee_toman, opens_at, closes_at, status, hidden, display_order, created_at, updated_at)
+    VALUES (@id, @slug, @title, '', '[]', 'art-orbit', 100, 10, NULL, NULL, @status, @hidden, 0, 1, 1)`)
+    .run({ id, slug: id, title: 'Work ' + id, status: 'open', hidden: 0, ...overrides });
+  const insertGroup = (id, overrides = {}) => db.prepare(`INSERT INTO work_groups(id, kind, slug, title_fa, title_en,
+      summary_fa, summary_en, status, position, created_at, updated_at, revision)
+    VALUES (@id, @kind, @slug, @title_fa, @title_en, '', '', @status, @position, @created_at, @updated_at, @revision)`)
+    .run({ id, kind: 'collection', slug: id, title_fa: 'مجموعه', title_en: 'Collection', status: 'draft',
+      position: 0, created_at: 1, updated_at: 1, revision: 1, ...overrides });
+  const insertItem = (groupId, productId, position, overrides = {}) => db.prepare(
+    'INSERT INTO work_group_items(group_id, product_id, position, added_at) VALUES (?, ?, ?, ?)')
+    .run(groupId, productId, position, overrides.addedAt || 1);
+  try {
+    await applyMigrations(db, storeUrl, allNames.filter((name) => name !== '0022_work_groups.sql'));
+    assert.equal(tableNames(db).has('work_groups'), false, '0022 must be the only source of the group table');
+    assert.equal(tableNames(db).has('work_group_items'), false, '0022 must be the only source of the membership table');
+    const before = storeSchema(db);
+    const gatesBefore = JSON.stringify(db.prepare('SELECT setting_key, setting_value FROM site_settings ORDER BY setting_key').all());
+    insertProduct('w-1'); insertProduct('w-2'); insertProduct('w-hidden', { status: 'draft', hidden: 1 });
+
+    await applyMigrations(db, storeUrl, ['0022_work_groups.sql']);
+    const after = storeSchema(db);
+    const beforeByName = new Map(before.map((row) => [row.name, row.sql]));
+    const added = [];
+    for (const row of after) {
+      if (row.name.startsWith('sqlite_autoindex_')) continue;
+      if (beforeByName.has(row.name)) {
+        assert.equal(row.sql, beforeByName.get(row.name), `${row.name} must not be rewritten by 0022`);
+      } else {
+        added.push(row.name);
+      }
+    }
+    assert.deepEqual(added.sort(), [...groupObjects].sort(), '0022 must add exactly its own objects');
+    await applyMigrations(db, storeUrl, ['0022_work_groups.sql']);
+    assert.deepEqual(storeSchema(db), after, 're-applying 0022 must be a no-op');
+
+    // Shape: a group holds the Owner's words about their own works and nothing else. No price, no contact, no byte.
+    assert.deepEqual([...columnNames(db, 'work_groups')].sort(), [
+      'created_at', 'id', 'kind', 'position', 'revision', 'slug', 'status', 'summary_en', 'summary_fa',
+      'title_en', 'title_fa', 'updated_at'
+    ]);
+    assert.deepEqual([...columnNames(db, 'work_group_items')].sort(), ['added_at', 'group_id', 'position', 'product_id']);
+    for (const table of ['work_groups', 'work_group_items']) {
+      for (const column of columnNames(db, table)) {
+        assert.equal(/blob|_data|content|base64|payload|price|toman|rial|email|phone|address|postal|token|secret/.test(column), false,
+          `${table}.${column} must not hold a price, a contact or a byte`);
+      }
+    }
+    assert.throws(() => insertGroup('g-cap', { slug: 'X'.repeat(5) }), /CHECK constraint failed/i,
+      'a public name is a lowercase slug, in the database as well as in the panel');
+
+    // Publication: a group is filled, then published, and never the other way round.
+    assert.throws(() => insertGroup('g-live', { status: 'published' }), /created as a draft/i);
+    insertGroup('g-1');
+    assert.throws(() => db.prepare("UPDATE work_groups SET status = 'published', revision = 2, updated_at = 2 WHERE id = 'g-1'").run(),
+      /no works cannot be published/i);
+    insertItem('g-1', 'w-1', 0);
+    db.prepare("UPDATE work_groups SET status = 'published', revision = 2, updated_at = 2 WHERE id = 'g-1'").run();
+    assert.equal(db.prepare('SELECT status FROM work_groups WHERE id = ?').get('g-1').status, 'published');
+
+    // Optimistic locking, forward-only dating, and one row per position.
+    assert.throws(() => db.prepare("UPDATE work_groups SET title_fa = 'سوم' WHERE id = 'g-1'").run(),
+      /advances its revision by exactly one/i, 'a write that forgets the revision cannot slip past the collision check');
+    db.prepare("UPDATE work_groups SET title_fa = 'سوم', revision = 3, updated_at = 3 WHERE id = 'g-1'").run();
+    assert.throws(() => db.prepare('UPDATE work_groups SET revision = 4, updated_at = 2 WHERE id = ?').run('g-1'),
+      /cannot be back-stamped/i);
+    assert.throws(() => insertItem('g-1', 'w-2', 0), /UNIQUE constraint failed: work_group_items.group_id, work_group_items.position/i,
+      'two works cannot claim one position');
+    insertItem('g-1', 'w-2', 1);
+    assert.throws(() => insertItem('g-1', 'w-2', 2), /UNIQUE constraint failed: work_group_items\.group_id, work_group_items\.product_id|UNIQUE constraint failed: work_group_items\.product_id, work_group_items\.group_id|UNIQUE constraint failed: work_group_items.group_id, work_group_items.product_id/i,
+      'the same work is in a collection once');
+    assert.throws(() => db.prepare('UPDATE work_group_items SET position = 5 WHERE group_id = ? AND product_id = ?').run('g-1', 'w-1'),
+      /replaced rather than rewritten/i, 'a reorder replaces the set instead of editing rows');
+
+    // One category per work, and a collection free to hold the same work many times over.
+    insertGroup('g-c1', { kind: 'category', slug: 'g-c1', title_en: 'Oil' });
+    insertGroup('g-c2', { kind: 'category', slug: 'g-c2', title_en: 'Minimal' });
+    insertGroup('g-col', { kind: 'collection', slug: 'g-col', title_en: 'Winter' });
+    insertItem('g-c1', 'w-1', 0);
+    assert.throws(() => insertItem('g-c2', 'w-1', 0), /at most one category/i);
+    // A work with no facet still takes one, and taking it is allowed again the moment the first one is released —
+    // which is exactly the shape of replaceGroupWorks, a set removed and a set inserted.
+    insertItem('g-c2', 'w-2', 0);
+    db.prepare('DELETE FROM work_group_items WHERE group_id = ? AND product_id = ?').run('g-c1', 'w-1');
+    insertItem('g-c2', 'w-1', 1);
+    assert.throws(() => insertItem('g-c1', 'w-1', 0), /at most one category/i, 'the released slot is not a second category');
+    db.prepare('DELETE FROM work_group_items WHERE group_id = ? AND product_id = ?').run('g-c2', 'w-1');
+    insertItem('g-c1', 'w-1', 0);
+    insertItem('g-col', 'w-1', 0);
+    insertItem('g-col', 'w-2', 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM work_group_items WHERE group_id = ?').get('g-col').count, 2,
+      'a work may sit in any number of curated collections');
+
+    // Referential edges: membership follows the work and the group, and neither deletion reaches anything else.
+    assert.throws(() => insertItem('g-col', 'w-nope', 2), /FOREIGN KEY constraint failed/i, 'a collection names a real work');
+    assert.throws(() => insertItem('g-nope', 'w-1', 0), /FOREIGN KEY constraint failed/i, 'a membership names a real group');
+    db.prepare('DELETE FROM products WHERE id = ?').run('w-2');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM work_group_items WHERE product_id = ?').get('w-2').count, 0,
+      'deleting a work leaves the group with one fewer work');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM work_groups WHERE id = ?').get('g-col').count, 1,
+      'deleting a work must not remove the collection it was in');
+    db.prepare('DELETE FROM work_groups WHERE id = ?').run('g-1');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM work_group_items WHERE group_id = ?').get('g-1').count, 0,
+      'removing a group removes only its own memberships');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM products').get().count, 2,
+      'and removing a group touches no work');
+
+    // 0022 moves no gate and seeds no row anywhere else.
+    assert.equal(JSON.stringify(db.prepare('SELECT setting_key, setting_value FROM site_settings ORDER BY setting_key').all()), gatesBefore,
+      '0022 must not add or change a site-mode or operational-switch row');
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM site_settings WHERE setting_key LIKE 'group%'").get().count, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM audit_log').get().count, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0);
   } finally {
     db.close();
   }

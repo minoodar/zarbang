@@ -64,11 +64,19 @@ test('every studio menu entry names a section the panel actually has', () => {
 });
 
 test('a section the data model cannot serve is absent rather than decorative', () => {
-  // The brief forbids a menu of dead buttons. The registry has no category/collection table and no customer list route,
-  // so those entries must not exist at all — this test fails the day someone adds one as a placeholder.
-  for (const forbidden of ['nav-collections', 'nav-categories', 'nav-customers', 'nav-reports']) {
+  // The brief forbids a menu of dead buttons. Collections and categories are served now, but by the one panel the
+  // single grouping table can honestly back (#panel-groups); two separate tabs would claim two models that do not
+  // exist. #nav-customers left this list in Phase F4, when /api/admin/customers became a real read, and #nav-reports
+  // in Phase F5, when GET /api/admin/audit gained its first consumer.
+  for (const forbidden of ['nav-collections', 'nav-categories']) {
     assert.equal(adminHtml.includes('id="' + forbidden + '"'), false, forbidden + ' would be a dead menu entry');
   }
+  assert.ok(/id="nav-groups"[^>]*aria-controls="panel-groups"/.test(adminHtml),
+    'the grouping surface is one tab, not a pair of placeholders');
+  assert.ok(/id="nav-customers"[^>]*aria-controls="panel-customers"/.test(adminHtml),
+    'the customer tab is shipped because the admin read route behind it exists');
+  assert.ok(/id="nav-reports"[^>]*aria-controls="panel-reports"/.test(adminHtml),
+    'and the report tab because the audit read route has answered since the first security round');
   assert.ok(!/class="nav-item[^"]*"[^>]*disabled/.test(adminHtml), 'a disabled tab is still a promise the panel does not keep');
   // Every control the studio markup ships is bound by name in admin.js; an unbound one is a cosmetic button.
   const surface = /id="panel-studio-pages"[\s\S]*?<div class="toast"/.exec(adminHtml);
@@ -77,15 +85,17 @@ test('a section the data model cannot serve is absent rather than decorative', (
   assert.deepEqual(controls.sort(), [
     'studio-block-delete', 'studio-block-down', 'studio-block-duplicate', 'studio-block-up',
     'studio-close-meta', 'studio-create-cancel', 'studio-create-dismiss', 'studio-create-submit',
-    'studio-device-desktop', 'studio-device-mobile', 'studio-device-tablet', 'studio-new-page',
-    'studio-open-builder', 'studio-preview-link', 'studio-publish-page', 'studio-refresh-pages', 'studio-reload',
-    'studio-save', 'studio-save-meta'
+    'studio-device-desktop', 'studio-device-mobile', 'studio-device-tablet', 'studio-lang-en', 'studio-lang-fa',
+    'studio-new-page', 'studio-open-builder', 'studio-preview-link', 'studio-publish-page', 'studio-refresh-pages',
+    'studio-reload', 'studio-save', 'studio-save-meta'
   ].sort(), 'the studio ships exactly these controls, no more and no fewer');
-  assert.ok(controls.length >= 18, 'the studio markup must expose its real controls, found ' + controls.length);
+  assert.ok(controls.length >= 20, 'the studio markup must expose its real controls, found ' + controls.length);
   for (const id of controls) {
-    // The three device buttons are bound through one 'studio-device-' + name loop, so a literal id is not required there.
+    // The device and language buttons are bound through one 'studio-device-' + name loop each, so a literal id is not
+    // required there.
     const wired = adminJs.includes("'" + id + "'")
-      || (/^studio-device-/.test(id) && adminJs.includes("'studio-device-' + name"));
+      || (/^studio-device-/.test(id) && adminJs.includes("'studio-device-' + name"))
+      || (/^studio-lang-/.test(id) && adminJs.includes("'studio-lang-' + name"));
     assert.ok(wired, 'the control #' + id + ' must be reachable by name in admin.js');
   }
   // The list column that compares a draft with the live version must carry the server's answer in four named states.
@@ -225,13 +235,35 @@ test('the inspector gives the owner controls, not keywords, and a preview keystr
   assert.match(toggle, /studioWorkLimit\(block\.type, fieldName\)/, 'the block ceiling is enforced where the owner can see it refused');
   assert.match(toggle, /\.focus\(\)/, 'a toggle hands focus back, so the keyboard order is not lost');
 
-  // A keystroke typed in the frame is accepted only as a property the contract declares, and only as text.
+  // A keystroke typed in the frame is accepted only as a property the contract declares, and only as text — in the
+  // language the frame is showing, because a panel that assumed Persian would file English prose under the wrong side.
   const edit = functionBody('applyStudioPreviewEdit');
   assert.match(edit, /field\.kind === 'text'/, 'only a declared text field can be edited in place');
   assert.match(edit, /data\.text\.slice\(0, editable\.max/, 'clamped to the ceiling the server will enforce');
-  assert.match(edit, /applyStudioField\(block\.id, editable\.name, 'text'/, 'it goes through the same path as the inspector');
-  assert.match(edit, /'preview'\)/, ', so both containers show it');
+  assert.match(edit, /var side = data\.lang === 'en' \? 'en' : 'fa';/, 'the frame’s language decides the side, with a safe default');
+  assert.match(edit, /applyStudioField\(block\.id, editable\.name, 'text', data\.text\.slice\(0, editable\.max \|\| 160\), 'preview', side\)/,
+    'it goes through the same path as the inspector');
   assert.equal(/innerHTML|insertAdjacentHTML/.test(edit), false, 'and it arrives as data, never as markup');
+
+  // Block copy is a pair, so the inspector shows both sides at once. Tabs would hide the empty one, and an owner who
+  // cannot see that English is blank has no way to know the page is unfinished.
+  const langs = functionBody('appendStudioLanguages');
+  assert.match(langs, /var STUDIO_TEXT_LANGS|STUDIO_TEXT_LANGS\.forEach/, 'one control per served language');
+  assert.match(langs, /input\.dataset\.studioLang = entry\[0\]/, 'each control reports which side it edits');
+  assert.match(langs, /input\.dir = entry\[2\]/, 'the English box is ltr and the Persian one rtl, whatever the panel direction');
+  assert.match(langs, /input\.maxLength = field\.max \|\| 160/, 'each side gets the ceiling the server enforces on it');
+  assert.match(langs, /studioTextPair\(block\.props\[field\.name\]\)/, 'a legacy string is read as Persian, never as nothing');
+  assert.match(langs, /انگلیسی خالی است/, 'and an untranslated side is named, not silently fallen back');
+  const pair = functionBody('applyStudioField');
+  assert.match(pair, /pair\[side\] = String\(raw\);\n\s*block\.props\[fieldName\] = pair;/,
+    'typing into one side carries the other over untouched');
+  assert.equal(pair.includes("kind === 'text' || kind === 'link' || kind === 'choice'"), false,
+    'a text keystroke must not travel the bare-string path a link or a choice uses');
+  const quick = functionBody('renderStudioCanvas');
+  assert.match(quick, /input\.dataset\.studioLang = 'fa'/, 'the card quick box is the Persian side, and says so');
+  assert.match(quick, /primary\.label \+ ' \(فارسی\)'/, 'labelled, so an empty box cannot be read as lost text');
+  assert.match(functionBody('addStudioBlock'), /props\[field\.name\] = \{ fa: '', en: '' \}/,
+    'a new block starts as an empty pair, the same shape a saved one has');
 
   // Every plate the contract allows has a swatch, and the swatch is the plate: a chooser whose colours drift from the
   // shipped block stylesheet would sell the owner an image the page does not render.
@@ -249,6 +281,136 @@ test('the inspector gives the owner controls, not keywords, and a preview keystr
   }
   // The palette group is a name from the server, with the key as the visible fallback rather than a silent blank.
   assert.match(slice, /\(studioState\.groups && studioState\.groups\[block\.group\]\) \|\| block\.group/, 'a group label is Persian or honest');
+});
+
+test('the preview is shown in either served language and the page says how much of it is written in both', () => {
+  // The frame takes its language from its own address, which is what makes the preview the site’s page rather than a
+  // panel-side imitation of one. So exactly one builder may produce that address, and it must always carry the language.
+  const url = functionBody('studioPreviewUrl');
+  assert.match(url, /slot=draft&lang=/, 'the frame reads its language from its own query string');
+  assert.match(url, /lang === 'en' \? 'en' : 'fa'/, 'anything unexpected becomes the site default, never a value the frame cannot serve');
+  assert.equal((adminJs.match(/'\/studio\/preview\/' \+ encodeURIComponent\(/g) || []).length, 1,
+    'one builder owns the page-preview address, so the framed link and the tab-out link cannot disagree');
+  assert.match(functionBody('fillStudioMetaForm'), /studioPreviewUrl\(page\.id, studioState\.lang\)/,
+    'the link that opens the same document in a tab carries the language too');
+
+  const mount = functionBody('mountStudioPreview');
+  assert.match(mount, /studioState\.pageId \+ '\|' \+ studioState\.lang/,
+    'a language change remounts the frame; returning to the tab does not');
+  assert.match(mount, /frame\.src = studioPreviewUrl\(studioState\.pageId, studioState\.lang\)/, 'and it is mounted through that builder');
+
+  // Switching is a display state: it writes nothing, and it announces itself the way the device switch does.
+  const toggle = functionBody('setStudioPreviewLang');
+  assert.ok(!/api\(|fetch\(|XMLHttpRequest/.test(toggle), 'choosing a language is not a write');
+  assert.ok(!/saveStudioDraft|publishStudioPage/.test(toggle), 'and it must not chain into either');
+  assert.match(toggle, /button\.setAttribute\('aria-pressed', String\(active\)\)/, 'the chosen language is announced');
+  assert.match(toggle, /paintStudioLanguage\(\)/, 'the tally is repainted, since it is a statement about this frame');
+  assert.match(toggle, /link\.href = studioPreviewUrl\(studioState\.pageId, value\)/, 'the tab-out link follows the same language');
+
+  // The group has to say it belongs to the preview: a Persian panel offering an English button reads as a panel
+  // language switch unless its own label says otherwise.
+  assert.ok(adminHtml.includes('id="studio-lang-fa" aria-pressed="true"') && adminHtml.includes('id="studio-lang-en" aria-pressed="false"'),
+    'the panel opens on the site default language, with the other one offered');
+  assert.ok(/role="group" aria-label="[^"]*پیش‌نمایش[^"]*"[\s\S]{0,400}id="studio-lang-fa"/.test(adminHtml),
+    'the language group names the preview, not the panel');
+  assert.ok(adminHtml.includes('id="studio-lang-summary"'), 'the tally has the element the panel writes into');
+  assert.ok(/id="studio-lang-summary"[^>]*role="status"[^>]*aria-live="polite"/.test(adminHtml), 'and it is announced as a status, not as a heading');
+  assert.ok(adminCss.includes('#panel-studio .studio-lang-summary{'), 'the tally is styled, not left to the default paragraph');
+  assert.ok(adminCss.includes('#panel-studio .studio-lang-summary.is-incomplete{'), 'an unfinished page is drawn differently from a finished one');
+  assert.ok(adminCss.includes('#panel-studio .preview-switches{'), 'the two switch groups share one wrapped row');
+});
+
+test('the bilingual tally counts the copy fields the inspector can edit, and nothing else', () => {
+  const fields = [
+    { name: 'title', kind: 'text', max: 160 },
+    { name: 'body', kind: 'text', max: 600 },
+    { name: 'href', kind: 'link' },
+    { name: 'density', kind: 'choice' },
+    { name: 'works', kind: 'artworkRefs' }
+  ];
+  const context = vm.createContext({ Array, Object, String });
+  vm.runInContext('function studioFields(){ return FIELDS; }\n' +
+    functionBody('studioTextPair') + '\n' + functionBody('studioLanguageTally'), context);
+  context.FIELDS = fields;
+  const tally = (doc) => {
+    const read = vm.runInContext('studioLanguageTally(' + JSON.stringify(doc) + ')', context);
+    return { fields: read.fields, both: read.both, single: read.single, empty: read.empty };
+  };
+
+  assert.deepEqual(tally({ blocks: [
+    { type: 'hero', props: { title: { fa: 'درخشش', en: 'Shine' }, body: { fa: 'متن', en: '' }, href: '/gallery/', density: 'wide', works: [] } }
+  ] }), { fields: 2, both: 1, single: 1, empty: 0 }, 'only text fields are copy, and a half-written one is counted as half-written');
+  assert.deepEqual(tally({ blocks: [
+    { type: 'hero', props: { title: 'عنوان قدیمی', body: { fa: '', en: '' }, href: '/x/', density: 'wide', works: [] } }
+  ] }), { fields: 2, both: 0, single: 1, empty: 1 }, 'a document stored before block copy carried two languages still reads whole');
+  assert.deepEqual(tally({ blocks: [{ type: 'banner', props: { href: '/x/' } }] }), { fields: 2, both: 0, single: 0, empty: 2 },
+    'a block with no copy written is an unfinished page, not a corrupt one');
+  assert.deepEqual(tally(null), { fields: 0, both: 0, single: 0, empty: 0 }, 'no document is no claim');
+
+  // The sentence is written where the owner is already looking, on every edit, from the same hook that arms the save button.
+  const paint = functionBody('paintStudioLanguage');
+  assert.ok(!/innerHTML|insertAdjacentHTML|\.style\./.test(paint), 'the tally is text, never markup or an inline style');
+  assert.match(paint, /getElementById\('studio-lang-summary'\)/, 'it writes into the element the markup declares');
+  assert.match(paint, /classList\.toggle\('is-incomplete'/, 'and it marks the state the stylesheet draws');
+  assert.match(functionBody('markStudioChanged'), /paintStudioLanguage\(\)/,
+    'every path that marks the document changed refreshes the tally, so it cannot lag behind a keystroke');
+});
+
+test('the catalog states what each language serves, in the order the page resolves it', () => {
+  const context = vm.createContext({ Array, Object, String, Number, Intl });
+  for (const name of ['faNumber', 'specPairs', 'specsToTextarea', 'specLine', 'translatedFieldCount', 'productLanguageLine', 'productCopyText']) {
+    vm.runInContext(functionBody(name), context);
+  }
+  context.product = {
+    title: 'Veiled Light',
+    description: 'Reference description',
+    specs: [{ label: 'Size', value: '80cm' }],
+    translations: {
+      fa: { title: 'نور پوشیده', description: '', specs: [] },
+      en: { title: '', description: 'A description in English', specs: [{ label: 'Size', value: '80 cm' }] }
+    }
+  };
+  context.bare = { title: 'Bare', description: '', specs: [] };
+
+  const copy = (language, key) => vm.runInContext('productCopyText(product, "' + language + '", "' + key + '", "REF")', context);
+  assert.equal(copy('fa', 'title'), 'نور پوشیده', 'a written side is shown as itself');
+  assert.equal(copy('en', 'title'), 'برگشت به نام فارسی', 'an unwritten side names the language the page will actually use');
+  assert.equal(copy('fa', 'description'), 'برگشت به توضیح انگلیسی', 'and it says so in the other direction too');
+  assert.equal(copy('en', 'description'), 'A description in English', 'with no re-reading of the reference while a translation exists');
+  assert.equal(copy('en', 'specs'), 'Size: 80 cm', 'specs are one line here and one per line in the editor');
+  assert.equal(copy('fa', 'specs'), 'برگشت به مشخصات انگلیسی');
+  assert.equal(vm.runInContext('productCopyText(bare, "en", "title", "REF")', context), 'REF',
+    'a work with no translation at all is reported as the reference it serves, not as empty');
+  assert.equal(vm.runInContext("specsToTextarea([{label:'a',value:'b'},{label:'c',value:'d'}])", context), 'a: b\nc: d',
+    'the editor still takes one specification per line');
+
+  assert.equal(vm.runInContext('productLanguageLine(product)', context), 'فارسی ۱ از ۳ متن · انگلیسی ۲ از ۳ متن',
+    'the row counts the three copy fields per language, in Persian digits like every other catalog number');
+  assert.equal(vm.runInContext('productLanguageLine(bare)', context), 'فارسی ۰ از ۳ متن · انگلیسی ۰ از ۳ متن',
+    'and an untouched record is a zero, which is a real reading and not the dash an unreachable server draws');
+  assert.ok(!/api\(|fetch\(/.test(functionBody('productLanguageLine')) && !/api\(|fetch\(/.test(functionBody('productCopyText')),
+    'both come from the list payload the panel already holds, so a large catalog costs no request');
+
+  const rows = functionBody('renderAdminProducts');
+  assert.match(rows, /className = 'product-lang-usage'/, 'the row carries the language line inside the name cell');
+  assert.match(rows, /langs\.textContent = productLanguageLine\(product\);/, 'as text, from the cached record');
+  assert.ok(adminCss.includes('#panel-products .product-lang-usage{'), 'and it is styled, not left to the default small');
+  const detail = functionBody('productDetailRows');
+  for (const label of ['نام فارسی', 'نام انگلیسی', 'توضیح فارسی', 'توضیح انگلیسی', 'مشخصات فارسی', 'مشخصات انگلیسی']) {
+    assert.ok(detail.includes("'" + label + "'"), 'the detail panel must state the ' + label + ' the page serves');
+  }
+});
+
+test('the page registry names the missing title side instead of calling the page untitled', () => {
+  const context = vm.createContext({ String, Object });
+  vm.runInContext(functionBody('studioTitleLine'), context);
+  const line = (title) => vm.runInContext('studioTitleLine(' + JSON.stringify({ title: title }) + ')', context);
+  assert.equal(line({ fa: 'نور پوشیده', en: 'Veiled Light' }), 'Veiled Light', 'a complete pair still shows the English name under the Persian one');
+  assert.equal(line({ fa: 'نور پوشیده', en: '' }), 'بدون تیتر انگلیسی', 'a page that only lacks English is not reported as having no title');
+  assert.equal(line({ fa: '', en: 'Veiled Light' }), 'Veiled Light — بدون تیتر فارسی', 'and the other direction names its own gap');
+  assert.equal(line({}), 'بی‌تیتر', 'only a page with neither side is genuinely untitled');
+  assert.equal(line(undefined), 'بی‌تیتر', 'a row whose pair was never read says the same thing instead of throwing');
+  assert.match(functionBody('renderStudioPageRows'), /nameSmall\.textContent = studioTitleLine\(page\)/, 'the registry draws it as text');
 });
 
 test('resizing the preview never writes, and publishing stays a confirmed second action', () => {
@@ -380,7 +542,7 @@ test('the shipped panel survives its own boot, which is the only way the studio 
     isNaN, encodeURIComponent, decodeURIComponent, parseInt, parseFloat
   }, { timeout: 5000 }), 'a boot exception leaves the owner with a panel that opens on nothing');
 
-  for (const id of ['studio-device-mobile', 'studio-save', 'studio-new-page', 'studio-page-select']) {
+  for (const id of ['studio-device-mobile', 'studio-lang-en', 'studio-save', 'studio-new-page', 'studio-page-select']) {
     const element = elements.get(id);
     assert.ok(element && Object.keys(element.handlers).length > 0, id + ' must be wired by the boot, not by a later render');
   }
@@ -594,10 +756,15 @@ test('the artwork toolbar narrows the cached list and the stylesheet carries its
   assert.ok(!adminCss.includes('.product-thumb'), 'the retired thumbnail rule is removed rather than left as dead weight');
 });
 
-test('the artwork preview frames the shared artwork document and is resized by class alone', () => {
+test('the artwork preview frames the shared artwork document and switches device or language as display state only', () => {
+  const url = functionBody('artworkPreviewUrl');
+  assert.match(url, /path \+ '\?lang=' \+ \(artworkPreviewLang === 'en' \? 'en' : 'fa'\)/,
+    'one builder appends the language, and an unknown value can never reach the address');
+
   const open = functionBody('openArtworkPreview');
-  assert.match(open, /frame\.src = '\/studio\/preview\/artwork\/' \+ encodeURIComponent\(slug\) \+ '\/';/,
+  assert.match(open, /artworkPreviewPath = '\/studio\/preview\/artwork\/' \+ encodeURIComponent\(slug\) \+ '\/';/,
     'the preview is the same document route a visitor gets, built from the stored slug');
+  assert.match(open, /frame\.src = artworkPreviewUrl\(artworkPreviewPath\);/, 'and the frame is pointed at it through that builder');
   assert.match(open, /if \(!slug\) \{/, 'a work with no slug is refused instead of framed blank');
   assert.ok(!/innerHTML|\.style\./.test(open), 'and no markup or style sink is used');
 
@@ -607,10 +774,37 @@ test('the artwork preview frames the shared artwork document and is resized by c
   assert.ok(!/\.style\.|width =/.test(device), 'so no script-set width can disagree with the sheet');
   assert.ok(!/saveStudioDraft|pushStudioPreview/.test(device), 'resizing cannot save or push anything');
 
+  const language = functionBody('setArtworkPreviewLang');
+  assert.match(language, /var value = lang === 'en' \? 'en' : 'fa';/, 'the language switch is display state, narrowed the same way');
+  assert.match(language, /if \(artworkPreviewLang === value\) return;/, 'and pressing the shown language does nothing at all');
+  assert.match(language, /if \(frame && artworkPreviewPath\) frame\.src = artworkPreviewUrl\(artworkPreviewPath\);/,
+    'it only reloads the document already framed');
+  assert.ok(!/api\(|fetch\(|method:/.test(language), 'so a language change performs no request');
+  assert.ok(!/saveStudioDraft|pushStudioPreview/.test(language), 'and cannot save or publish anything');
+
+  const caption = functionBody('reportArtworkPreviewLine');
+  assert.match(caption, /if \(!artworkPreviewPath\) \{ node\.textContent = ''; return; \}/, 'a closed preview reports no line');
+  assert.match(caption, /artworkPreviewLang === 'en' \? 'انگلیسی' : 'فارسی'/, 'and an open one states which language it is drawing');
+  assert.ok(!/innerHTML|\.style\./.test(caption), 'written as text, never as markup');
+
   const shell = /<div class="preview-frame[^"]*" id="artwork-preview-shell">([\s\S]*?)<\/div>/.exec(adminHtml);
   assert.ok(shell, 'the artwork preview ships its frame');
   assert.ok(!/style="/.test(shell[0]) && !/src="/.test(shell[0]), 'the frame has no inline style and no baked-in src');
   assert.match(shell[1], /referrerpolicy="no-referrer"/, 'and it sends no referrer out of the admin');
+
+  // Same guard the studio slice applies to its own switches: a button in the markup that admin.js never names is decor.
+  assert.ok(adminHtml.includes('id="artwork-lang-fa" aria-pressed="true"') && adminHtml.includes('id="artwork-lang-en" aria-pressed="false"'),
+    'the artwork preview ships exactly one language switch, pressed on the language the panel defaults to');
+  const switches = /id="artwork-preview"[\s\S]*?<div class="preview-switches">([\s\S]*?)<div class="preview-frame[^"]*" id="artwork-preview-shell">/.exec(adminHtml);
+  assert.ok(switches, 'the two artwork switch groups sit in one wrapped row');
+  assert.match(switches[1], /role="group" aria-label="[^"]*پیش‌نمایش[^"]*"/, 'each group is labelled as a preview switch');
+  assert.ok((switches[1].match(/aria-pressed="true"/g) || []).length === 2, 'one language and one device are pressed at a time');
+  assert.ok(adminJs.includes("'artwork-lang-' + name"), 'and both language buttons are bound through the one loop');
+  assert.ok(adminCss.includes('#panel-products .preview-switches{'), 'the wrapped row is styled in the products panel too');
+
+  const bindings = functionBody('initializeAdminProductForm');
+  assert.match(bindings, /getElementById\('artwork-lang-' \+ name\)[\s\S]{0,120}setArtworkPreviewLang\(name\)/,
+    'clicking a language button calls the switch, not the device handler');
 });
 
 test('the auction fields are the stored ones and the form says the rules live elsewhere', () => {
@@ -629,7 +823,8 @@ test('the auction fields are the stored ones and the form says the rules live el
 test('the artworks page is previewed in the shared frame and promises nothing public', () => {
   assert.ok(adminHtml.includes('id="showcase-preview"'), 'the artwork tab offers the page preview where the works are listed');
   const showcase = functionBody('openShowcasePreview');
-  assert.match(showcase, /frame\.src = '\/studio\/preview\/showcase\/'/, 'it points the existing frame at the protected showcase document');
+  assert.match(showcase, /artworkPreviewPath = '\/studio\/preview\/showcase\/';\s*\n\s*frame\.src = artworkPreviewUrl\(artworkPreviewPath\);/,
+    'it points the existing frame at the protected showcase document through the same builder');
   assert.match(showcase, /setArtworkDevice\(artworkPreviewDevice\)/, 'and keeps the device the owner last chose');
   assert.equal(/api\(|fetch\(|method:/.test(showcase), false, 'opening a preview performs no write');
   assert.equal(showcase.includes('innerHTML'), false, 'the caption is written as text');
@@ -637,7 +832,7 @@ test('the artworks page is previewed in the shared frame and promises nothing pu
   assert.match(showcase, /coming soon/, 'the note says plainly that the page is not public yet');
   const artwork = functionBody('openArtworkPreview');
   assert.ok(showcase !== artwork, 'a single work and the whole page are two distinct actions');
-  assert.match(artwork, /frame\.src = '\/studio\/preview\/artwork\/'/, 'and the work preview still points at its own document');
+  assert.match(artwork, /artworkPreviewPath = '\/studio\/preview\/artwork\/'/, 'and the work preview still points at its own document');
 });
 
 test('the showcase page is styled as a catalogue, three columns wide on a desktop', async () => {
@@ -669,19 +864,23 @@ test('the showcase page is styled as a catalogue, three columns wide on a deskto
 
 test('a work picked in an unsaved draft reaches the live preview by name, through the admin API only', async () => {
   const preview = await readFile(new URL('../worker/_public/studio/preview.js', import.meta.url), 'utf8');
-  assert.match(preview, /\/preview\?slot=draft&want=' \+ encodeURIComponent\(slugs\.join\(','\)\)/,
-    'the frame asks the server for a pick the stored document does not know yet');
-  assert.match(preview, /function fetchDraftWorks\(slugs\) \{[\s\S]*?if \(!route \|\| route\.mode !== 'page'\) return Promise\.resolve\(\);/,
+  assert.match(preview, /\/preview\?slot=draft&want=' \+ encodeURIComponent\(slugs\.join\(','\)\)\s*\+\s*'&wantGroups=' \+ encodeURIComponent\(groups\.join\(','\)\)/,
+    'the frame asks the server for a pick the stored document does not know yet, and for a shelf it has not read');
+  assert.match(preview, /function fetchDraftWorks\(slugs, groups\) \{[\s\S]*?if \(!route \|\| route\.mode !== 'page'\) return Promise\.resolve\(\);/,
     'the probe runs only for an authored page, never for a showcase or an artwork document');
   assert.equal(/api\/public[\s\S]{0,200}want=/.test(preview), false, 'no public endpoint is ever asked to widen the projection');
   const showDraft = /function showDraft\(data\) \{[\s\S]*?\n  \}/.exec(preview);
   assert.ok(showDraft, 'the draft paint path must be readable as one block');
-  assert.match(showDraft[0], /fetchDraftWorks\(missing\)\.then\(function \(\) \{ paintDraft\(doc\); \}, function \(\) \{ paintDraft\(doc\); \}\);/,
+  assert.match(showDraft[0], /fetchDraftWorks\(missing, missingShelves\)\s*\n?\s*\.then\(function \(\) \{ paintDraft\(doc\); \}, function \(\) \{ paintDraft\(doc\); \}\);/,
     'a failed lookup still paints the draft, so a network error never blanks the builder');
   assert.match(showDraft[0], /!hasWork\(lastWorks, slug\) && !probedWorks\[slug\]/,
     'a work the catalogue refused is not asked for again on every keystroke');
-  assert.match(preview, /lastWorks = ctx\.works;\n\s*probedWorks = \{\};/,
-    'reloading the frame forgets the refusals, so a work that became public can appear');
+  assert.match(showDraft[0], /!lastGroupWorks\[slug\] && !probedGroups\[slug\]/,
+    'nor is a shelf the server answered nothing about');
+  assert.match(showDraft[0], /if \(missing\.length \|\| missingShelves\.length\)/,
+    'both halves travel in one request, so a connected group costs no second round trip');
+  assert.match(preview, /lastWorks = ctx\.works;\n\s*probedWorks = \{\};\n\s*probedGroups = \{\};/,
+    'reloading the frame forgets the refusals, so a work or a group that became public can appear');
   assert.equal(/innerHTML|insertAdjacentHTML/.test(preview), false, 'and the whole preview stays text-only markup');
 });
 
@@ -712,4 +911,71 @@ test('a delete refused because the page is live is explained as the step the own
   const statusChange = functionBody('applyStudioPageStatus');
   assert.match(statusChange, /\/status'/, 'taking a page off the site is the status route, not a delete');
   assert.match(statusChange, /confirm: true/, 'and it is a confirmed write');
+});
+
+// ---- Phase F1: the catalog cannot detach a work from the pages that name it --------------------------------------
+
+test('the product panel reads the studio index once, with its own list and never from the builder', () => {
+  assert.equal((adminJs.match(/api\('\/api\/admin\/studio\/references'\)/g) || []).length, 1,
+    'one place asks for the reverse index, so a row and a refusal cannot read different copies of the fact');
+  const loader = functionBody('loadAdminProducts');
+  assert.match(loader, /return loadStudioReferences\(\);/,
+    'the index arrives with the list, after it renders, so a slow or absent studio cannot hold up the table');
+  const reader = functionBody('loadStudioReferences');
+  assert.match(reader, /studioRefsCache = data && data\.available === true \? data : null;/,
+    'only a read that reports itself available is kept');
+  assert.match(reader, /}, function \(\) \{[\s\S]*studioRefsCache = null;/, 'a failed read is forgotten rather than cached as empty');
+  const studioStart = adminJs.indexOf('  // ---- Studio (Phase D)');
+  const slice = adminJs.slice(studioStart, adminJs.indexOf('  function renderAdminSettings(settings, gateways) {'));
+  assert.ok(!slice.includes('/api/admin/studio/references'),
+    'the builder keeps its own four endpoints; the index belongs to the catalog, which is where a slug is edited');
+});
+
+test('the page registry shows both kinds and marks the page that belongs to a work', () => {
+  assert.match(functionBody('loadAdminStudioPages'), /var params = '\?kind=all';/,
+    'an artwork page is listed, not only creatable');
+  const rows = functionBody('renderStudioPageRows');
+  assert.match(rows, /if \(page\.kind === 'artwork'\) \{/, 'a row states which kind it is');
+  assert.match(rows, /className = 'studio-pill studio-kind'/, 'the mark reuses the pill the status already uses');
+  assert.ok(adminCss.includes('#panel-studio-pages .studio-pill.studio-kind{'), 'and the pill has a rule that reaches it');
+});
+
+test('a work reports its studio use in the row and the detail panel, as text', () => {
+  const rows = functionBody('renderAdminProducts');
+  assert.match(rows, /className = 'product-studio-usage'/, 'the row carries a studio line inside the name cell');
+  assert.match(rows, /usage\.textContent = studioUsageLine\(product\);/, 'from the cached index, never from a per-row fetch');
+  assert.match(rows, /if \(usage\.textContent\) textWrap\.appendChild\(usage\);/, 'and only when there is something to say');
+  const detail = functionBody('productDetailRows');
+  assert.match(detail, /\['صفحه‌های استودیو', studioUsageLine\(product\) \|\| 'خوانده نشد'\]/,
+    'the detail panel says unread rather than empty when the index was not read');
+  assert.match(detail, /\['صفحهٔ اثر در استودیو'/, 'and names the work’s own page separately');
+  assert.ok(adminCss.includes('#panel-products .product-studio-usage{'), 'the line is styled, not left to the default small');
+  const usage = functionBody('studioUsageLine');
+  assert.match(usage, /return 'بررسی استودیو کامل نشد';/, 'a scan that stopped short is admitted in the row itself');
+  assert.ok(!/document\.|getElementById|innerHTML|setAttribute/.test(usage),
+    'the line is a sentence built from the cached index; it reaches no DOM of its own');
+  assert.ok(!/fetch\(|api\(/.test(usage), 'and producing it costs nothing');
+});
+
+test('both product writes explain the studio refusal in Persian before or after the server decides', () => {
+  const removal = functionBody('deleteAdminProduct');
+  assert.match(removal, /var refusal = studioRefusalMessage\(product, 'delete'\);/,
+    'the delete checks the same index the server will guard with');
+  assert.match(removal, /if \(refusal && studioRefsOf\(product\)\) \{/,
+    'it only stops a delete the panel can actually prove would fail');
+  assert.match(removal, /کتابخانهٔ تصویر/, 'and the confirmation says what happens to the image library, which is a cascade');
+  assert.match(removal, /productRefusalText\(error, product, 'delete'\)/, 'a refusal from the server is still translated');
+  const form = functionBody('initializeAdminProductForm');
+  assert.match(form, /var editedProduct = id \? \(adminProductsCache \|\| \[\]\)\.filter/,
+    'the rename refusal is read against the slug the pages still name, not the one being typed');
+  assert.match(form, /productRefusalText\(error, editedProduct, 'rename'\)/, 'and the server refusal reaches the owner in Persian');
+  const mirror = functionBody('productRefusalText');
+  assert.match(mirror, /if \(!\/studio\/i\.test\(message\)\) return message;/,
+    'only the studio guard is rewritten; every other server sentence passes through as the server said it');
+  const refusal = functionBody('studioRefusalMessage');
+  assert.ok(/پیش از/.test(refusal) || /حذف/.test(refusal), 'the delete sentence names the action it refuses');
+  assert.ok(/اول شناسه را در همان صفحه‌ها عوض کنید/.test(refusal), 'and the rename sentence names the order that works');
+  assert.equal(/innerHTML|</.test(refusal), false, 'a refusal is a sentence, never markup');
+  assert.match(functionBody('forgetStudioReferences'), /studioRefsCache = null;/, 'a write drops the index so the next list re-reads it');
+  assert.match(form, /forgetStudioReferences\(\);/, 'including from the save path');
 });

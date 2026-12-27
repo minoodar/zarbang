@@ -484,18 +484,25 @@ test('the registration form asks for consent without pre-ticking it and keeps th
     /termsAccepted: true/, 'the script sends acceptance only from a checked box');
 });
 
-// Consent cannot be assumed to point at finalised wording, so the copy itself has to say the text is a draft in
-// every language the register screen offers. Read from the shipped bundle, not from a fixture.
-test('the consent link is labelled a draft in both locales and keeps its safe target', async () => {
+// The register screen must not editorialise about the legal wording. A label calling the text a draft was a claim the
+// page could not keep: the acceptance state is decided server-side, because requirePublishedTermsVersion stops
+// registration with 503 until an immutable row exists, so no customer can ever consent to a draft. What this pins
+// instead is that the copy names the document without asserting either finality or its absence, in every locale the
+// register screen offers, and still points only at the canonical Terms URL. Read from the shipped bundle, not a fixture.
+test('the consent link names the Terms document without a status claim and keeps its safe target', async () => {
   const i18n = await readFile(new URL('../worker/_public/account/i18n.js', import.meta.url), 'utf8');
   const labels = [...i18n.matchAll(/'auth\.register\.termsLink': '([^']+)'/g)].map((match) => match[1]);
   assert.equal(labels.length, 2, 'one consent label per locale and no more');
-  assert.ok(labels[0].includes('پیش‌نویس'), 'the Persian label marks the wording as a draft: ' + labels[0]);
-  assert.ok(labels[1].includes('Draft'), 'the English label marks the wording as a draft: ' + labels[1]);
+  for (const label of labels) {
+    assert.ok(!/پیش‌نویس|Draft|draft/i.test(label), 'the label makes no draft claim: ' + label);
+    assert.ok(/قوانین|Terms/.test(label), 'and it still says what the link opens: ' + label);
+  }
   const html = await readFile(new URL('../worker/_public/account/auth.html', import.meta.url), 'utf8');
   const link = html.match(/<a href="(https:\/\/api\.zarbang\.ir\/terms\/)"[^>]*data-i18n="auth\.register\.termsLink">([^<]*)</);
-  assert.ok(link, 'the served markup carries the drafted label next to the Terms target');
+  assert.ok(link, 'the served markup carries the label next to the Terms target');
+  assert.equal(link[1], 'https://api.zarbang.ir/terms/', 'one canonical target, never a relative guess');
   assert.equal(link[2], labels[0], 'the markup fallback text equals the Persian catalogue value');
+  assert.equal(/<a[^>]*terms[^>]*on[A-Z]/.test(html), false, 'and the link carries no inline handler');
 });
 
 test('the English registration screen still requires explicit consent and keeps the selected language on redirect', async () => {

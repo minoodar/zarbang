@@ -125,6 +125,10 @@ async function boot({ flags = true, siteMode = 'full_site', tariff = tariffRules
   api.capture = (customerId, kind, amountToman, idempotencyKey) => api.admin('/api/admin/auction/lots/lot-1/captures', {
     method: 'POST', body: { customerId, kind, amountToman, idempotencyKey }
   });
+  api.attempt = (customerId, kind, amountToman, idempotencyKey, extra = {}) => api.admin('/api/admin/auction/lots/lot-1/attempts', {
+    method: 'POST', body: { customerId, kind, amountToman, idempotencyKey, ...extra }
+  });
+  api.resolveAttempt = (attemptId, body) => api.admin('/api/admin/auction/lots/lot-1/attempts/' + attemptId + '/resolve', { method: 'POST', body });
   // A verified account, created the way a completed registration leaves it, with a live session cookie.
   api.customer = async (name) => {
     db.prepare(`INSERT INTO customers(id, email_normalized, password_hash, status, created_at, updated_at, last_login_at,
@@ -507,14 +511,138 @@ test('captures and refunds are bounded by the pinned tariff, not by what a reque
   const lot = await read(await site.admin('/api/admin/auction/lots/lot-1'));
   assert.equal(lot.participants[0].depositStatus, 'held');
   assert.equal(lot.ledger.length, 1);
-  assert.equal(lot.participants[0].email, 'alice@example.test', 'the owner surface names the participant it must contact');
+  assert.equal(lot.participants[0].emailMasked, 'a••••@example.test', 'the owner list carries a masked address, not the one it does not need');
+  assert.equal(lot.participants[0].email, undefined, 'and the raw value is absent from the payload rather than hidden by the panel');
 
-  // A replayed key is a collision, not a second booking, when the amounts would otherwise allow it.
+  // A replayed key is a replay, not a second booking and not a failure: the Owner who double-clicked needs to see the
+  // payment that exists, because a 409 reads as "nothing was written" and invites a fresh key.
   const bob = await site.customer('bob');
   await read(await site.as(bob)('/api/customer/auction/lots/lot-1/join', { method: 'POST' }));
   assert.equal((await site.capture('bob', 'deposit', 500_000, 'deposit-bob')).status, 201);
-  assert.equal((await site.capture('bob', 'deposit', 500_000, 'deposit-bob')).status, 409, 'the same idempotency key cannot book twice');
-  assert.equal(site.db.prepare("SELECT deposit_rial FROM auction_participation WHERE customer_id = 'bob'").get().deposit_rial, 5_000_000);
+  const replay = await site.capture('bob', 'deposit', 500_000, 'deposit-bob');
+  assert.equal(replay.status, 200, 'the same idempotency key answers 200 with the payment already recorded');
+  const replayBody = JSON.parse(await replay.text());
+  assert.equal(replayBody.capture.replayed, true);
+  assert.equal(replayBody.capture.amountToman, 500_000, 'and it reports the amount that was actually booked');
+  assert.equal(site.db.prepare("SELECT deposit_rial FROM auction_participation WHERE customer_id = 'bob'").get().deposit_rial, 5_000_000,
+    'the retry moves no money a second time');
+  assert.equal(site.db.prepare("SELECT COUNT(*) AS n FROM settlement_ledger WHERE customer_id = 'bob'").get().n, 1,
+    'and the ledger holds one capture for that buyer, not two');
+  assert.equal(site.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'auction.capture.record'").get().n, 2,
+    'only the two captures that wrote something are audited, not the replay');
+});
+
+test('a participant address is masked in the lot screen and revealed only by a confirmed, audited request', async () => {
+  const site = await boot();
+  await site.openLot();
+  const alice = await site.customer('alice');
+  await read(await site.as(alice)('/api/customer/auction/lots/lot-1/join', { method: 'POST' }));
+
+  const lot = await read(await site.admin('/api/admin/auction/lots/lot-1'));
+  assert.equal(JSON.stringify(lot).includes('alice@example.test'), false, 'no part of the lot screen carries the whole address');
+  assert.equal(lot.participants[0].emailMasked, 'a••••@example.test');
+
+  const revealRoute = '/api/admin/auction/lots/lot-1/participants/alice/reveal-email';
+  assert.equal((await site.admin(revealRoute, { method: 'POST', body: {} })).status, 400, 'an unconfirmed reveal is refused');
+  const revealed = await read(await site.admin(revealRoute, { method: 'POST', body: { confirm: true } }));
+  assert.equal(revealed.contact.email, 'alice@example.test', 'the confirmed request returns the address for that one participant');
+  assert.equal(revealed.contact.customerId, 'alice');
+  assert.ok(revealed.contact.participationId, 'and names the entry it belongs to');
+
+  // The reveal is a recorded act, and the record cannot hold the value it revealed: audit_log has no column for one.
+  const events = site.db.prepare('SELECT action, entity_type, entity_id FROM audit_log WHERE action = ?').all('auction.participant.reveal');
+  assert.equal(events.length, 1, 'the refused request wrote nothing and the confirmed one wrote exactly one row');
+  assert.equal(events[0].entity_type, 'product');
+  assert.equal(events[0].entity_id, 'lot-1');
+  assert.equal(JSON.stringify(events).includes('alice@example.test'), false, 'the audit trail holds an opaque id and no address');
+
+  assert.equal((await site.admin('/api/admin/auction/lots/lot-1/participants/nobody/reveal-email', { method: 'POST', body: { confirm: true } })).status, 404,
+    'a customer with no entry in this lot has no address to reveal');
+});
+
+// The attempt routes: an open collection is visible on the lot screen, writes no ledger row, is bounded by the same
+// tariff the capture is, and is closed only once. The routes are the Owner's own, so they sit behind the same
+// session, Origin, CSRF and purchase-settlement gate as a capture.
+test('a payment attempt opens a collection without touching the money ledger', async () => {
+  const site = await boot();
+  await site.openLot();
+  const alice = await site.customer('alice');
+  await read(await site.as(alice)('/api/customer/auction/lots/lot-1/join', { method: 'POST' }));
+
+  const begun = await read(await site.attempt('alice', 'deposit', 2_000_000, 'att-route-1', { provider: 'simalico', providerReference: 'auth-42' }));
+  assert.equal(begun.attempt.state, 'pending');
+  assert.equal(begun.attempt.amountToman, 2_000_000);
+  assert.equal(begun.attempt.provider, 'simalico');
+  assert.ok(begun.attempt.attemptId);
+  assert.equal(site.db.prepare('SELECT COUNT(*) AS n FROM settlement_ledger').get().n, 0, 'no money is booked by an attempt');
+  assert.equal(site.db.prepare("SELECT deposit_status FROM auction_participation WHERE customer_id = 'alice'").get().deposit_status, 'capture_pending');
+  assert.equal(site.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'auction.attempt.begin'").get().n, 1);
+  const auditRow = site.db.prepare("SELECT entity_type, entity_id FROM audit_log WHERE action = 'auction.attempt.begin'").get();
+  assert.equal(auditRow.entity_type, 'auction', 'the record names the attempt, not the customer');
+  assert.equal(auditRow.entity_id, begun.attempt.attemptId);
+  assert.equal(JSON.stringify(auditRow).includes('att-route-1'), false, 'the idempotency key never reaches the audit trail');
+
+  const lot = await read(await site.admin('/api/admin/auction/lots/lot-1'));
+  assert.equal(lot.attempts.length, 1);
+  assert.equal(lot.attempts[0].attemptId, begun.attempt.attemptId);
+  assert.equal(JSON.stringify(lot).includes('att-route-1'), false, 'the lot screen never echoes the caller’s key back');
+
+  // Validation and bounds, all through the route rather than the store.
+  assert.equal((await site.attempt('alice', 'deposit', 2_000_000, 'short')).status, 400, 'a key shorter than eight characters is refused');
+  assert.equal((await site.attempt('alice', 'deposit', 2_000_001, 'att-route-over')).status, 409, 'the tariff bounds an attempt');
+  assert.equal((await site.attempt('nobody', 'deposit', 1_000, 'att-route-nojoin')).status, 409, 'a stranger to the lot has nothing to collect');
+  assert.equal((await site.attempt('alice', 'shipping', 1_000, 'att-route-kind')).status, 400, 'only the three auction kinds can be attempted');
+  assert.equal((await site.admin('/api/admin/auction/lots/lot-1/attempts', { method: 'POST', body: { customerId: 'alice', kind: 'deposit', amountToman: 1.5, idempotencyKey: 'att-route-fraction' } })).status, 400,
+    'fractional toman cannot open an attempt');
+
+  const replay = await read(await site.attempt('alice', 'deposit', 2_000_000, 'att-route-1'));
+  assert.equal(replay.attempt.replayed, true);
+  assert.equal(replay.attempt.attemptId, begun.attempt.attemptId, 'the retry answers with the attempt that is open');
+  assert.equal(site.db.prepare('SELECT COUNT(*) AS n FROM auction_payment_attempts').get().n, 1);
+  assert.equal(site.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'auction.attempt.begin'").get().n, 1,
+    'a replay that wrote nothing is not audited as a new act');
+
+  const failed = await read(await site.resolveAttempt(begun.attempt.attemptId, { outcome: 'failed', reason: 'درگاه بسته شد' }));
+  assert.equal(failed.attempt.state, 'failed');
+  assert.equal(failed.attempt.failureReason, 'درگاه بسته شد');
+  assert.equal(site.db.prepare("SELECT deposit_status FROM auction_participation WHERE customer_id = 'alice'").get().deposit_status, 'none');
+  assert.equal(site.db.prepare('SELECT COUNT(*) AS n FROM settlement_ledger').get().n, 0, 'and closing it books no money either');
+  assert.equal(site.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'auction.attempt.resolve'").get().n, 1);
+
+  assert.equal((await site.resolveAttempt(begun.attempt.attemptId, { outcome: 'abandoned' })).status, 409, 'a resolved attempt is final');
+  assert.equal((await site.resolveAttempt(begun.attempt.attemptId, { outcome: 'failed' })).status, 409, 'even a second failure cannot overwrite the first');
+  assert.equal((await site.resolveAttempt('att-missing', { outcome: 'abandoned' })).status, 404, 'an unknown attempt id is not there');
+});
+
+test('a capture under the attempt’s own key closes it, and the attempt cannot claim success on its own', async () => {
+  const site = await boot();
+  await site.openLot();
+  const bob = await site.customer('bob');
+  await read(await site.as(bob)('/api/customer/auction/lots/lot-1/join', { method: 'POST' }));
+  const begun = await read(await site.attempt('bob', 'deposit', 2_000_000, 'att-shared'));
+
+  assert.equal((await site.resolveAttempt(begun.attempt.attemptId, { outcome: 'succeeded' })).status, 400,
+    'no route marks an attempt successful; only a recorded capture does');
+  assert.equal(site.db.prepare('SELECT COUNT(*) AS n FROM settlement_ledger').get().n, 0);
+
+  const captured = await read(await site.capture('bob', 'deposit', 2_000_000, 'att-shared'));
+  assert.equal(captured.capture.recorded, true);
+  assert.equal(site.db.prepare("SELECT state FROM auction_payment_attempts WHERE id = ?").get(begun.attempt.attemptId).state, 'succeeded');
+  assert.equal(site.db.prepare("SELECT deposit_status FROM auction_participation WHERE customer_id = 'bob'").get().deposit_status, 'held');
+
+  // A capture of a different amount is a different collection, so the open attempt stays open for the Owner to close.
+  const alice = await site.customer('alice');
+  await read(await site.as(alice)('/api/customer/auction/lots/lot-1/join', { method: 'POST' }));
+  const entry = await read(await site.attempt('alice', 'entry', 500_000, 'att-alice-entry'));
+  assert.equal(entry.attempt.state, 'pending');
+  await read(await site.capture('alice', 'entry', 300_000, 'att-alice-entry'));
+  assert.equal(site.db.prepare("SELECT state FROM auction_payment_attempts WHERE id = ?").get(entry.attempt.attemptId).state, 'pending',
+    'a partial capture does not relabel the attempt it partly matches');
+  const abandoned = await read(await site.resolveAttempt(entry.attempt.attemptId, { outcome: 'abandoned' }));
+  assert.equal(abandoned.attempt.state, 'abandoned');
+  assert.equal(abandoned.attempt.failureReason, null, 'an abandonment invents no reason');
+  assert.equal(site.db.prepare("SELECT COUNT(*) AS n FROM settlement_ledger WHERE kind = 'entry'").get().n, 1,
+    'the partial entry capture is the only entry money booked');
 });
 
 test('an unknown auction route is 404 and a malformed body is 400 with no partial write', async () => {

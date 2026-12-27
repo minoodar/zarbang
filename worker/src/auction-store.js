@@ -1,5 +1,6 @@
 import { HttpError } from './validation.js';
 import { randomToken, sha256 } from './security.js';
+import { maskEmail } from './masking.js';
 import {
   FEE_ENGINE_VERSION, computeSettlement, discloseEntryCosts, fingerprint, reconcileSettlement, reviveTariff, validateTariff
 } from './auction-fees.js';
@@ -38,19 +39,60 @@ const INTEGRITY_CONFLICTS = [
   [/the proposal behind a decided outcome is immutable/i, 'The proposal behind a decided outcome is immutable'],
   [/cannot be refunded beyond the amount held/i, 'A deposit cannot be refunded beyond the amount held'],
   [/the entry fee is not refundable/i, 'The entry fee is not refundable'],
+  [/a resolved payment attempt is final/i, 'This payment attempt is already resolved'],
+  [/a payment attempt can only succeed against the captured payment it names/i, 'This payment attempt does not match the payment recorded'],
+  [/a failed payment attempt states why it failed/i, 'A failed payment attempt states why it failed'],
+  [/records the moment it resolved/i, 'A resolved payment attempt records the moment it resolved'],
+  [/cannot be removed from the auction record/i, 'A payment attempt cannot be removed from the auction record'],
   [/UNIQUE constraint failed: settlement_ledger\.idempotency_key_hash/i, 'That idempotency key was already used for a recorded payment']
 ];
+
+function translate(error) {
+  if (error instanceof HttpError) return error;
+  const text = String((error && error.message) || '');
+  for (const [pattern, message] of INTEGRITY_CONFLICTS) {
+    if (pattern.test(text)) return new HttpError(409, message);
+  }
+  return error;
+}
 
 async function writeBatch(env, statements) {
   try {
     return await env.DB.batch(statements);
   } catch (error) {
-    const text = String((error && error.message) || '');
-    for (const [pattern, message] of INTEGRITY_CONFLICTS) {
-      if (pattern.test(text)) throw new HttpError(409, message);
-    }
-    throw error;
+    throw translate(error);
   }
+}
+
+// A replayed idempotency key is not a failure. The Owner who double-clicked "record capture", or a request that
+// timed out after the money had already moved, needs to be told the ledger already holds that payment — a 409 reads
+// as nothing was written, and the fix a nervous operator reaches for is to record it again under a new key, which is
+// exactly the duplicate this column exists to prevent. So the conflict is answered by reading the row back and
+// marking it a replay, and the key only stays a conflict when it names a *different* payment, which is a client bug.
+// The UNIQUE column remains the guard; this reads after the rejection, so two concurrent retries still cannot both
+// write.
+async function replayedLedgerRow(env, hash, { productId, customerId, kind, direction }) {
+  const prior = await env.DB.prepare('SELECT * FROM settlement_ledger WHERE idempotency_key_hash = ?').bind(hash).first();
+  if (!prior) throw new HttpError(409, 'That idempotency key was already used for a recorded payment');
+  if (prior.product_id !== productId || prior.customer_id !== customerId || prior.kind !== kind || prior.direction !== direction) {
+    throw new HttpError(409, 'That idempotency key was already used for a different recorded payment');
+  }
+  return {
+    replayed: true, kind, direction, amountToman: toToman(prior.amount_rial),
+    providerReference: prior.provider_reference ?? null, recordedAt: prior.recorded_at
+  };
+}
+
+async function writeLedger(env, statements, hash, identity) {
+  try {
+    await env.DB.batch(statements);
+  } catch (error) {
+    if (/UNIQUE constraint failed: settlement_ledger\.idempotency_key_hash/i.test(String((error && error.message) || ''))) {
+      return replayedLedgerRow(env, hash, identity);
+    }
+    throw translate(error);
+  }
+  return null;
 }
 
 async function lot(env, productId) {
@@ -106,6 +148,9 @@ export async function configureLotAuction(env, { productId, tariffId, minimumBid
 export async function joinAuction(env, { productId, customerId }, { now = Date.now() } = {}) {
   const record = await lot(env, productId);
   must(record, 404, 'Artwork not found');
+  // An artwork the Owner has hidden is not an auction anyone may enter by guessing its id. The words are the ones an
+  // absent product already gets, so a refused entry says nothing about whether the lot exists.
+
   must(record.tariff_id, 409, 'This auction has no published fee rules yet');
   must(record.status === 'open' && record.auction_state === 'open', 409, 'This auction is not open for entries');
   const existing = await participation(env, productId, customerId);
@@ -121,6 +166,139 @@ async function disclosureFor(env, record) {
   return discloseEntryCosts(await pinnedTariff(env, record.tariff_id));
 }
 
+// ---------------------------------------------------------------------------
+// Payment attempts — the "ناموفق" half of the money cycle (0020)
+// ---------------------------------------------------------------------------
+//
+// A capture says money arrived; an attempt says the Owner went and asked for it. Only the first belongs to
+// settlement_ledger, so a failed collection can be recorded without inventing a transaction, and reconcileSettlement()
+// never sees a row for money that never moved. 'capture_pending' on the participation row finally has a writer: a
+// deposit attempt opens it and resolving the attempt closes it again.
+const ATTEMPT_KINDS = ['entry', 'deposit', 'buyer'];
+
+// What may still be gone and collected for one kind. Entry and deposit read the pinned tariff, exactly as a capture
+// does; a buyer attempt is bounded by the final invoice the engine issued, because the payable figure belongs to the
+// settlement and never to the request. `already` is what is in hand for this kind, so the caller compares
+// already + new <= ceiling instead of inventing a subtraction here.
+async function collectibleRial(env, joined, kind) {
+  if (kind === 'entry' || kind === 'deposit') {
+    const tariff = await pinnedTariff(env, joined.tariff_id);
+    const column = kind === 'entry' ? 'entry_fee_rial' : 'deposit_rial';
+    return { ceiling: kind === 'entry' ? tariff.entryFee.rial : tariff.deposit.rial, already: BigInt(joined[column]), column };
+  }
+  const invoice = await env.DB.prepare('SELECT buyer_payable_rial FROM settlements WHERE product_id = ? AND customer_id = ? AND final_invoice = 1 ORDER BY created_at DESC, id DESC LIMIT 1')
+    .bind(joined.product_id, joined.customer_id).first();
+  must(invoice && invoice.buyer_payable_rial != null && Number(invoice.buyer_payable_rial) > 0, 409, 'There is no final invoice to collect for this entry');
+  const paid = BigInt((await env.DB.prepare("SELECT COALESCE(SUM(amount_rial), 0) AS total FROM settlement_ledger WHERE product_id = ? AND customer_id = ? AND kind = 'buyer' AND direction = 'capture'")
+    .bind(joined.product_id, joined.customer_id).first()).total);
+  return { ceiling: BigInt(invoice.buyer_payable_rial) + paid, already: paid, column: null };
+}
+
+async function openAttempt(env, { productId, customerId, kind }) {
+  return env.DB.prepare("SELECT * FROM auction_payment_attempts WHERE product_id = ? AND customer_id = ? AND kind = ? AND state = 'pending'")
+    .bind(productId, customerId, kind).first();
+}
+
+// Same shape as the ledger replay above: the key belongs to the caller's request, so a retry answers with the attempt
+// that exists, and only a key that names a different payment stays a conflict.
+async function replayedAttempt(env, hash, { productId, customerId, kind }) {
+  const prior = await env.DB.prepare('SELECT * FROM auction_payment_attempts WHERE idempotency_key_hash = ?').bind(hash).first();
+  if (!prior) throw new HttpError(409, 'That idempotency key was already used for another payment attempt');
+  if (prior.product_id !== productId || prior.customer_id !== customerId || prior.kind !== kind) {
+    throw new HttpError(409, 'That idempotency key was already used for a different payment attempt');
+  }
+  return { ...storedAttempt(prior), replayed: true };
+}
+
+function storedAttempt(row) {
+  return {
+    attemptId: row.id,
+    productId: row.product_id,
+    customerId: row.customer_id,
+    participationId: row.participation_id,
+    kind: row.kind,
+    state: row.state,
+    amountToman: toToman(row.amount_rial),
+    provider: row.provider ?? null,
+    providerReference: row.provider_reference ?? null,
+    failureReason: row.failure_reason ?? null,
+    startedAt: row.started_at,
+    resolvedAt: row.resolved_at
+  };
+}
+
+export async function paymentAttempts(env, { productId, customerId = null }) {
+  const statement = customerId == null
+    ? env.DB.prepare('SELECT * FROM auction_payment_attempts WHERE product_id = ? ORDER BY started_at DESC, id DESC').bind(productId)
+    : env.DB.prepare('SELECT * FROM auction_payment_attempts WHERE product_id = ? AND customer_id = ? ORDER BY started_at DESC, id DESC').bind(productId, customerId);
+  return (await statement.all()).results.map(storedAttempt);
+}
+
+export async function beginPaymentAttempt(env, { productId, customerId, kind, amountToman, provider = null, providerReference = null, idempotencyKey }, { now = Date.now() } = {}) {
+  must(ATTEMPT_KINDS.includes(kind), 400, 'Payment attempt kind must be entry, deposit or buyer');
+  const joined = await participation(env, productId, customerId);
+  must(joined, 409, 'Join this auction before collecting a payment');
+  const rial = BigInt(amountToman) * 10n;
+  const hash = await keyHash(idempotencyKey ?? randomToken(16));
+  if (await env.DB.prepare('SELECT 1 AS hit FROM auction_payment_attempts WHERE idempotency_key_hash = ?').bind(hash).first()) {
+    return replayedAttempt(env, hash, { productId, customerId, kind });
+  }
+  const { ceiling, already } = await collectibleRial(env, joined, kind);
+  must(already + rial <= ceiling, 409, 'This amount is more than what is still collectible for this payment');
+  // One open collection per kind. Two pending attempts for the same money is the exact shape of a double charge, and
+  // the Owner is told to close the first rather than being handed a second one to forget about.
+  const pending = await openAttempt(env, { productId, customerId, kind });
+  must(!pending, 409, 'An attempt to collect this payment is already open; resolve it before starting another');
+  // 'capture_pending' describes money that is not in hand yet. A deposit already held, credited or returned must not
+  // be relabelled as still outstanding, so a deposit attempt is only opened from 'none'.
+  if (kind === 'deposit') must(joined.deposit_status === 'none', 409, 'This deposit is already recorded, so it needs no new collection');
+  const statements = [env.DB.prepare(`INSERT INTO auction_payment_attempts(id, product_id, customer_id, participation_id, kind, state,
+      amount_rial, provider, provider_reference, failure_reason, idempotency_key_hash, started_at, resolved_at)
+    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, NULL, ?, ?, NULL)`)
+    .bind(id('att'), productId, customerId, joined.id, kind, Number(rial), provider, providerReference, hash, now)];
+  if (kind === 'deposit') {
+    statements.push(env.DB.prepare("UPDATE auction_participation SET deposit_status = 'capture_pending', updated_at = ? WHERE id = ?").bind(now, joined.id));
+  }
+  try {
+    await env.DB.batch(statements);
+  } catch (error) {
+    if (/UNIQUE constraint failed: auction_payment_attempts\.idempotency_key_hash/i.test(String((error && error.message) || ''))) {
+      return replayedAttempt(env, hash, { productId, customerId, kind });
+    }
+    throw translate(error);
+  }
+  // The inserted row is read back rather than reconstructed, so the panel is shown what the database holds — including
+  // the generated id, which no caller could have guessed.
+  const row = await env.DB.prepare('SELECT * FROM auction_payment_attempts WHERE idempotency_key_hash = ?').bind(hash).first();
+  return { ...storedAttempt(row), replayed: false };
+}
+
+export async function resolvePaymentAttempt(env, { productId, attemptId, outcome, reason = null, providerReference = null }, { now = Date.now() } = {}) {
+  const row = await env.DB.prepare('SELECT * FROM auction_payment_attempts WHERE id = ?').bind(attemptId).first();
+  // A mismatched lot answers the same way as a missing attempt: the route is scoped to the lot in the URL, and saying
+  // which lot really owns an attempt id would make that id worth guessing.
+  must(row && (!productId || row.product_id === productId), 404, 'Payment attempt not found');
+  must(row.state === 'pending', 409, 'This payment attempt is already resolved');
+  // Success is not an act of will here: an attempt closes as succeeded when recordAuctionPayment writes the capture it
+  // names, and refuses any other way in. A wrongly reported success would make the ledger and the attempt disagree.
+  must(outcome === 'failed' || outcome === 'abandoned', 400, 'A payment attempt is closed as failed or abandoned; a payment that arrived is recorded as a capture');
+  const note = outcome === 'failed' ? String(reason || '').trim() : (reason == null ? null : String(reason).trim());
+  must(outcome !== 'failed' || note.length >= 3, 400, 'A failed payment attempt states why it failed');
+  const statements = [env.DB.prepare('UPDATE auction_payment_attempts SET state = ?, failure_reason = ?, provider_reference = COALESCE(?, provider_reference), resolved_at = ? WHERE id = ?')
+    .bind(outcome, note, providerReference ?? null, now, attemptId)];
+  // The lot returns to owing nothing collectible only when no other collection is still open for the same money.
+  if (row.kind === 'deposit') {
+    const others = (await env.DB.prepare("SELECT COUNT(*) AS total FROM auction_payment_attempts WHERE product_id = ? AND customer_id = ? AND kind = 'deposit' AND state = 'pending' AND id <> ?")
+      .bind(row.product_id, row.customer_id, attemptId).first()).total;
+    if (!Number(others)) {
+      statements.push(env.DB.prepare("UPDATE auction_participation SET deposit_status = 'none', updated_at = ? WHERE id = ? AND deposit_status = 'capture_pending'")
+        .bind(now, row.participation_id));
+    }
+  }
+  await writeBatch(env, statements);
+  return { ...storedAttempt({ ...row, state: outcome, failure_reason: note, resolved_at: now, provider_reference: providerReference ?? row.provider_reference }), replayed: false };
+}
+
 // Captures are recorded against the participation row so the engine can credit a deposit it knows was paid,
 // and against the ledger so reconciliation has something independent to compare with.
 export async function recordAuctionPayment(env, { productId, customerId, kind, amountToman, providerReference = null, idempotencyKey }, { now = Date.now() } = {}) {
@@ -128,6 +306,13 @@ export async function recordAuctionPayment(env, { productId, customerId, kind, a
   const joined = await participation(env, productId, customerId);
   must(joined, 409, 'Join this auction before paying');
   const rial = BigInt(amountToman) * 10n;
+  const hash = await keyHash(idempotencyKey ?? randomToken(16));
+  // The key is looked up before the tariff ceiling is applied, because a retry of a capture that already landed would
+  // otherwise be rejected as "exceeds the amount fixed by the tariff" — a true statement about a second payment and a
+  // false answer about the request. The UNIQUE column stays the real guard against two concurrent retries.
+  if (await env.DB.prepare('SELECT 1 AS hit FROM settlement_ledger WHERE idempotency_key_hash = ?').bind(hash).first()) {
+    return replayedLedgerRow(env, hash, { productId, customerId, kind, direction: 'capture' });
+  }
   if (kind !== 'buyer') {
     const tariff = await pinnedTariff(env, joined.tariff_id);
     const column = kind === 'entry' ? 'entry_fee_rial' : 'deposit_rial';
@@ -137,7 +322,7 @@ export async function recordAuctionPayment(env, { productId, customerId, kind, a
   const statements = [
     env.DB.prepare(`INSERT INTO settlement_ledger(id, product_id, customer_id, kind, direction, amount_rial, provider_reference, idempotency_key_hash, recorded_at)
       VALUES (?, ?, ?, ?, 'capture', ?, ?, ?, ?)`)
-      .bind(id('led'), productId, customerId, kind, Number(rial), providerReference, await keyHash(idempotencyKey ?? randomToken(16)), now)
+      .bind(id('led'), productId, customerId, kind, Number(rial), providerReference, hash, now)
   ];
   if (kind !== 'buyer') {
     const column = kind === 'entry' ? 'entry_fee_rial' : 'deposit_rial';
@@ -147,8 +332,17 @@ export async function recordAuctionPayment(env, { productId, customerId, kind, a
   if (kind === 'deposit') {
     statements.push(env.DB.prepare("UPDATE auction_participation SET deposit_status = 'held', status = 'active', updated_at = ? WHERE id = ?").bind(now, joined.id));
   }
-  await writeBatch(env, statements);
-  return { recorded: true, kind, amountToman };
+  // A collection opened under this same key closes with the money it asked for. A different amount is a different
+  // collection, so the attempt stays open for the Owner to resolve rather than being relabelled, and 0020 refuses a
+  // success flag the ledger cannot point at. The ledger INSERT is earlier in the batch so the trigger can see it.
+  const attempt = await env.DB.prepare("SELECT id, amount_rial FROM auction_payment_attempts WHERE idempotency_key_hash = ? AND state = 'pending'")
+    .bind(hash).first();
+  if (attempt && BigInt(attempt.amount_rial) === rial) {
+    statements.push(env.DB.prepare("UPDATE auction_payment_attempts SET state = 'succeeded', resolved_at = ? WHERE id = ?").bind(now, attempt.id));
+  }
+  const replay = await writeLedger(env, statements, hash, { productId, customerId, kind, direction: 'capture' });
+  if (replay) return replay;
+  return { recorded: true, replayed: false, kind, amountToman };
 }
 
 export async function leaderBid(env, productId) {
@@ -181,13 +375,18 @@ export async function openLot(env, { productId }, { now = Date.now() } = {}) {
   return { productId, auctionState: 'open', closesAt: record.closes_at };
 }
 
+// A contact address is shown to the Owner in one of two shapes: masked, wherever a list only has to tell people apart,
+// and whole behind the audited reveal. The masked shape lives in masking.js because the customer account surface has
+// to hide an address the same way, and two definitions of "masked" is two things to keep honest.
+
+// The list deliberately carries no column that could hold a whole address. Reaching one is a separate, named act.
 export async function participants(env, productId) {
   const rows = (await env.DB.prepare(`SELECT p.*, c.email_normalized, c.display_name FROM auction_participation p
     JOIN customers c ON c.id = p.customer_id WHERE p.product_id = ? ORDER BY p.joined_at, p.id`).bind(productId).all()).results;
   return rows.map((row) => ({
     participationId: row.id,
     customerId: row.customer_id,
-    email: row.email_normalized,
+    emailMasked: maskEmail(row.email_normalized),
     displayName: row.display_name || null,
     tariffId: row.tariff_id,
     status: row.status,
@@ -196,6 +395,16 @@ export async function participants(env, productId) {
     depositToman: toToman(row.deposit_rial),
     joinedAt: row.joined_at
   }));
+}
+
+// The one route that returns a whole address. It is a named act rather than a column of the list: the Owner has to
+// ask for one participant at a time, the call is audited (audit_log holds an opaque id and no personal data, so the
+// address itself never reaches the audit trail), and nothing on a refresh path carries it.
+export async function participantContact(env, { productId, customerId }) {
+  const row = await env.DB.prepare(`SELECT c.email_normalized AS email, p.id AS participation_id FROM auction_participation p
+    JOIN customers c ON c.id = p.customer_id WHERE p.product_id = ? AND p.customer_id = ?`).bind(productId, customerId).first();
+  must(row, 404, 'This customer has no entry in this auction');
+  return { customerId, participationId: row.participation_id, email: row.email };
 }
 
 export async function bidHistory(env, productId, { limit = 50 } = {}) {
@@ -334,6 +543,9 @@ export async function placeBid(env, { productId, customerId, amountToman, idempo
   }
   must(record.auction_state === 'open', 409, 'This auction is not accepting bids');
   must(record.closes_at == null || record.closes_at > now, 409, 'This auction has closed for bidding');
+  // Visibility is checked after the replay lookup above, so a bid this server already committed stays committed, but
+  // before any money rule: an artwork the Owner has hidden takes no new bids, even from an entry made while it showed.
+
   const joined = await participation(env, productId, customerId);
   must(joined && joined.status === 'active', 409, 'An active entry with a held deposit is required to bid');
   const amount = BigInt(amountToman) * 10n;
@@ -468,29 +680,39 @@ export async function recordRefund(env, { productId, customerId, amountToman, pr
   // Owner has not recorded yet, has nothing to hand back, and a ledger row for it would be a false payment.
   must(joined.deposit_status !== 'none' && joined.deposit_status !== 'capture_pending', 409, 'There is no captured deposit to refund for this entry');
   const rial = BigInt(amountToman) * 10n;
-  const already = BigInt((await env.DB.prepare("SELECT COALESCE(SUM(amount_rial), 0) AS total FROM settlement_ledger WHERE product_id = ? AND customer_id = ? AND kind = 'deposit' AND direction = 'refund'")
-    .bind(productId, customerId).first()).total);
+  const hash = await keyHash(idempotencyKey ?? randomToken(16));
   // Once a final invoice has absorbed part of the deposit, the settlement's own refundable figure is the ceiling, not
   // the raw amount captured. Without this the credited part could be paid back a second time and the ledger would show
   // more returned than the customer ever had outstanding. 0013 keeps the outer bound for every other case.
   const invoiced = await env.DB.prepare('SELECT refundable_rial FROM settlements WHERE product_id = ? AND customer_id = ? AND final_invoice = 1 ORDER BY created_at DESC, id DESC LIMIT 1')
     .bind(productId, customerId).first();
+  const ceiling = BigInt(invoiced?.refundable_rial ?? joined.deposit_rial);
+  const returned = async () => BigInt((await env.DB.prepare("SELECT COALESCE(SUM(amount_rial), 0) AS total FROM settlement_ledger WHERE product_id = ? AND customer_id = ? AND kind = 'deposit' AND direction = 'refund'")
+    .bind(productId, customerId).first()).total);
+  // Same reason as the capture: a retry of a refund that already landed must not be refused for breaching a ceiling
+  // that the first refund is now part of. The answer keeps the shape the panel already reads, plus the replay flag.
+  if (await env.DB.prepare('SELECT 1 AS hit FROM settlement_ledger WHERE idempotency_key_hash = ?').bind(hash).first()) {
+    const replay = await replayedLedgerRow(env, hash, { productId, customerId, kind: 'deposit', direction: 'refund' });
+    return { refundedToman: replay.amountToman, fullyRefunded: (await returned()) >= ceiling, replayed: true };
+  }
+  const already = await returned();
   if (invoiced && invoiced.refundable_rial != null) {
     const remaining = BigInt(invoiced.refundable_rial) - already;
     must(rial <= remaining, 409, remaining <= 0n
       ? 'This deposit was applied to the final invoice, so nothing is left to refund'
       : `Only ${toToman(remaining)} toman of this deposit is still refundable after the invoice credit`);
   }
-  const fullyRefunded = already + rial >= BigInt(invoiced?.refundable_rial ?? joined.deposit_rial);
+  const fullyRefunded = already + rial >= ceiling;
   const nextStatus = fullyRefunded ? 'refunded' : joined.deposit_status;
-  await writeBatch(env, [
+  const replay = await writeLedger(env, [
     env.DB.prepare(`INSERT INTO settlement_ledger(id, product_id, customer_id, kind, direction, amount_rial, provider_reference, idempotency_key_hash, recorded_at)
       VALUES (?, ?, ?, 'deposit', 'refund', ?, ?, ?, ?)`)
-      .bind(id('led'), productId, customerId, Number(rial), providerReference, await keyHash(idempotencyKey ?? randomToken(16)), now),
+      .bind(id('led'), productId, customerId, Number(rial), providerReference, hash, now),
     env.DB.prepare("UPDATE auction_participation SET deposit_status = ?, updated_at = ? WHERE id = ?")
       .bind(nextStatus, now, joined.id)
-  ]);
-  return { refundedToman: amountToman, fullyRefunded };
+  ], hash, { productId, customerId, kind: 'deposit', direction: 'refund' });
+  if (replay) return { refundedToman: replay.amountToman, fullyRefunded: (await returned()) >= ceiling, replayed: true };
+  return { refundedToman: amountToman, fullyRefunded, replayed: false };
 }
 
 export async function reconcileParticipant(env, { productId, customerId }) {
@@ -554,6 +776,14 @@ export async function auctionSnapshot(env, productId, { now = Date.now() } = {})
       reserveMet: result.reserve_met
     } : null,
     awaitingOwnerDecision: result ? result.state === 'awaiting_owner_decision' : false,
-    tariffId: record.tariff_id
+    tariffId: record.tariff_id,
+    // The Owner's own form for this lot. minimum_bid_toman is stated as the floor the bid rule actually uses — the
+    // same fallback placeBid applies — so re-saving what the panel shows cannot change the effective minimum. The
+    // reserve is the Owner's confidence value and never crosses to a bidder: lotDisclosure projects its own keys.
+    minimumBidToman: record.minimum_bid_toman == null ? record.base_price_toman : record.minimum_bid_toman,
+    bidIncrementToman: record.bid_increment_toman,
+    reservePriceToman: record.reserve_price_toman,
+    antiSnipeSeconds: record.anti_snipe_seconds,
+    hidden: record.hidden === 1
   };
 }

@@ -73,13 +73,15 @@ function pageFromRow(row, { doc = null } = {}) {
 // The list view never carries documents: a page document is bounded at 60,000 characters, and a list of them is how a
 // panel becomes slow. The counts below are computed from the stored JSON so the list can still show real state.
 export async function listStudioPages(env, filters = {}) {
-  const kind = filters.kind === 'artwork' ? 'artwork' : 'page';
+  // `all` exists for the Phase F1 pages table, which shows both kinds so an artwork page cannot be edited blind. The
+  // list cap is shared with the reference scan, so the panel never lists a page the guard could not have seen.
+  const kind = filters.kind === 'artwork' || filters.kind === 'all' ? filters.kind : 'page';
   let rows;
   try {
     const result = await env.DB.prepare('SELECT ' + SELECT_COLUMNS + ','
       + " CASE WHEN published_doc IS NULL THEN NULL ELSE CASE WHEN published_doc = draft_doc THEN 0 ELSE 1 END END AS draft_differs"
-      + ' FROM studio_pages WHERE kind = ?'
-      + ' ORDER BY updated_at DESC LIMIT ?').bind(kind, LIST_LIMIT).all();
+      + ' FROM studio_pages' + (kind === 'all' ? '' : ' WHERE kind = ?')
+      + ' ORDER BY updated_at DESC LIMIT ?').bind(...(kind === 'all' ? [LIST_LIMIT] : [kind, LIST_LIMIT])).all();
     rows = result.results || [];
   } catch (error) {
     requireStudio(error);

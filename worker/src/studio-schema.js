@@ -5,8 +5,8 @@
 //
 // Deliberately absent: raw HTML, rich text, free-form CSS, arbitrary URLs with a scheme other than https, and any
 // field whose value the renderer would have to interpolate into markup. Everything a page can hold is plain text or a
-// reference to something the server already owns (an artwork key, a product slug, a shipped route), so a stored
-// document can never carry an executable payload into a public page.
+// reference to something the server already owns (an artwork key, a product slug, a work group slug, a shipped route),
+// so a stored document can never carry an executable payload into a public page.
 import { HttpError } from './validation.js';
 
 export const STUDIO_SCHEMA_VERSION = 1;
@@ -53,6 +53,9 @@ const ARTWORK_LIMIT = 12;
 // internal keys. The wording translates the key (orbit / fold / still) and claims nothing about the artwork itself.
 const PLATE_LABELS = Object.freeze(['مدار', 'تا', 'سکون']);
 
+// Every text a visitor reads carries both languages the site serves. There is deliberately no per-field opt-out: a
+// block property is either chrome the API switches on (a choice value, a link, a slug) or it is copy, and copy written
+// in Persian only is a page that cannot be finished later without hunting for which fields were skipped.
 function text(name, label, options = {}) {
   return Object.freeze({
     name,
@@ -60,7 +63,8 @@ function text(name, label, options = {}) {
     kind: 'text',
     max: options.max || 160,
     multiline: options.multiline === true,
-    optional: options.optional !== false
+    optional: options.optional !== false,
+    languages: STUDIO_LANGUAGES
   });
 }
 
@@ -121,6 +125,7 @@ export const STUDIO_BLOCKS = Object.freeze([
     text('eyebrow', 'سرتیتر کوچک', { max: 80 }),
     text('title', 'تیتر بخش', { max: 160 }),
     text('body', 'توضیح مجموعه', { max: 1600, multiline: true }),
+    Object.freeze({ name: 'group', label: 'گروه مرتبط', kind: 'groupRef' }),
     text('ctaLabel', 'برچسب پیوند', { max: 80 }),
     Object.freeze({ name: 'ctaHref', label: 'پیوند', kind: 'link' })
   ], { icon: '◈', group: 'structure' }),
@@ -176,6 +181,7 @@ export function studioSchema() {
       max: field.max || null,
       multiline: field.multiline === true,
       optional: field.kind === 'text' ? field.optional !== false : true,
+      languages: field.languages ? field.languages.slice() : null,
       values: field.values || null,
       valueLabels: field.valueLabels || null,
       default: field.default || null
@@ -194,8 +200,26 @@ function cleanText(field, raw, at) {
   return trimmed;
 }
 
-function cleanChoice(field, raw, at) {
-  if (raw === undefined || raw === null || raw === '') return field.default;
+// Visitor-facing copy is stored as one object holding both served languages, `fa` first because that is the default
+// language of the site and the order every other bilingual surface in this project uses. Each side goes through the
+// identical rule, so an English summary cannot be longer, freer or less cleaned than a Persian one.
+//
+// A bare string is still accepted and read as Persian. Every document written before this rule has one, and a store
+// migration cannot be applied to a page the Owner is mid-way through editing; normalising the old shape on the way in
+// is what lets the new one be the only shape anything downstream has to handle.
+function cleanBilingualText(field, raw, at) {
+  if (raw === undefined || raw === null || typeof raw === 'string') {
+    return { fa: cleanText(field, raw, at), en: '' };
+  }
+  if (Array.isArray(raw) || typeof raw !== 'object') throw new HttpError(400, at + ' must be text');
+  const unknown = Object.keys(raw).filter((key) => !STUDIO_LANGUAGES.includes(key));
+  if (unknown.length) throw new HttpError(400, at + ' names a language the studio does not serve: ' + unknown[0]);
+  const out = {};
+  for (const language of STUDIO_LANGUAGES) out[language] = cleanText(field, raw[language], at + '.' + language);
+  return out;
+}
+
+function cleanChoice(field, raw, at) {  if (raw === undefined || raw === null || raw === '') return field.default;
   if (typeof raw !== 'string' || !field.values.includes(raw)) throw new HttpError(400, at + ' has an unknown value');
   return raw;
 }
@@ -264,6 +288,19 @@ function cleanArtworkRefs(raw, at, limit) {
   return out;
 }
 
+// A group reference is one slug, and the same rule as an artwork reference: the document names the thing by its public
+// name rather than by a row id, so a stored page stays readable and survives a database being copied. The cost of a
+// name instead of a foreign key is that renaming the group can strand it, which is why studio-refs.js refuses a rename
+// or a delete that any page still names. An empty value means the section is free-standing copy — what every
+// collection block was before this field existed — so no document has to be rewritten to keep working.
+function cleanGroupRef(raw, at) {
+  if (raw === undefined || raw === null || raw === '') return '';
+  if (typeof raw !== 'string') throw new HttpError(400, at + ' must be text');
+  const slug = raw.trim();
+  if (!STUDIO_SLUG_PATTERN.test(slug)) throw new HttpError(400, at + ' must be a group slug');
+  return slug;
+}
+
 function cleanBlockProps(definition, props, at) {
   if (props === undefined || props === null) return {};
   if (typeof props !== 'object' || Array.isArray(props)) throw new HttpError(400, at + ' must be an object');
@@ -274,10 +311,11 @@ function cleanBlockProps(definition, props, at) {
   for (const field of definition.fields) {
     const raw = props[field.name];
     const where = at + '.' + field.name;
-    if (field.kind === 'text') clean[field.name] = cleanText(field, raw, where);
+    if (field.kind === 'text') clean[field.name] = cleanBilingualText(field, raw, where);
     else if (field.kind === 'choice') clean[field.name] = cleanChoice(field, raw, where);
     else if (field.kind === 'link') clean[field.name] = cleanStudioLink(raw, where);
     else if (field.kind === 'artworkRefs') clean[field.name] = cleanArtworkRefs(raw, where, field.max);
+    else if (field.kind === 'groupRef') clean[field.name] = cleanGroupRef(raw, where);
   }
   return clean;
 }
@@ -324,13 +362,43 @@ export function validateStudioDoc(input) {
   return doc;
 }
 
+// A document is served in the shape the panel and the renderer hold today, whatever it was written as. Text stored
+// before this rule is a bare string meaning Persian; folding it into the language pair here — rather than in each
+// consumer — is what keeps "block text is {fa, en}" true everywhere downstream without a migration over rows the
+// Owner may be mid-way through editing. This normalises, it does not validate: a value of some other shape becomes
+// empty text rather than throwing, because a page that was readable yesterday must still render today.
+function normaliseStoredDoc(doc) {
+  const blocks = [];
+  for (const block of doc.blocks) {
+    const definition = block && typeof block === 'object' && !Array.isArray(block) ? BLOCK_BY_TYPE.get(block.type) : null;
+    const props = definition && block.props && typeof block.props === 'object' && !Array.isArray(block.props)
+      ? block.props : null;
+    if (!props) { blocks.push(block); continue; }
+    let changed = false;
+    const next = Object.assign({}, props);
+    for (const field of definition.fields) {
+      if (field.kind !== 'text') continue;
+      const raw = props[field.name];
+      const clean = typeof raw === 'string' ? { fa: raw, en: '' }
+        : raw && typeof raw === 'object' && !Array.isArray(raw) && (typeof raw.fa === 'string' || typeof raw.en === 'string')
+          ? { fa: String(raw.fa || ''), en: String(raw.en || '') }
+          : { fa: '', en: '' };
+      if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)
+        || raw.fa !== clean.fa || raw.en !== clean.en) changed = true;
+      next[field.name] = clean;
+    }
+    blocks.push(changed ? Object.assign({}, block, { props: next }) : block);
+  }
+  return { version: STUDIO_SCHEMA_VERSION, blocks };
+}
+
 export function parseStudioDoc(raw) {
   if (typeof raw !== 'string' || !raw) return { version: STUDIO_SCHEMA_VERSION, blocks: [] };
   try {
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && Array.isArray(parsed.blocks) ? parsed : { version: STUDIO_SCHEMA_VERSION, blocks: [] };
+    return parsed && typeof parsed === 'object' && Array.isArray(parsed.blocks) ? normaliseStoredDoc(parsed) : emptyStudioDoc();
   } catch (_) {
-    return { version: STUDIO_SCHEMA_VERSION, blocks: [] };
+    return emptyStudioDoc();
   }
 }
 

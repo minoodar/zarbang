@@ -1,8 +1,9 @@
 import { audit } from './audit.js';
 import {
-  auctionSnapshot, bidHistory, closeAndPropose, configureLotAuction, customerPositions, decideAuction, joinAuction,
-  latestSettlement, ledgerRows, listTariffs, openLot, openLots, participants, placeBid, publishTariff,
-  reconcileParticipant, recordAuctionPayment, recordRefund, retireTariff, settleParticipant, settlementHistory
+  auctionSnapshot, beginPaymentAttempt, bidHistory, closeAndPropose, configureLotAuction, customerPositions,
+  decideAuction, joinAuction, latestSettlement, ledgerRows, listTariffs, openLot, openLots, participantContact,
+  participants, paymentAttempts, placeBid, publishTariff, reconcileParticipant, recordAuctionPayment, recordRefund,
+  resolvePaymentAttempt, retireTariff, settleParticipant, settlementHistory
 } from './auction-store.js';
 import { discloseEntryCosts, reviveTariff } from './auction-fees.js';
 import { noticeConfirmed, noticeJoined, noticeOutbid, noticeProposed, noticeRefundDue } from './auction-notify.js';
@@ -85,10 +86,11 @@ export function publicLotDisclosure(env, productId) { return translating(() => l
 // settlement records the owner has already computed.
 async function adminLot(env, productId) {
   const snapshot = await auctionSnapshot(env, productId);
-  const [people, bids, ledger] = await Promise.all([
-    participants(env, productId), bidHistory(env, productId, { limit: 200 }), ledgerRows(env, { productId })
+  const [people, bids, ledger, attempts] = await Promise.all([
+    participants(env, productId), bidHistory(env, productId, { limit: 200 }), ledgerRows(env, { productId }),
+    paymentAttempts(env, { productId })
   ]);
-  return { snapshot, participants: people, bids, ledger };
+  return { snapshot, participants: people, bids, ledger, attempts };
 }
 
 async function adminAuction(request, env, url) {
@@ -125,6 +127,19 @@ async function adminAuction(request, env, url) {
     return json({ lot: result });
   }
   if (method === 'GET' && lotMatch) return json(asWire(await adminLot(env, idField(lotMatch[1], 'Product id'))));
+
+  // A participant's address is not a column of the lot screen. The Owner asks for one, by id, with a deliberate
+  // confirm, and the ask is what the audit row records — the value itself never reaches audit_log, which has no
+  // field for it, and no refresh of the panel repeats it.
+  const revealMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/participants\/([A-Za-z0-9_-]{1,80})\/reveal-email$/);
+  if (method === 'POST' && revealMatch) {
+    const productId = idField(revealMatch[1], 'Product id');
+    const body = await readAuctionJson(request);
+    if (body.confirm !== true) throw new HttpError(400, 'Revealing a participant address must be confirmed');
+    const contact = await participantContact(env, { productId, customerId: idField(revealMatch[2], 'Customer id') });
+    await audit(env, 'auction.participant.reveal', 'product', productId);
+    return json({ contact });
+  }
 
   const openMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/open$/);
   if (method === 'POST' && openMatch) {
@@ -212,8 +227,10 @@ async function adminAuction(request, env, url) {
       providerReference: shortText(body.providerReference, 'Provider reference', 120),
       idempotencyKey: opaqueKey(body.idempotencyKey)
     });
-    await audit(env, 'auction.capture.record', 'product', productId);
-    return json({ capture: result }, 201);
+    // A replay wrote nothing: it is not audited as a recording, and it answers 200 so the Owner sees the payment that
+    // already exists instead of a second event that never happened.
+    if (!result.replayed) await audit(env, 'auction.capture.record', 'product', productId);
+    return json({ capture: result }, result.replayed ? 200 : 201);
   }
   const refundMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/refunds$/);
   if (method === 'POST' && refundMatch) {
@@ -227,8 +244,44 @@ async function adminAuction(request, env, url) {
       providerReference: shortText(body.providerReference, 'Provider reference', 120),
       idempotencyKey: opaqueKey(body.idempotencyKey)
     });
-    await audit(env, 'auction.refund.record', 'product', productId);
-    return json({ refund: result }, 201);
+    // Same rule as a capture: a retried refund answers with the row the ledger already holds, and only a write that
+    // actually happened is audited as one.
+    if (!result.replayed) await audit(env, 'auction.refund.record', 'product', productId);
+    return json({ refund: result }, result.replayed ? 200 : 201);
+  }
+
+  // A payment the Owner went to collect but did not receive. The attempt is not money: no ledger row is written, so a
+  // failed collection cannot appear in a balance, a report or a reconciliation, and the lot says so on screen.
+  const attemptMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/attempts$/);
+  if (method === 'POST' && attemptMatch) {
+    const productId = idField(attemptMatch[1], 'Product id');
+    await requireSettlementOpen(env);
+    const body = await readAuctionJson(request);
+    const result = await beginPaymentAttempt(env, {
+      productId,
+      customerId: idField(body.customerId, 'Customer id'),
+      kind: idField(body.kind, 'Payment kind'),
+      amountToman: moneyField(body.amountToman, 'Amount'),
+      provider: shortText(body.provider, 'Provider label', 40),
+      providerReference: shortText(body.providerReference, 'Provider reference', 120),
+      idempotencyKey: opaqueKey(body.idempotencyKey)
+    });
+    if (!result.replayed) await audit(env, 'auction.attempt.begin', 'auction', result.attemptId);
+    return json({ attempt: result }, result.replayed ? 200 : 201);
+  }
+  const resolveMatch = path.match(/^\/lots\/([A-Za-z0-9_-]{1,80})\/attempts\/([A-Za-z0-9_-]{1,80})\/resolve$/);
+  if (method === 'POST' && resolveMatch) {
+    await requireSettlementOpen(env);
+    const body = await readAuctionJson(request);
+    const result = await resolvePaymentAttempt(env, {
+      productId: idField(resolveMatch[1], 'Product id'),
+      attemptId: idField(resolveMatch[2], 'Attempt id'),
+      outcome: idField(body.outcome, 'Outcome'),
+      reason: shortText(body.reason, 'Failure reason', 200),
+      providerReference: shortText(body.providerReference, 'Provider reference', 120)
+    });
+    await audit(env, 'auction.attempt.resolve', 'auction', result.attemptId);
+    return json({ attempt: result });
   }
 
   throw new HttpError(404, 'Not found');
@@ -288,9 +341,17 @@ function projectCustomer(node) {
 
 // What an anonymous visitor may see about a lot: the fee rules they would be agreeing to and the state of the
 // bidding, with no bidder identities and no other customer's numbers. A closed catalog answers 404 like any other
-// hidden full-site content, which is decided by the caller.
+// hidden full-site content, which is decided by the caller. An artwork the Owner has hidden is refused in these same
+// words, because a distinct message would turn this route into a way of counting lots the catalog does not name.
 async function lotDisclosure(env, productId) {
-  const snapshot = await auctionSnapshot(env, productId);
+  let snapshot;
+  try {
+    snapshot = await auctionSnapshot(env, productId);
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 404) throw new HttpError(404, 'Not found');
+    throw error;
+  }
+
   const row = await env.DB.prepare('SELECT rules_json FROM auction_tariffs WHERE tariff_id = ?').bind(snapshot.tariffId).first();
   if (!row) throw new HttpError(404, 'Not found');
   const disclosure = asWire(discloseEntryCosts(reviveTariff(JSON.parse(row.rules_json))));

@@ -1,4 +1,4 @@
-import { audit } from './audit.js';
+import { audit, AUDIT_READ_LIMIT } from './audit.js';
 import {
   assertAdminOperationNotLocked, beginTotpSetup, buildSessionResponse,
   changePassword, clearAdminOperationFailures, confirmTotpSetup, consumePublicCsrf,
@@ -11,6 +11,8 @@ import { getGatewayAdapter, listGatewayAdapters } from './gateways/registry.js';
 import { handleCustomer, CUSTOMER_TERMS_VERSION, publishedTermsVersion, customerGuards } from './customer-auth.js';
 import { handleAdminAuction, handleCustomerAuction, publicLotDisclosure } from './auction-api.js';
 import { handleAdminFulfilment, handleCustomerFulfilment } from './fulfilment-api.js';
+import { handleAdminMedia } from './media-api.js';
+import { handleAdminCustomers } from './customer-admin-api.js';
 import { customerAuthEnabled, customerEmailEnabled, customerSurfaceLive, flagOn } from './customer-flags.js';
 import { OPS_PANEL_NAMES, opsState, readOpsSwitches, requireOpsEnabled, validateOpsRequest, writeOpsSwitch } from './ops-switches.js';
 import { drainCustomerEmailOutbox, EMAIL_OUTBOX_POLICY, readEmailDrainSummary, summarizeCustomerEmailOutbox } from './customer-email.js';
@@ -31,6 +33,15 @@ import {
   readPublicStudioPage, readStudioPage, readStudioRevision, restoreStudioRevision, setStudioPageStatus,
   studioCounts, updateStudioPage
 } from './studio-store.js';
+import {
+  assertGroupDetached, assertWorkDetached, groupReferencesForSlug, referencesFromIndex,
+  workReferenceIndex, workReferencesForSlug
+} from './studio-refs.js';
+import { GROUP_KINDS, GROUP_LIST_MAX, GROUP_STATUSES, GROUP_WORKS_MAX } from './group-schema.js';
+import {
+  createGroup, deleteGroup, groupMembershipIndex, listGroups, membershipsFromIndex, publicGroupShelves,
+  readGroup, readGroupSlug, replaceGroupWorks, setGroupStatus, updateGroup
+} from './group-store.js';
 import { ZIBAL_DOCS_VERIFIED } from './gateways/zibal.js';
 import {
   constantTimeEqual, decryptSecret, encryptSecret, hashRecoveryCode, keyedHash, newTotpSecret,
@@ -74,6 +85,22 @@ const STUDIO_PAGE_DOCUMENT = /^\/studio\/preview\/[A-Za-z0-9_-]{1,80}\/?$/;
 const STUDIO_ARTWORK_DOCUMENT = /^\/studio\/preview\/artwork\/[a-z0-9][a-z0-9-]{0,79}\/?$/;
 // A draft may name at most one block's worth of works per probe, and the block limit is the server's own.
 const STUDIO_PREVIEW_WANT_LIMIT = 12;
+// Works drawn from a connected group into one collection block. The same twelve the renderer already falls back to when
+// a block names nothing, so connecting a shelf cannot make a page heavier than a page without one.
+const STUDIO_SHELF_MAX = 12;
+
+// The group slugs an unsaved draft has just connected, read from a query parameter. Same rule as the work probe: a
+// name that is not a slug is dropped, because the list can only ever add a shelf the caller could already ask for.
+function wantedGroupRefs(raw) {
+  if (typeof raw !== 'string' || !raw) return [];
+  const out = [];
+  for (const part of raw.split(',')) {
+    const slug = part.trim();
+    if (slug && STUDIO_SLUG_PATTERN.test(slug) && !out.includes(slug)) out.push(slug);
+    if (out.length >= STUDIO_PREVIEW_WANT_LIMIT) break;
+  }
+  return out;
+}
 
 // The slugs an unsaved draft has just picked, read from a query parameter. Anything that is not a product slug is
 // dropped here rather than answered with an error: the list only ever adds works the caller could already resolve.
@@ -229,21 +256,47 @@ function catalogClosed(siteMode) { return siteMode.mode !== 'full_site'; }
 // that happens to name them. Requested order wins over catalogue order because the owner arranged the row; a slug that
 // resolves to nothing is dropped rather than replaced.
 //
-// `wanted` exists for the owner preview alone: the builder edits a document that has not been saved, so a work picked
-// a second ago is not in the stored refs yet. Each name is resolved through the very same authorized map, so asking
-// for a hidden or draft work by name answers nothing — the preview and the public route cannot disagree.
-async function publicStudioPayload(env, found, wanted) {
+// A collection block may also name a work group. `groupWorks` is keyed by group slug and holds the group's own title
+// pair plus the works that survive the same authorised catalogue list, in the Owner's shelf order — so a draft group,
+// a group that does not exist, and a group whose every work is hidden all project nothing, and the block draws its
+// empty state instead of a broken shelf.
+//
+// `wanted` and `wantedGroups` exist for the owner preview alone: the builder edits a document that has not been saved,
+// so a work picked a second ago is not in the stored refs yet. Each name is resolved through the very same authorized
+// map, so asking for a hidden or draft work by name answers nothing — the preview and the public route cannot disagree.
+async function publicStudioPayload(env, found, wanted, wantedGroups) {
   const requested = [];
+  const shelves = [];
   for (const block of found.doc.blocks) {
     const refs = block.props && block.props.artworks;
     if (Array.isArray(refs)) refs.forEach((slug) => { if (!requested.includes(slug)) requested.push(slug); });
+    const group = block.props && block.props.group;
+    if (typeof group === 'string' && group && !shelves.includes(group)) shelves.push(group);
   }
   const need = requested.concat((Array.isArray(wanted) ? wanted : []).filter((slug) => !requested.includes(slug)));
+  const askShelves = shelves.concat((Array.isArray(wantedGroups) ? wantedGroups : []).filter((slug) => !shelves.includes(slug)));
   let works = [];
-  if (need.length) {
+  let groupWorks = {};
+  if (need.length || askShelves.length) {
     const visible = await listProducts(env, true);
-    const bySlug = new Map(visible.map((product) => [product.slug, toPublicProduct(product)]));
+    const shaped = visible.map((product) => toPublicProduct(product));
+    const bySlug = new Map(visible.map((product, index) => [product.slug, shaped[index]]));
     works = need.map((slug) => bySlug.get(slug)).filter(Boolean);
+    if (askShelves.length) {
+      // A shelf is resolved against the same authorised list, so a hidden or draft work drops out here exactly as it
+      // does for every other read, and the ceiling is the one the renderer already applies to an unnamed block.
+      const byId = new Map(visible.map((product, index) => [product.id, shaped[index]]));
+      const found = await publicGroupShelves(env, askShelves);
+      for (const slug of askShelves) {
+        const shelf = found[slug];
+        if (!shelf) continue;
+        groupWorks[slug] = {
+          slug,
+          title: shelf.title,
+          works: shelf.works.map((id) => byId.get(id)).filter(Boolean).slice(0, STUDIO_SHELF_MAX)
+        };
+      }
+    }
   }
   const page = found.page;
   return {
@@ -256,7 +309,8 @@ async function publicStudioPayload(env, found, wanted) {
     revision: page.publishedRevision,
     publishedAt: page.publishedAt,
     doc: found.doc,
-    works
+    works,
+    groupWorks
   };
 }
 
@@ -630,8 +684,17 @@ async function handleAdminStudio(request, env, url) {
     });
   }
   if (method === 'GET' && path === '/api/admin/studio/counts') return json(await studioCounts(env));
+  // The reverse index, in one read for the whole panel. The products table annotates every row from this map without a
+  // request per work, and the write guards below use the same scan, so a row and its refusal cannot disagree.
+  if (method === 'GET' && path === '/api/admin/studio/references') {
+    const index = await workReferenceIndex(env);
+    const slug = url.searchParams.get('slug');
+    if (slug) return json({ slug, ...referencesFromIndex(index, slug), scanned: index.scanned, complete: index.complete });
+    return json(index);
+  }
   if (method === 'GET' && path === '/api/admin/studio/pages') {
-    const kind = url.searchParams.get('kind') === 'artwork' ? 'artwork' : 'page';
+    const requested = url.searchParams.get('kind');
+    const kind = requested === 'artwork' || requested === 'all' ? requested : 'page';
     const pages = await listStudioPages(env, { kind, status: url.searchParams.get('status'), query: url.searchParams.get('q') });
     return json({ pages, kind });
   }
@@ -650,7 +713,8 @@ async function handleAdminStudio(request, env, url) {
     const slot = url.searchParams.get('slot') === 'published' ? 'published' : 'draft';
     const page = await readStudioPage(env, previewMatch[1]);
     const doc = slot === 'published' ? (page.publishedDoc || emptyStudioDoc()) : page.draftDoc;
-    const payload = await publicStudioPayload(env, { page, doc }, wantedWorkRefs(url.searchParams.get('want')));
+    const payload = await publicStudioPayload(env, { page, doc },
+      wantedWorkRefs(url.searchParams.get('want')), wantedGroupRefs(url.searchParams.get('wantGroups')));
     return json({ slot, page, payload });
   }
   if (method === 'GET' && path.startsWith('/api/admin/studio/preview/artwork/')) {
@@ -724,6 +788,86 @@ async function handleAdminStudio(request, env, url) {
   throw new HttpError(404, 'Not found');
 }
 
+// Collections and categories (Phase F2). The whole write surface is Owner-side: it organises the catalogue into the
+// named sets the Owner already speaks about, and every write inherits this function's session, Origin and CSRF checks
+// by being mounted inside handleAdmin. Reads answer the panel's questions (how many works, how many of them a visitor
+// can actually see, which groups name this work); a membership write is a whole-set replace, so a reorder cannot half
+// apply. The only public reach of a group is the shelf a studio page connects, and that read goes through the same
+// catalogue gate as every other visitor work. Nothing here changes a price, a money row or a work's own visibility.
+async function handleAdminGroups(request, env, url) {
+  const method = request.method, path = url.pathname;
+  if (method === 'GET' && path === '/api/admin/groups') {
+    const kind = url.searchParams.get('kind');
+    const status = url.searchParams.get('status');
+    const groups = await listGroups(env, {
+      kind: kind === 'collection' || kind === 'category' ? kind : null,
+      status: status === 'draft' || status === 'published' ? status : null,
+      query: url.searchParams.get('q')
+    });
+    return json({ groups, kinds: GROUP_KINDS, statuses: GROUP_STATUSES, maxWorks: GROUP_WORKS_MAX, listMax: GROUP_LIST_MAX });
+  }
+  // The reverse read the products panel annotates itself from, so no work needs a request of its own. `complete: false`
+  // means a line may be shorter than the truth and the panel says so, rather than claiming a work is unfiled.
+  if (method === 'GET' && path === '/api/admin/groups/memberships') {
+    const index = await groupMembershipIndex(env);
+    const product = url.searchParams.get('product');
+    if (product) {
+      return json({ product, ...membershipsFromIndex(index, product), rows: index.rows, groups: index.groups, complete: index.complete });
+    }
+    return json(index);
+  }
+  if (method === 'POST' && path === '/api/admin/groups') {
+    const created = await createGroup(env, await readJson(request));
+    await auditAction(env, 'group.create', 'group', created.group.id);
+    return json(created, 201);
+  }
+  const groupMatch = /^\/api\/admin\/groups\/([A-Za-z0-9_-]{1,80})$/.exec(path);
+  if (groupMatch) {
+    const id = groupMatch[1];
+    if (method === 'GET') return json(await readGroup(env, id));
+    if (method === 'PUT') {
+      const input = await readJson(request);
+      // The membership rows follow a rename for free because they are foreign keys; the one thing that cannot follow is
+      // a slug a studio document already wrote into a collection block. Checked before the write, for the same reason
+      // the product rename is checked: the page loses the shelf silently and the panel that did it is long closed.
+      const wanted = typeof input.slug === 'string' ? input.slug.trim() : '';
+      if (wanted && STUDIO_SLUG_PATTERN.test(wanted)) {
+        const prior = await readGroupSlug(env, id);
+        if (prior !== wanted) assertGroupDetached(await groupReferencesForSlug(env, prior), 'rename');
+      }
+      const group = await updateGroup(env, id, input);
+      await auditAction(env, 'group.update', 'group', id);
+      return json({ group });
+    }
+    if (method === 'DELETE') {
+      // Deleting removes the shelf a page points at, not only its rows.
+      assertGroupDetached(await groupReferencesForSlug(env, await readGroupSlug(env, id)), 'delete');
+      const removed = await deleteGroup(env, id, Number(url.searchParams.get('rev')));
+      await auditAction(env, 'group.delete', 'group', id);
+      return json({ ok: true, group: removed });
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+  const statusMatch = /^\/api\/admin\/groups\/([A-Za-z0-9_-]{1,80})\/status$/.exec(path);
+  if (statusMatch && method === 'POST') {
+    const body = await readJson(request);
+    if (body.confirm !== true) throw new HttpError(400, 'Changing a group status must be confirmed');
+    const group = await setGroupStatus(env, statusMatch[1], body.status, body.rev);
+    // A repeat of the state the group is already in is not a decision, so it is not recorded as one.
+    if (group.changed) {
+      await auditAction(env, group.group.status === 'published' ? 'group.publish' : 'group.unpublish', 'group', group.group.id);
+    }
+    return json({ group: group.group, changed: group.changed });
+  }
+  const worksMatch = /^\/api\/admin\/groups\/([A-Za-z0-9_-]{1,80})\/works$/.exec(path);
+  if (worksMatch && method === 'PUT') {
+    const result = await replaceGroupWorks(env, worksMatch[1], await readJson(request));
+    await auditAction(env, 'group.works', 'group', result.group.id);
+    return json(result);
+  }
+  throw new HttpError(404, 'Not found');
+}
+
 async function handleAdmin(request, env, url, session) {
   const method = request.method, path = url.pathname;
   // The auction control plane lives in its own module. It inherits this function's session, Origin and CSRF checks,
@@ -732,6 +876,15 @@ async function handleAdmin(request, env, url, session) {
   // Order fulfilment inherits this function's session, Origin and CSRF checks the same way the auction control plane
   // does, and answers its own capability question inside the module.
   if (path.startsWith('/api/admin/fulfilment')) return await handleAdminFulfilment(request, env, url);
+  // The media library is Owner-side only and inherits the same session, Origin and CSRF checks. It describes images
+  // and their dependencies; it never accepts file contents, which is the part still waiting on a storage decision.
+  if (path.startsWith('/api/admin/media')) return await handleAdminMedia(request, env, url);
+  // Collections and categories inherit the same session, Origin and CSRF checks, and organise the catalogue only —
+  // they change no price, no money row and no visibility flag of any work.
+  if (path.startsWith('/api/admin/groups')) return await handleAdminGroups(request, env, url);
+  // Customer account administration inherits the same session, Origin and CSRF checks. It reads the account row and
+  // changes only its status, and the whole email address is reachable through one confirmed, audited route.
+  if (path.startsWith('/api/admin/customers')) return await handleAdminCustomers(request, env, url);
   if (method === 'GET' && path === '/api/admin/summary') {
     const [products, entries, paidEntries, paidSum] = await Promise.all([
       env.DB.prepare('SELECT count(*) AS count FROM products WHERE hidden = 0').first(),
@@ -768,6 +921,13 @@ async function handleAdmin(request, env, url, session) {
   const productMatch = path.match(/^\/api\/admin\/products\/([A-Za-z0-9_-]{1,80})$/);
   if (productMatch && method === 'PUT') {
     const body = validateProduct(await readJson(request)); const id = productMatch[1]; const now = Date.now();
+    const before = await env.DB.prepare('SELECT slug FROM products WHERE id = ?').bind(id).first();
+    // A product slug is the only join between a work and the studio pages that name it, so renaming one is a detach.
+    // It is checked before the write, because the public page loses the work in silence and the panel that did it is
+    // closed long before a visitor notices. Renaming the page first, in the studio, is the supported order.
+    if (before && before.slug !== body.slug) {
+      assertWorkDetached(await workReferencesForSlug(env, before.slug), 'rename');
+    }
     const hasTranslation = (language) => Boolean(body.translations && Object.prototype.hasOwnProperty.call(body.translations, language));
     const fa = hasTranslation('fa') ? body.translations.fa : null;
     const en = hasTranslation('en') ? body.translations.en : null;
@@ -801,12 +961,17 @@ async function handleAdmin(request, env, url, session) {
   }
   if (productMatch && method === 'DELETE') {
     const id = productMatch[1];
-    const [entries, testOrders] = await Promise.all([
+    const [entries, testOrders, gone] = await Promise.all([
       env.DB.prepare('SELECT count(*) AS count FROM entries WHERE product_id = ?').bind(id).first(),
-      env.DB.prepare('SELECT count(*) AS count FROM test_payment_orders WHERE product_id = ?').bind(id).first()
+      env.DB.prepare('SELECT count(*) AS count FROM test_payment_orders WHERE product_id = ?').bind(id).first(),
+      env.DB.prepare('SELECT slug FROM products WHERE id = ?').bind(id).first()
     ]);
     if (entries.count) throw new HttpError(409, 'Product has entries. Hide it instead of deleting it.');
     if (testOrders.count) throw new HttpError(409, 'Product has test payment records and cannot be deleted');
+    // The studio guard runs after the two money guards above, which are the harder constraint, and before the delete:
+    // a page that names a work the catalogue no longer has renders that block short by one entry with nothing
+    // recorded anywhere. Hiding is the answer the panel already offers, so the refusal points at it.
+    if (gone) assertWorkDetached(await workReferencesForSlug(env, gone.slug), 'delete');
     let result;
     try {
       result = await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id).run();
@@ -1262,7 +1427,34 @@ async function handleAdmin(request, env, url, session) {
     return response;
   }
   if (method === 'GET' && path === '/api/admin/audit') {
-    const result = await env.DB.prepare('SELECT id, action, entity_type, entity_id, created_at FROM audit_log ORDER BY id DESC LIMIT 200').all(); return json({ events: result.results || [] });
+    // One row past the window from each side, so the report can say «the trail was cut off here» instead of presenting
+    // the newest 200 events as the whole history of the shop. The limit lives with the vocabulary in audit.js.
+    const readWindow = AUDIT_READ_LIMIT + 1;
+    const trailSql = (table) => 'SELECT id, action, entity_type, entity_id, created_at FROM ' + table + ' ORDER BY id DESC LIMIT ?';
+    const panel = await env.DB.prepare(trailSql('audit_log')).bind(readWindow).all();
+    const merged = (panel.results || []).map((row) => Object.assign({ source: 'panel' }, row));
+    // The account-side trail is the other half of the same history: migration 0007 gave the customer surface its own
+    // table and its own allowlisted vocabulary, and an Owner who cannot see it reads a half trail as a whole one. Two
+    // tables, one report, and a source on every row so the two are never confused for each other. Its absence is a
+    // fact about this database, not an empty history, and it must not fail the read the Owner came for.
+    let accountAvailable = true;
+    let accountReason = null;
+    try {
+      const account = await env.DB.prepare(trailSql('customer_audit_logs')).bind(readWindow).all();
+      (account.results || []).forEach((row) => merged.push(Object.assign({ source: 'account' }, row)));
+    } catch (error) {
+      accountAvailable = false;
+      accountReason = String(error && error.message ? error.message : error).slice(0, 160);
+    }
+    merged.sort((a, b) => (b.created_at - a.created_at) || (b.id - a.id));
+    const truncated = merged.length > AUDIT_READ_LIMIT;
+    return json({
+      events: truncated ? merged.slice(0, AUDIT_READ_LIMIT) : merged,
+      limit: AUDIT_READ_LIMIT,
+      truncated,
+      accountAvailable,
+      accountReason
+    });
   }
   return null;
 }
@@ -1510,11 +1702,12 @@ async function handleApi(request, env) {
   return response || json({ error: 'Not found' }, 404);
 }
 
-// Whether a Terms document is public right now: the site must be open and the owner must have published a version.
-// Checking the mode first also means a closed site never queries terms_versions, so a hidden document is indistinguishable
-// from a database without migration 0012.
+// Whether a Terms document is public right now: the owner must have published a version. The shop gate deliberately
+// no longer participates. A customer has to be able to read the rules they are asked to accept before the storefront
+// opens, and a legal page that answers 404 until the catalogue is trading was a defect, not a protection. What stays
+// protected is the thing the mode gate was never actually guarding: the shipped draft file, which quotes the owner's
+// contact details, is reachable from no public path at all, published or not.
 async function publicTermsVersion(env) {
-  if (catalogClosed(await readSiteMode(env))) return null;
   return currentTermsVersion(env);
 }
 
@@ -1574,11 +1767,10 @@ async function serveAssets(request, env) {
     return response;
   }
   // Public legal documents, Worker-hosted for the same reason /account/ is: they belong to the durable service, not
-  // to the static Pages bundle. Two independent switches decide whether any Terms surface is public: the managed
-  // site mode, and the owner's publication record in terms_versions. A file inside the bundle is neither switch, so a
-  // deploy can never publish legal text, and while the shop is closed the document is unreachable — which matters
-  // because the legal copy carries the owner's identity and contact details. Both switches answer the same controlled
-  // 404, so probing the path reveals nothing about which one is down or whether a version exists.
+  // to the static Pages bundle. One switch decides whether any Terms surface is public: the owner's publication
+  // record in terms_versions. A file inside the bundle is not that switch, so a deploy can never publish legal text,
+  // and the site mode is not it either, so the rules stay readable while the shop is closed. Both states answer the
+  // same controlled 404, so probing the path reveals nothing about whether a version exists.
   if (path === '/terms' || path === '/terms/' || path.startsWith('/terms/')) {
     const current = await publicTermsVersion(env);
     if (!current) return json({ error: 'Not found' }, 404, { 'X-Robots-Tag': 'noindex, nofollow' });

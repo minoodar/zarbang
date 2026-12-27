@@ -100,8 +100,8 @@ const saveDraft = (env, body, session, origin = root) =>
 const publish = (env, session, body = { confirm: true }) => call('/api/admin/terms/publish', env, { method: 'POST', body, session });
 const consents = (env, session, origin = root) => call('/api/admin/terms/consents', env, { session, origin });
 const termsDocument = (env) => call('/terms/', env);
-// The public Terms page answers only while the site is open, so a test that looks at the served document opens it
-// first. Publishing and the admin surfaces never consult the mode, which the mode tests assert separately.
+// Publishing is the only switch the public Terms page consults, so a test that looks at the served document does not
+// need to open the shop. The admin surfaces never consult the mode either, which the mode tests assert separately.
 const openSite = (env, session) =>
   call('/api/admin/site-mode', env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
 
@@ -213,14 +213,18 @@ test('publishing copies the stored draft into a new immutable version and keeps 
     assert.equal(first.payload.enSha256, await hashTermsText(EN));
     assert.equal(versionRows(db).length, 1);
 
-    // A published row is not yet a public page: while the shop is closed nothing of the published text is reachable.
-    const hidden = await termsDocument(env);
-    assert.equal(hidden.status, 404, 'a published version is not public while the site is closed');
-    assert.equal(hidden.text.includes('English body of the first published version.'), false);
+    // A published row is already a public page: the shop being closed withholds the catalogue, not the rules a
+    // customer is asked to accept, so the text is reachable before the site opens.
+    const publishedWhileClosed = await termsDocument(env);
+    assert.equal(publishedWhileClosed.status, 200, 'a published version is readable while the site is closed');
+    assert.ok(publishedWhileClosed.text.includes('English body of the first published version.'),
+      'and it is served from terms_versions, not from the bundle');
     await openSite(env, session);
-    // The published page now comes from the database, not from the bundle.
+    // The published page still comes from the database, and nothing about the mode changes it.
     const doc = await termsDocument(env);
     assert.equal(doc.status, 200);
+    assert.equal(doc.text.includes('English body of the first published version.'), true,
+      'the same document survives the shop opening');
     assert.match(doc.headers.get('Content-Type'), /text\/html/);
     assert.equal(doc.headers.get('Cache-Control'), 'no-store');
     assert.equal(doc.headers.get('X-Robots-Tag'), 'noindex, follow',
@@ -603,4 +607,64 @@ test('the admin panel wires the terms tab without disturbing the pinned surfaces
     'the terms rendering must build DOM nodes, not HTML strings');
   assert.ok(css.includes('#panel-terms'), 'the terms panel has its own styles');
   assert.ok(termsCss.includes('.version-banner') && termsCss.includes('.version-flag'));
+});
+
+// The public Terms surface is a document, not a status announcement. Nothing a visitor or a signing-up customer reads
+// may call the wording a draft, the page has to answer without a session while the shop is still closed, and the
+// internal version state that consent records depend on must survive the copy being cleaned up.
+test('the published Terms page answers an anonymous visitor on a closed site and carries no draft wording', async () => {
+  const { env, db } = createEnv();
+  const session = await adminSession(env);
+  try {
+    await seedDraft(env, db);
+    const published = await publish(env, session);
+    assert.equal(published.status, 200);
+
+    const response = await termsDocument(env);
+    assert.equal(response.status, 200, 'the rules stay readable while the storefront is closed');
+    assert.equal(response.headers.get('Set-Cookie'), null, 'reading the legal page neither needs nor starts a session');
+    assert.equal(response.headers.get('Location'), null, 'and it is served in place, not bounced to a login');
+
+    const html = response.text;
+    for (const wording of ['DRAFT', 'draft-banner', 'draft-flag', 'پیش‌نویس']) {
+      assert.equal(html.includes(wording), false, 'the served document never shows ' + wording);
+    }
+    assert.match(html, /<span class="version-flag"[^>]*>PUBLISHED<\/span>/, 'it states the real internal state instead');
+    assert.ok(html.includes(published.payload.version), 'and names the exact version a customer will accept');
+    assert.match(html, /^<!doctype html>\n<html lang="fa" dir="rtl">/, 'the document opens in the language it shows first');
+    assert.match(html, /id="tab-fa"[^>]*aria-selected="true"/, 'with the Persian tab selected');
+    // The shell is Persian and the English panel is opted out of it explicitly. A rendering that only inherits a
+    // direction silently flips when the shell language changes, which is how the English text ended up right-aligned.
+    assert.match(html, /id="panel-en"[^>]*lang="en"[^>]*dir="ltr"[^>]*hidden/, 'the English panel declares its own direction');
+    assert.match(html, /<h1 lang="en" dir="ltr">Terms of Service<\/h1>/, 'and so does every English-only heading and banner');
+    assert.equal((html.match(/<h1 lang="en" dir="ltr">/g) || []).length, 1);
+    assert.match(html, /id="panel-en"[^>]*hidden/, 'and the English panel present but hidden until chosen');
+    assert.match(html, /id="panel-fa"/, 'both panels ship in the same document, so no second request is needed');
+    assert.equal(/<script(?![^>]*src=)/.test(html), false, 'and no inline script comes with it');
+  } finally { db.close(); }
+});
+
+// The draft qualifier lived in six user-facing places across two locales and a Pages mirror. A label is the only
+// thing that was wrong there, so this pins the copy itself rather than trusting the render test above.
+test('no user-facing copy labels the Terms link a draft, in either locale or in the mirror', async () => {
+  const surfaces = {
+    'root i18n': await readFile(new URL('../i18n.js', import.meta.url), 'utf8'),
+    'docs i18n mirror': await readFile(new URL('../docs/i18n.js', import.meta.url), 'utf8'),
+    'public page': await readFile(new URL('../index.html', import.meta.url), 'utf8'),
+    'notice page': await readFile(new URL('../coming-soon.html', import.meta.url), 'utf8'),
+    'notice mirror': await readFile(new URL('../docs/coming-soon.html', import.meta.url), 'utf8'),
+    'account i18n': await readFile(new URL('../worker/_public/account/i18n.js', import.meta.url), 'utf8'),
+    'register screen': await readFile(new URL('../worker/_public/account/auth.html', import.meta.url), 'utf8')
+  };
+  for (const [name, text] of Object.entries(surfaces)) {
+    assert.equal(/(Terms|قوانین)[^<\n]{0,30}(draft|پیش‌نویس)/i.test(text), false,
+      name + ' must not label the Terms link a draft');
+  }
+  const publicLabels = [...surfaces['root i18n'].matchAll(/'(?:terms\.link|footer\.terms)': '([^']+)'/g)].map((m) => m[1]);
+  assert.equal(publicLabels.length, 4, 'two locales for the notice link and the footer link');
+  assert.deepEqual([...new Set(publicLabels)].sort(), ['Terms of Service', 'قوانین و شرایط'],
+    'the public link names the document and nothing else');
+  const consentLabels = [...surfaces['account i18n'].matchAll(/'auth\.register\.termsLink': '([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(consentLabels.sort(), ['Terms and Conditions', 'قوانین و شرایط'],
+    'and the consent checkbox names the same document it links to');
 });

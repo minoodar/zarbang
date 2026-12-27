@@ -53,7 +53,7 @@
 #panel-orders .filters label,#panel-entries .filters label{min-width:138px}
 #panel-orders .filters input,#panel-orders .filters select,#panel-entries .filters select{margin:0;padding:8px 11px}
 #panel-orders .filters input{width:250px;max-width:100%}
-#panel-products .table-wrap,#panel-entries .table-wrap,#panel-orders .table-wrap{scrollbar-color:#414957 #171b22;scrollbar-width:thin}
+#panel-products .table-wrap,#panel-entries .table-wrap,#panel-orders .table-wrap,#panel-customers .table-wrap{scrollbar-color:#414957 #171b22;scrollbar-width:thin}
 #panel-products table{min-width:750px}
 #panel-entries table{min-width:760px}
 #panel-orders table{min-width:930px}
@@ -81,6 +81,9 @@
 #panel-products .status-pill.listed-status:before{background:var(--green)}
 #panel-products .product-slug{display:block;margin-block-start:3px;color:#687180;font-size:9px;letter-spacing:.02em;overflow-wrap:anywhere}
 #panel-products .product-window{display:block;margin-block-start:4px;font-size:9.5px;line-height:1.7}
+#panel-products .product-studio-usage{display:block;margin-block-start:3px;color:#7d8697;font-size:9px;letter-spacing:.02em;overflow-wrap:anywhere}
+#panel-products .product-group-usage{display:block;margin-block-start:2px;color:#8a7f66;font-size:9px;letter-spacing:.02em;overflow-wrap:anywhere}
+#panel-products .product-lang-usage{display:block;margin-block-start:2px;color:#7f8895;font-size:9px;letter-spacing:.02em;overflow-wrap:anywhere}
 #panel-products .filters{align-items:flex-end;flex-wrap:wrap;gap:9px}
 #panel-products .filters label{display:flex;flex-direction:column;gap:5px;min-width:118px;color:#98a1ae;font-size:9.5px}
 #panel-products .filters select{margin:0;min-height:38px;padding:8px 11px;border-color:#343d4a;border-radius:10px;background:#11151b;color:var(--text);font-size:11px}
@@ -91,6 +94,7 @@
 #panel-products .detail-list{display:grid;grid-template-columns:170px minmax(0,1fr);gap:1px;margin:6px 0 0;border:1px solid rgba(52,60,72,.62);border-radius:11px;background:rgba(52,60,72,.62);overflow:hidden}
 #panel-products .detail-list dt{padding:9px 12px;background:#171b22;color:#929aa8;font-size:10.5px}
 #panel-products .detail-list dd{margin:0;padding:9px 12px;background:#141821;color:#d7dbe2;font-size:11px;line-height:1.85;overflow-wrap:anywhere}
+#panel-products .preview-switches{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start}
 #panel-products .device-switch{display:flex;gap:5px;flex-wrap:wrap;margin-block:2px 0}
 #panel-products .device-switch .button.is-active{border-color:#5a4f86;background:#211f2d;color:#ded2ff}
 #panel-products .toolbar-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}
@@ -350,6 +354,8 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 #panel-auction .auction-state-pill.open{border-color:#284535;background:#1b2b22;color:#9cdbb8}
 #panel-auction .auction-state-pill.decision{border-color:#4a4028;background:rgba(74,64,40,.24);color:#e4ca8f}
 #panel-auction .auction-state-pill.settled{border-color:#39414c;background:rgba(57,65,76,.25);color:#b3bdca}
+#panel-auction .auction-state-pill.failed{border-color:#56363a;background:rgba(86,54,58,.22);color:#e59c9c}
+#panel-auction .row-actions input{width:132px;min-height:26px;padding:4px 7px;border:1px solid #343b47;border-radius:6px;background:#11151b;color:#e5e8ed;font-size:10px}
 #panel-auction .auction-discount{margin-block-start:14px;padding:12px 13px;border:1px dashed #353d4a;border-radius:11px;background:rgba(17,21,27,.45)}
 #panel-auction .auction-discount legend{padding-inline:6px;color:#b9c0ca;font-size:10.5px;font-weight:600}
 #panel-auction .auction-result{margin-block-start:14px;display:grid;gap:11px}
@@ -395,6 +401,11 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 #panel-fulfilment .fulfilment-facts dt{color:#7f8895;font-size:9.5px}
 #panel-fulfilment .fulfilment-facts dd{margin:2px 0 0;color:#d2d7de;font-size:11px;overflow-wrap:anywhere}
 #panel-fulfilment .fulfilment-facts dd code{direction:ltr;font-family:monospace;font-size:10.5px;color:#c3b5f4}
+/* A jump sits on the same line as the identifier it follows, and takes the gold the account badge uses: it is the one
+   control in the card that leaves the panel, so it should not read like the muted text beside it. It is set a step
+   above the 9.5px the card's static labels use, because it is the only one of them a Owner has to aim at. */
+#panel-fulfilment .fulfilment-jump{display:inline-block;margin-inline-start:8px;padding:3px 8px;border:1px solid var(--line-soft);border-radius:7px;background:#161a21;color:#cbb98d;font-size:10px;line-height:1.6;cursor:pointer}
+#panel-fulfilment .fulfilment-jump:hover{border-color:#cbb98d;color:#e4d5ae}
 #panel-fulfilment h3{margin:18px 0 10px;font-size:12px;font-weight:500;color:#c5cad2}
 #panel-fulfilment .fulfilment-actions{display:grid;gap:10px;padding:13px;border:1px solid var(--line-soft);border-radius:11px;background:#14181f}
 #panel-fulfilment .fulfilment-actions .row-actions{flex-wrap:wrap;gap:7px;margin-block-start:2px}
@@ -435,6 +446,7 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 #panel-studio-pages .studio-pill.is-ready{border-color:#4a4028;background:#221d14;color:#e0c98e}
 #panel-studio-pages .studio-pill.is-published{border-color:#2f4a3a;background:#16211b;color:#96c9a8}
 #panel-studio-pages .studio-pill.is-disabled{border-color:#4c3137;background:#211718;color:#e0a1a1}
+#panel-studio-pages .studio-pill.studio-kind{margin-inline-start:4px;border-color:#4a4028;background:transparent;color:var(--gold)}
 #panel-studio-pages .studio-meta-card{padding:16px 18px}
 #panel-studio-pages .studio-meta-card h3{margin:18px 0 10px;font-size:12px;font-weight:500;color:#c5cad2}
 #panel-studio-pages .studio-meta-card .form-grid label{display:grid;gap:5px;font-size:10.5px;color:#98a1ae}
@@ -483,6 +495,10 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 #panel-studio .inspector-field>label{display:grid;gap:5px;font-size:10px;color:#98a1ae}
 #panel-studio .inspector-field>label input,#panel-studio .inspector-field>label textarea{width:100%;min-width:0;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:#12161c;color:var(--text);font-size:11px}
 #panel-studio .inspector-caption{display:block;margin-block-end:6px;color:#98a1ae;font-size:10px}
+#panel-studio .studio-lang-name{display:block;color:#7f8895;font-size:9px;letter-spacing:.02em;unicode-bidi:isolate}
+#panel-studio .studio-lang+.studio-lang{margin-block-start:2px;padding-block-start:7px;border-block-start:1px solid var(--line-soft)}
+#panel-studio .studio-lang-missing{display:block;margin-block-start:1px;color:#8a7d55;font-size:9px;line-height:1.7;overflow-wrap:anywhere}
+#panel-studio .block-lang-note{display:block;color:#8a7d55;font-size:9px;letter-spacing:.02em;overflow-wrap:anywhere}
 #panel-studio .inspector-choices{display:grid;gap:6px}
 #panel-studio .inspector-choices.is-plates{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 #panel-studio .choice-option{display:block;cursor:pointer}
@@ -513,6 +529,9 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 #panel-studio .work-fallback textarea{width:100%;min-width:0;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:#12161c;color:var(--text);font-size:11px}
 #panel-studio .device-switch{display:flex;gap:5px;flex-wrap:wrap}
 #panel-studio .device-switch .button.is-active{border-color:#5a4f86;background:#211f2d;color:#ded2ff}
+#panel-studio .preview-switches{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start}
+#panel-studio .studio-lang-summary{margin:0;color:#7f8895;font-size:9.5px;line-height:1.7;overflow-wrap:anywhere}
+#panel-studio .studio-lang-summary.is-incomplete{color:#b39a5e}
 /* The framed document is a Persian RTL page, so the shell's inline start has to be its right edge: that is the reading
    start. With an ltr shell a 1180px desktop canvas inside a narrower panel opened on the tail of every line and the
    owner had to hunt the scrollbar to find the heading. */
@@ -543,3 +562,147 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 #panel-studio-pages td{vertical-align:middle}
 #panel-studio-pages .filters input{min-width:0;width:100%}
 @media(max-width:700px){#panel-studio-pages .heading-actions{justify-content:flex-start}#panel-studio .heading-actions{justify-content:flex-start}}
+/* Phase E4: the media library. The sheet never draws a picture, because there is nothing to draw yet: it styles a
+   placeholder that says so, the file facts, and the dependency and attachment lists. */
+#panel-media .settings-grid>*{min-width:0}
+#panel-media .mode-status{margin:0 0 12px;color:#a8b3c2;font-size:10.5px;line-height:1.85}
+#panel-media #media-status.is-error,#panel-media #media-detail-status.is-error,#panel-media #media-attach-status.is-error{color:#f1a5a5}
+#panel-media .info-callout{margin-block-end:14px}
+#panel-media .info-callout p{font-size:11px;line-height:1.8}
+#panel-media .filters{align-items:flex-end;flex-wrap:wrap;gap:9px;margin-block-end:12px}
+#panel-media .filters label{display:flex;flex-direction:column;gap:5px;min-width:132px;color:#98a1ae;font-size:9.5px}
+#panel-media .filters input,#panel-media .filters select{margin:0;min-height:38px;padding:8px 11px;border:1px solid #343d4a;border-radius:10px;background:#11151b;color:var(--text);font-size:11px}
+#panel-media .ops-table{min-width:660px}
+#panel-media .ops-table th,#panel-media .ops-table td{text-align:start;white-space:normal}
+#panel-media .ops-table td strong{display:block;font-weight:500;font-size:11px;color:#dfe3e9}
+#panel-media .ops-table td small{display:block;margin-block-start:3px;color:#77808d;font-size:9px;line-height:1.7}
+#panel-media .ops-table tr.is-selected td{background:rgba(126,111,208,.09)}
+#panel-media .media-digest,#panel-media .media-dims{direction:ltr;font-family:monospace}
+#panel-media .media-preview{display:grid;gap:7px;padding:15px 16px;margin-block:4px 16px;border:1px solid #343b47;border-radius:12px;background:#12151b}
+#panel-media .media-preview.is-unavailable{border-style:dashed;border-color:#423a4a}
+#panel-media .media-preview-ratio{margin:0;direction:ltr;font-size:19px;font-weight:500;letter-spacing:.01em;color:#c3b5f4}
+#panel-media .media-preview-note{margin:0;color:#8b94a1;font-size:10px;line-height:1.9;overflow-wrap:anywhere}
+#panel-media .media-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;margin:0 0 6px}
+#panel-media .media-facts>div{min-width:0}
+#panel-media .media-facts dt{color:#7f8895;font-size:9.5px}
+#panel-media .media-facts dd{margin:2px 0 0;color:#d2d7de;font-size:11px;overflow-wrap:anywhere}
+#panel-media .media-facts dd code{direction:ltr;font-family:monospace;font-size:10.5px;color:#c3b5f4}
+#panel-media h3{margin:18px 0 10px;font-size:12px;font-weight:500;color:#c5cad2}
+#panel-media form>label,#panel-media .form-grid label,#panel-media>#settings-grid label{margin-block-end:12px}
+#panel-media textarea{min-height:62px;resize:vertical;line-height:1.9;direction:rtl}
+#panel-media .media-note{margin:10px 0 0;color:#77808d;font-size:9.5px;line-height:1.9}
+#panel-media .media-deps{display:grid;gap:7px;margin:0;padding:0;list-style:none}
+#panel-media .media-deps li{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;padding:9px 11px;border:1px solid var(--line-soft);border-radius:9px;background:#161a21}
+#panel-media .media-deps strong{font-weight:500;font-size:11px;color:#c9cdd4}
+#panel-media .media-deps span{color:#8b94a1;font-size:9.5px}
+#panel-media .media-deps code{margin-inline-start:auto;direction:ltr;font-family:monospace;font-size:9.5px;color:#7f8895}
+#panel-media .media-gallery{display:grid;gap:7px;margin:0 0 10px;padding:0;list-style:none}
+#panel-media .media-gallery li{display:flex;flex-wrap:wrap;align-items:center;gap:9px;padding:9px 11px;border:1px solid var(--line-soft);border-radius:9px;background:#161a21}
+#panel-media .media-gallery strong{flex:1;min-width:120px;font-weight:500;font-size:11px;color:#c9cdd4}
+#panel-media .media-gallery span{color:#77808d;font-size:9.5px}
+#panel-media .row-actions{flex-wrap:wrap;gap:6px}
+#panel-media .media-deps+.row-actions,#panel-media .form-actions{margin-block-start:12px}
+@media(max-width:760px){#panel-media .media-facts{grid-template-columns:minmax(0,1fr)}#panel-media .filters label{flex:1 1 145px;min-width:0}#panel-media .filters input,#panel-media .filters select{width:100%}}
+/* Phase F2: collections and categories. One table, two kinds, and the panel says which kind it is showing. The only
+   picture it can draw is the artwork plate the catalogue already uses, because a group owns no bytes of its own. */
+#panel-groups .settings-grid>*{min-width:0}
+#panel-groups .group-layout{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+#panel-groups .mode-status{margin:0 0 12px;color:#a8b3c2;font-size:10.5px;line-height:1.85}
+#panel-groups #group-status.is-error,#panel-groups #group-edit-status.is-error{color:#f1a5a5}
+#panel-groups .info-callout{margin-block-end:14px}
+#panel-groups .info-callout p{font-size:11px;line-height:1.8}
+#panel-groups .filters{align-items:flex-end;flex-wrap:wrap;gap:9px;margin-block-end:12px}
+#panel-groups .filters label{display:flex;flex-direction:column;gap:5px;min-width:132px;color:#98a1ae;font-size:9.5px}
+#panel-groups .filters input,#panel-groups .filters select{margin:0;min-height:38px;padding:8px 11px;border:1px solid #343d4a;border-radius:10px;background:#11151b;color:var(--text);font-size:11px}
+#panel-groups .ops-table{min-width:680px}
+#panel-groups .ops-table th,#panel-groups .ops-table td{text-align:start;white-space:normal}
+#panel-groups .ops-table td strong{display:block;font-weight:500;font-size:11px;color:#dfe3e9}
+#panel-groups .ops-table td small{display:block;margin-block-start:3px;color:#77808d;font-size:9px;line-height:1.7}
+#panel-groups .ops-table tr.is-selected td{background:rgba(216,184,120,.08)}
+#panel-groups .group-slug{direction:ltr;font-family:monospace;font-size:9.5px}
+#panel-groups .group-studio-usage{display:block;margin-block-start:3px;color:#7d8697;font-size:9px;letter-spacing:.02em;overflow-wrap:anywhere}
+#panel-groups .group-kind{display:inline-block;margin-inline-end:6px;padding:2px 7px;border:1px solid var(--line-soft);border-radius:999px;color:#9aa4b1;font-size:9px}
+#panel-groups .group-kind.is-collection{border-color:#4a4230;color:#d8b878}
+#panel-groups .group-counts{direction:ltr;font-family:monospace;font-size:10px;color:#9aa4b1}
+#panel-groups h3{margin:18px 0 10px;font-size:12px;font-weight:500;color:#c5cad2}
+#panel-groups form>label,#panel-groups .group-picker label{display:flex;flex-direction:column;gap:5px;margin-block-end:12px;color:#98a1ae;font-size:9.5px}
+#panel-groups input,#panel-groups select,#panel-groups textarea{margin:0;min-height:38px;padding:8px 11px;border:1px solid #343d4a;border-radius:10px;background:#11151b;color:var(--text);font-size:11px;font-family:inherit}
+#panel-groups textarea{min-height:56px;resize:vertical;line-height:1.9}
+#panel-groups .group-note{margin:10px 0 0;color:#77808d;font-size:9.5px;line-height:1.9;overflow-wrap:anywhere}
+#panel-groups .group-picker{display:flex;flex-wrap:wrap;align-items:flex-end;gap:9px;margin-block-end:12px}
+#panel-groups .group-picker label{flex:1 1 220px;min-width:0;margin-block-end:0}
+#panel-groups .group-picker select{width:100%}
+#panel-groups .group-works{display:grid;gap:7px;margin:0 0 10px;padding:0;list-style:none;counter-reset:group-work}
+#panel-groups .group-works li{display:flex;flex-wrap:wrap;align-items:center;gap:9px;padding:9px 11px;border:1px solid var(--line-soft);border-radius:9px;background:#161a21}
+#panel-groups .group-works li::before{counter-increment:group-work;content:counter(group-work);min-width:20px;color:#7f8895;font-size:10px;font-family:monospace}
+#panel-groups .group-works strong{flex:1;min-width:120px;font-weight:500;font-size:11px;color:#c9cdd4}
+#panel-groups .group-works span{color:#77808d;font-size:9.5px}
+#panel-groups .group-work-slug{direction:ltr;font-family:monospace;font-size:9.5px;color:#8b94a1}
+#panel-groups .row-actions{flex-wrap:wrap;gap:6px}
+#panel-groups .form-actions{margin-block-start:12px}
+@media(max-width:760px){#panel-groups .group-layout{grid-template-columns:minmax(0,1fr)}#panel-groups .filters label{flex:1 1 145px;min-width:0}#panel-groups .filters input,#panel-groups .filters select{width:100%}#panel-groups .ops-table{min-width:560px}}
+
+/* Phase F4: the customer account panel. One table of masked rows and one card; nothing here repeats a fulfilment or
+   auction style, only the account-specific shapes — the mask, the unverified-but-active flag, and the single slot that
+   ever holds a whole address. */
+/* Two facts decide this block. The card is a sibling of the list inside the shared two-column grid, and while it is
+   hidden that grid still reserves its second track, which left the seven-column list about 410px wide at a 1280px
+   viewport with the details button off-screen. auto-fit answers both halves: an empty track collapses and the list takes
+   the whole row, and a row too narrow for two 420px tracks becomes one column without another breakpoint. */
+#panel-customers .settings-grid{grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}
+#panel-customers .settings-grid>*{min-width:0}
+/* The base table sizes cells with nowrap, so the masked address — one long unspaced run — set the table's minimum width
+   and pushed the actions column out of view. Wrapping is allowed and the mask may break anywhere instead. */
+#panel-customers .ops-table{min-width:600px}
+#panel-customers .ops-table th,#panel-customers .ops-table td{text-align:start;white-space:normal;padding:11px 10px}
+#panel-customers .ops-table td:first-child,#panel-customers .ops-table td:nth-child(6){overflow-wrap:anywhere}
+#panel-customers .ops-table td:last-child{text-align:center}
+#panel-customers .customer-mask{direction:ltr;color:#c9cdd4;font-family:monospace;font-size:10px;overflow-wrap:anywhere}
+#panel-customers .status-pill.customer-active{border-color:#284535;color:#9cdbb8;background:#1b2b22}
+#panel-customers .status-pill.customer-active:before{background:#8bd6b0}
+#panel-customers .status-pill.customer-pending{border-color:#4a4028;color:#e4ca8f}
+#panel-customers .status-pill.customer-pending:before{background:#e0c98e}
+#panel-customers .status-pill.customer-suspended{border-color:#56363a;color:#e59c9c}
+#panel-customers .status-pill.customer-suspended:before{background:#e0918f}
+#panel-customers .customer-drift{display:block;margin-block-start:4px;color:#e0c98e;font-size:9px}
+#panel-customers .customer-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;margin:14px 0 12px}
+#panel-customers .customer-facts>div{min-width:0}
+#panel-customers .customer-facts dt{color:#7f8895;font-size:9.5px}
+#panel-customers .customer-facts dd{margin:2px 0 0;color:#d2d7de;font-size:11px;overflow-wrap:anywhere}
+#panel-customers .customer-facts dd code{direction:ltr;font-family:monospace;font-size:10.5px;color:#c3b5f4}
+#panel-customers .customer-lines{display:grid;gap:7px;margin:0 0 14px;padding:0;list-style:none}
+#panel-customers .customer-lines li{padding:9px 11px;border:1px solid var(--line-soft);border-radius:9px;background:#161a21;color:#c9cdd4;font-size:10.5px;overflow-wrap:anywhere}
+#panel-customers .customer-lines:empty:after{content:"موردی ثبت نشده است";display:block;color:#77808d;font-size:10px}
+#panel-customers .customer-note{margin:0 0 12px;color:#8b94a1;font-size:10px}
+#panel-customers .customer-email{margin:12px 0 0;padding:9px 11px;border:1px dashed #4a4257;border-radius:9px;background:#191722;color:#d8cfa8;font-family:monospace;font-size:11px;overflow-wrap:anywhere}
+#panel-customers .form-actions{flex-wrap:wrap;gap:7px;margin-block-start:4px}
+#panel-customers .security-hint{margin-block-start:14px}
+#panel-customers #customer-status.is-error,#panel-customers #customer-card-status.is-error,#panel-customers #customer-empty-title.is-error{color:#f1a5a5}
+@media(max-width:760px){#panel-customers .settings-grid{grid-template-columns:minmax(0,1fr)}#panel-customers .customer-facts{grid-template-columns:minmax(0,1fr)}#panel-customers .filters label{flex:1 1 150px;min-width:0}#panel-customers .filters input,#panel-customers .filters select{min-width:0;width:100%}}
+/* Phase F5: the activity report. One read-only card, so the only shapes here are the tally lines and the two marks that
+   distinguish a Persian label from the raw event name it was drawn from. */
+#panel-reports .settings-grid{grid-template-columns:minmax(0,1fr)}
+#panel-reports .settings-grid>*{min-width:0}
+#panel-reports .filters{align-items:flex-end;flex-wrap:wrap;gap:9px;margin-block-end:6px}
+#panel-reports .filters label{display:flex;flex-direction:column;gap:5px;min-width:150px;color:#98a1ae;font-size:9.5px}
+#panel-reports .filters input,#panel-reports .filters select{margin:0;min-height:38px;padding:8px 11px;border:1px solid #343d4a;border-radius:10px;background:#11151b;color:var(--text);font-size:11px}
+#panel-reports h3{margin:16px 0 10px;font-size:12px;font-weight:500;color:#c5cad2}
+#panel-reports .report-tally{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:7px;margin:0 0 16px;padding:0;list-style:none}
+#panel-reports .report-tally li{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;padding:9px 11px;border:1px solid var(--line-soft);border-radius:9px;background:#161a21}
+#panel-reports .report-tally strong{flex:1;min-width:110px;font-weight:500;font-size:11px;color:#c9cdd4}
+#panel-reports .report-tally span{color:#9aa4b1;font-size:10px;font-variant-numeric:tabular-nums}
+#panel-reports .report-tally code,#panel-reports .report-action,#panel-reports td code{direction:ltr;font-family:monospace;font-size:9.5px;color:#8b94a1}
+#panel-reports .report-tally:empty:after{content:"رخدادی برای شمارش نیست";display:block;color:#77808d;font-size:10px}
+#panel-reports .ops-table{min-width:560px}
+#panel-reports .ops-table th,#panel-reports .ops-table td{text-align:start;white-space:normal;padding:11px 10px}
+#panel-reports .ops-table td strong{display:block;font-weight:500;font-size:11px;color:#dfe3e9}
+#panel-reports .ops-table td code{display:block;margin-block-start:3px;overflow-wrap:anywhere}
+#panel-reports .ops-table td small{display:block;margin-block-start:3px;color:#77808d;font-size:9px;line-height:1.7}
+/* The account-side badge is the one mark that changes what a row means — an act the Owner did and an act the account
+   holder did share a subject area — so it gets its own colour rather than sitting grey with the subject line. */
+#panel-reports .ops-table td small.report-source{color:#cbb98d}
+#panel-reports .report-unknown{display:block;margin-block-start:3px;color:#e0c98e;font-size:9px;line-height:1.8}
+#panel-reports .mode-status{margin:0 0 12px;color:#a8b3c2;font-size:10.5px;line-height:1.85}
+#panel-reports #report-status.is-error,#panel-reports #report-empty-title.is-error{color:#f1a5a5}
+#panel-reports .security-hint{margin-block-start:14px}
+@media(max-width:760px){#panel-reports .filters label{flex:1 1 150px;min-width:0}#panel-reports .filters input,#panel-reports .filters select{min-width:0;width:100%}#panel-reports .report-tally{grid-template-columns:minmax(0,1fr)}}

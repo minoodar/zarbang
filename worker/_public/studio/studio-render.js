@@ -6,9 +6,12 @@
    1. Text only. Every value from a stored document reaches the page through textContent or setAttribute on an
       allowlisted attribute. No innerHTML, no insertAdjacentHTML, no outerHTML, no document.write, no eval, no
       new Function — nothing a stored document can turn into script.
-   2. Links only from the studio contract. An href is set only after it passes the same shape test the API applied on
+   2. Both languages, one page. Block copy arrives as a {fa, en} pair and this file chooses the side the reader's
+      language needs, falling back to the other when a field is untranslated. Which side is served is a rendering
+      decision, so a stored document holds no language switch and the API never has to know who is asking.
+   3. Links only from the studio contract. An href is set only after it passes the same shape test the API applied on
       write (a Zarbang route or an absolute https URL), and every external link gets rel="noopener noreferrer".
-   3. Artwork is a key, never a URL. The three shipped plates are CSS classes on a canvas-free ornament node; a
+   4. Artwork is a key, never a URL. The three shipped plates are CSS classes on a canvas-free ornament node; a
       document cannot name an image file or an origin.
    Dependency-free and CSP-clean: this file writes no inline style, so it works under style-src 'self'. */
 (function (root) {
@@ -18,6 +21,9 @@
   var BLOCK_TYPES = ['hero', 'heading', 'text', 'image', 'gallery', 'collection', 'featured', 'cta', 'spacer', 'footer'];
   var INTERNAL_PREFIXES = ['/', '/gallery/', '/artwork/', '/terms/', '/login/', '/account/'];
   var PROTECTED_PATHS = ['/admin', '/api', '/studio', '/cdn-cgi', '/.well-known'];
+  // The ceiling the server caps a connected shelf to, and the block limit an unnamed gallery falls back to.
+  var WORK_CEILING = 12;
+  var GROUP_SLUG = /^[a-z0-9][a-z0-9-]{0,79}$/;
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -29,8 +35,8 @@
   // A text field carries the property name it came from, and an id when the block points at it with aria-labelledby.
   // Two consumers need this: a public reader gets a label that resolves to a real element, and the studio preview knows
   // exactly which property a double-click edits — so the edit target is a name from the schema, never a guess at markup.
-  function field(tag, className, block, name, id) {
-    var node = el(tag, className, textOf(block, name));
+  function field(tag, className, block, name, ctx, id) {
+    var node = el(tag, className, textOf(block, name, ctx.lang));
     node.setAttribute('data-field', name);
     if (id) node.id = id;
     return node;
@@ -43,9 +49,16 @@
     return raw === undefined || raw === null ? '' : raw;
   }
 
-  function textOf(block, name) {
+  // Block copy is stored as one pair of languages, so the renderer — not the writer — decides which side a visitor
+  // reads. An empty side falls back to the other language rather than leaving a heading blank, which is the rule the
+  // rest of the site already follows for a product with no English summary. A bare string is what a document written
+  // before this rule holds, and it means Persian.
+  function textOf(block, name, lang) {
     var raw = value(block, name);
-    return typeof raw === 'string' ? raw : '';
+    if (typeof raw === 'string') return raw;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '';
+    var other = lang === 'en' ? 'fa' : 'en';
+    return String(raw[lang] || raw[other] || '');
   }
 
   function listOf(block, name) {
@@ -120,73 +133,68 @@
       node.setAttribute('aria-labelledby', block.id + '-title');
       node.appendChild(artworkOrnament(value(block, 'artwork'), 'zb-hero__plate'));
       var body = el('div', 'zb-hero__copy');
-      var eyebrow = textOf(block, 'eyebrow');
-      if (eyebrow) body.appendChild(field('p', 'zb-eyebrow', block, 'eyebrow'));
-      body.appendChild(field('h1', 'zb-title', block, 'title', block.id + '-title'));
-      var copy = textOf(block, 'body');
-      if (copy) body.appendChild(field('p', 'zb-lede', block, 'body'));
-      var href = safeHref(textOf(block, 'ctaHref'));
-      var label = textOf(block, 'ctaLabel');
+      if (textOf(block, 'eyebrow', ctx.lang)) body.appendChild(field('p', 'zb-eyebrow', block, 'eyebrow', ctx));
+      body.appendChild(field('h1', 'zb-title', block, 'title', ctx, block.id + '-title'));
+      if (textOf(block, 'body', ctx.lang)) body.appendChild(field('p', 'zb-lede', block, 'body', ctx));
+      var href = safeHref(textOf(block, 'ctaHref', ctx.lang));
+      var label = textOf(block, 'ctaLabel', ctx.lang);
       if (href && label) body.appendChild(linkBlock('zb-button', href, label));
       node.appendChild(body);
       return node;
     },
-    heading: function (block) {
+    heading: function (block, ctx) {
       var node = el('section', 'zb-block zb-heading zb-heading--' + (value(block, 'align') === 'center' ? 'center' : 'start'));
       node.setAttribute('aria-labelledby', block.id + '-title');
-      var eyebrow = textOf(block, 'eyebrow');
-      if (eyebrow) node.appendChild(field('p', 'zb-eyebrow', block, 'eyebrow'));
-      node.appendChild(field('h2', 'zb-heading__title', block, 'title', block.id + '-title'));
-      var body = textOf(block, 'body');
-      if (body) node.appendChild(field('p', 'zb-prose', block, 'body'));
+      if (textOf(block, 'eyebrow', ctx.lang)) node.appendChild(field('p', 'zb-eyebrow', block, 'eyebrow', ctx));
+      node.appendChild(field('h2', 'zb-heading__title', block, 'title', ctx, block.id + '-title'));
+      if (textOf(block, 'body', ctx.lang)) node.appendChild(field('p', 'zb-prose', block, 'body', ctx));
       return node;
     },
-    text: function (block) {
+    text: function (block, ctx) {
       var node = el('section', 'zb-block zb-text zb-text--' + (value(block, 'width') === 'wide' ? 'wide' : 'narrow'));
-      node.appendChild(field('p', 'zb-prose', block, 'body'));
+      node.appendChild(field('p', 'zb-prose', block, 'body', ctx));
       return node;
     },
-    image: function (block) {
+    image: function (block, ctx) {
       var figure = el('figure', 'zb-block zb-image zb-image--' + ratio(value(block, 'ratio')));
       figure.appendChild(artworkOrnament(value(block, 'artwork')));
-      var caption = textOf(block, 'caption');
-      if (caption) figure.appendChild(field('figcaption', 'zb-caption', block, 'caption'));
+      if (textOf(block, 'caption', ctx.lang)) figure.appendChild(field('figcaption', 'zb-caption', block, 'caption', ctx));
       return figure;
     },
     gallery: function (block, ctx) {
       var node = el('section', 'zb-block zb-gallery');
-      var title = textOf(block, 'title');
-      if (title) node.appendChild(field('h2', 'zb-gallery__title', block, 'title'));
+      if (textOf(block, 'title', ctx.lang)) node.appendChild(field('h2', 'zb-gallery__title', block, 'title', ctx));
       node.appendChild(workGrid(listOf(block, 'artworks'), ctx, 'zb-gallery__grid'));
       return node;
     },
-    collection: function (block) {
+    collection: function (block, ctx) {
       var node = el('section', 'zb-block zb-collection');
       node.setAttribute('aria-labelledby', block.id + '-title');
-      var eyebrow = textOf(block, 'eyebrow');
-      if (eyebrow) node.appendChild(field('p', 'zb-eyebrow', block, 'eyebrow'));
-      node.appendChild(field('h2', 'zb-collection__title', block, 'title', block.id + '-title'));
-      var body = textOf(block, 'body');
-      if (body) node.appendChild(field('p', 'zb-prose', block, 'body'));
-      var href = safeHref(textOf(block, 'ctaHref'));
-      var label = textOf(block, 'ctaLabel');
+      if (textOf(block, 'eyebrow', ctx.lang)) node.appendChild(field('p', 'zb-eyebrow', block, 'eyebrow', ctx));
+      node.appendChild(field('h2', 'zb-collection__title', block, 'title', ctx, block.id + '-title'));
+      if (textOf(block, 'body', ctx.lang)) node.appendChild(field('p', 'zb-prose', block, 'body', ctx));
+      var shelf = shelfFor(block, ctx);
+      // A block that names a group always draws a grid, including the empty one: a shelf that disappeared would look
+      // exactly like a block that never had one, and the Owner is meant to see the difference in the preview.
+      if (shelf) node.appendChild(collectionShelf(shelf, ctx));
+      var href = safeHref(textOf(block, 'ctaHref', ctx.lang));
+      var label = textOf(block, 'ctaLabel', ctx.lang);
       if (href && label) node.appendChild(linkBlock('zb-textlink', href, label));
       return node;
     },
     featured: function (block, ctx) {
       var node = el('section', 'zb-block zb-featured');
       node.setAttribute('aria-labelledby', block.id + '-title');
-      node.appendChild(field('h2', 'zb-featured__title', block, 'title', block.id + '-title'));
+      node.appendChild(field('h2', 'zb-featured__title', block, 'title', ctx, block.id + '-title'));
       node.appendChild(workGrid(listOf(block, 'artworks'), ctx, 'zb-featured__grid zb-grid--' + (value(block, 'columns') === 'two' ? 'two' : 'three')));
       return node;
     },
-    cta: function (block) {
+    cta: function (block, ctx) {
       var node = el('section', 'zb-block zb-cta');
-      node.appendChild(field('h2', 'zb-cta__title', block, 'title'));
-      var body = textOf(block, 'body');
-      if (body) node.appendChild(field('p', 'zb-prose', block, 'body'));
-      var href = safeHref(textOf(block, 'href'));
-      var label = textOf(block, 'label');
+      node.appendChild(field('h2', 'zb-cta__title', block, 'title', ctx));
+      if (textOf(block, 'body', ctx.lang)) node.appendChild(field('p', 'zb-prose', block, 'body', ctx));
+      var href = safeHref(textOf(block, 'href', ctx.lang));
+      var label = textOf(block, 'label', ctx.lang);
       if (href && label) node.appendChild(linkBlock('zb-button', href, label));
       return node;
     },
@@ -196,15 +204,14 @@
       node.setAttribute('role', 'presentation');
       return node;
     },
-    footer: function (block) {
+    footer: function (block, ctx) {
       var footer = el('footer', 'zb-block zb-footer');
-      var note = textOf(block, 'note');
-      if (note) footer.appendChild(field('p', 'zb-footer__note', block, 'note'));
+      if (textOf(block, 'note', ctx.lang)) footer.appendChild(field('p', 'zb-footer__note', block, 'note', ctx));
       var links = el('nav', 'zb-footer__links');
       links.setAttribute('aria-label', ctxLabel(block));
       [['linkOneLabel', 'linkOneHref'], ['linkTwoLabel', 'linkTwoHref']].forEach(function (pair) {
-        var label = textOf(block, pair[0]);
-        var href = safeHref(textOf(block, pair[1]));
+        var label = textOf(block, pair[0], ctx.lang);
+        var href = safeHref(textOf(block, pair[1], ctx.lang));
         if (label && href) links.appendChild(linkBlock('zb-footer__link', href, label));
       });
       if (links.firstChild) footer.appendChild(links);
@@ -220,11 +227,18 @@
   // A work row is data, never markup: the slug is only ever written into a dataset and a text node, and a reference
   // that does not resolve to a visible work disappears from the page instead of becoming a placeholder.
   function workGrid(slugs, ctx, className) {
-    var grid = el('ul', className);
     var works = ctx.works || [];
     var named = slugs.length
       ? slugs.map(function (slug) { return findWork(works, slug); }).filter(Boolean)
-      : works.slice(0, 12);
+      : works.slice(0, WORK_CEILING);
+    return gridOf(named, ctx, className);
+  }
+
+  // The grid itself, from a list that is already resolved. Gallery and featured blocks resolve their own slugs against
+  // the page's works; a collection shelf arrives resolved from its group. One builder for both, so the card shape and
+  // the empty state cannot drift between the two ways a page lists works.
+  function gridOf(named, ctx, className) {
+    var grid = el('ul', className);
     if (!named.length) {
       var empty = el('li', 'zb-empty');
       empty.appendChild(el('p', 'zb-empty__text', ctx.strings.noWorks));
@@ -233,6 +247,37 @@
     }
     named.forEach(function (work) { grid.appendChild(workCard(work, ctx)); });
     return grid;
+  }
+
+  // A connected group is looked up by its slug, and only a slug the writer would have accepted is looked up at all.
+  // Nothing about the group that is not in the projection reaches the page: an unpublished group, a group deleted
+  // after the page was saved, and a group whose works are all hidden all arrive as an empty shelf.
+  function shelfFor(block, ctx) {
+    var slug = textOf(block, 'group').trim();
+    if (!slug || !GROUP_SLUG.test(slug)) return null;
+    var entry = ctx.groupWorks[slug];
+    return {
+      slug: slug,
+      name: entry && entry.title ? pick(entry.title, ctx.lang) : '',
+      works: entry && Array.isArray(entry.works) ? entry.works.filter(function (work) { return work && typeof work === 'object'; }) : []
+    };
+  }
+
+  // The count line names the shelf the Owner connected, so a section whose heading was written by hand cannot quietly
+  // show a different collection. With nothing on the shelf the grid's own empty line is the whole answer, and a second
+  // sentence under it would only repeat it.
+  function collectionShelf(shelf, ctx) {
+    var wrap = el('div', 'zb-collection__shelf');
+    if (shelf.works.length) {
+      var digits = new Intl.NumberFormat(ctx.lang === 'en' ? 'en-IR' : 'fa-IR').format(shelf.works.length);
+      var note = el('p', 'zb-collection__count');
+      note.textContent = ctx.lang === 'en'
+        ? digits + (shelf.name ? ' works from ' + shelf.name : ' works in this set')
+        : digits + (shelf.name ? ' اثر از «' + shelf.name + '»' : ' اثر در این گروه');
+      wrap.appendChild(note);
+    }
+    wrap.appendChild(gridOf(shelf.works, ctx, 'zb-collection__grid'));
+    return wrap;
   }
 
   function findWork(works, slug) {
@@ -300,6 +345,8 @@
       lang: lang,
       editing: source.editing === true,
       works: Array.isArray(source.works) ? source.works : [],
+      groupWorks: source.groupWorks && typeof source.groupWorks === 'object' && !Array.isArray(source.groupWorks)
+        ? source.groupWorks : {},
       strings: {
         empty: strings.empty || (lang === 'en' ? 'This page has no blocks yet.' : 'این صفحه هنوز بلوکی ندارد.'),
         noWorks: strings.noWorks || (lang === 'en' ? 'No published work to show here yet.' : 'هنوز اثر انتشاریافته‌ای برای نمایش نیست.'),

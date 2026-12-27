@@ -380,14 +380,14 @@ test('the status tab is served to the owner in the closed mode and hidden from v
   } finally { db.close(); }
 });
 
-test('the Terms document is public only when the site is open and a version is published', async () => {
+test('the Terms document is public exactly when the owner has published a version, whatever the site mode', async () => {
   const { env, db } = createEnv();
   try {
     const session = await adminSession(env);
     const paths = ['/terms', '/terms/', '/terms/terms.css', '/terms/terms.js'];
-    // Two independent switches: the managed mode and the owner's publication record. A file inside the bundle is
-    // neither of them, so no deploy can publish legal text and no closed site can hand out the page that carries the
-    // owner's identity and contact details. Both switches answer the identical controlled 404.
+    // One switch: the owner's publication record in terms_versions. A file inside the bundle is not that switch, so no
+    // deploy can publish legal text, and the site mode is not it either, so the rules a customer is asked to accept
+    // stay readable before the storefront trades. With nothing published every path answers the same controlled 404.
     for (const mode of SITE_MODES) {
       await modeRequest(env, { method: 'PUT', body: { mode, confirm: true }, session });
       for (const path of paths) {
@@ -402,8 +402,12 @@ test('the Terms document is public only when the site is open and a version is p
     publishTermsRow(db, 'zarbang-terms-v2', 'متن نمونهٔ فارسی.', 'Sample English published body.');
     await modeRequest(env, { method: 'PUT', body: { mode: 'coming_soon', confirm: true }, session });
     const whileClosed = await worker.fetch(new Request(root + '/terms/'), env);
-    assert.equal(whileClosed.status, 404, 'a published version does not survive the shop being closed');
-    assert.equal((await whileClosed.text()).includes('Sample English published body.'), false);
+    const closedText = await whileClosed.text();
+    assert.equal(whileClosed.status, 200, 'a published version is readable while the shop is still closed');
+    assert.ok(closedText.includes('Sample English published body.'), 'and it is the published text, not a placeholder');
+    assert.ok(closedText.includes('متن نمونهٔ فارسی.'), 'the Persian panel is served on the same document');
+    assert.equal(closedText.includes('draft-banner'), false, 'the published rendering never borrows the draft shell');
+    assert.match(closedText, /^<!doctype html>\n<html lang="fa" dir="rtl">/, 'the document opens in the language it shows first');
 
     await modeRequest(env, { method: 'PUT', body: { mode: 'full_site', confirm: true }, session });
     const bare = await worker.fetch(new Request(root + '/terms'), env);
