@@ -352,3 +352,30 @@ test('an authenticated visit to the login page redirects to the admin panel', as
   assert.equal(response.status, 302);
   assert.equal(response.headers.get('Location'), 'https://zarbang.test/admin/');
 });
+
+// Cross-origin is a public-API arrangement only: the Pages bundle on the site origin calls the Worker on the API
+// origin. Every other /api/ surface is same-origin behind its own guard, so answering a preflight there would
+// advertise the route to a page it never serves and hand it the credentials a browser is willing to attach.
+test('a cross-origin preflight is answered only for the public API surface', async () => {
+  const { env } = await createAdminSecurityEnv();
+  const corsEnv = { ...env, PUBLIC_ORIGIN: 'https://zarbang.test', ENVIRONMENT: 'production' };
+  const preflight = (path, origin = 'https://zarbang.test') => worker.fetch(new Request('https://api.zarbang.test' + path, {
+    method: 'OPTIONS', headers: { Origin: origin, 'Access-Control-Request-Method': 'POST' }
+  }), corsEnv);
+
+  const opened = await preflight('/api/public/entries');
+  assert.equal(opened.status, 204);
+  assert.equal(opened.headers.get('Access-Control-Allow-Origin'), 'https://zarbang.test', 'the public API is the one cross-origin surface');
+  assert.equal(opened.headers.get('Access-Control-Allow-Credentials'), 'true');
+
+  for (const path of ['/api/admin/ops', '/api/admin/recovery/regenerate', '/api/auth/login', '/api/customer/register', '/api/customer/me']) {
+    const answer = await preflight(path);
+    assert.equal(answer.status, 404, path + ': a route that is not public has nothing to grant');
+    assert.equal(answer.headers.get('Access-Control-Allow-Origin'), null, path + ': the protected surface stays closed to a cross-origin page');
+    assert.equal(answer.headers.get('Access-Control-Allow-Credentials'), null, path + ': no credentialed opening is ever advertised');
+  }
+
+  const foreign = await preflight('/api/public/entries', 'https://introducing.example');
+  assert.equal(foreign.status, 403, 'an origin outside the allowlist is still refused');
+  assert.equal(foreign.headers.get('Access-Control-Allow-Origin'), null);
+});

@@ -1677,6 +1677,10 @@ async function exportEntries(env, url) {
 async function handleApi(request, env) {
   const url = new URL(request.url), path = url.pathname;
   if (request.method === 'OPTIONS') {
+    // Only the public API is reached cross-origin, so only it gets a preflight answer. Admin, auth and customer routes
+    // are same-origin behind their own guards; granting them here would advertise the route to a page that cannot use
+    // it and pair that grant with Allow-Credentials.
+    if (!path.startsWith('/api/public/')) return json({ error: 'Not found' }, 404);
     const origin = request.headers.get('Origin') || '';
     if (!isAllowedPublicOrigin(origin, env)) return json({ error: 'Origin not allowed' }, 403);
     return withCors(new Response(null, { status: 204 }), request, env);
