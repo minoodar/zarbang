@@ -82,7 +82,8 @@ test('fresh store migrations apply and create the expected schema', async () => 
     '0019_studio_pages.sql',
     '0020_auction_payment_attempts.sql',
     '0021_media_library.sql',
-    '0022_work_groups.sql'
+    '0022_work_groups.sql',
+    '0023_operational_switch_entry_intake.sql'
   ]);
   const db = new DatabaseSync(':memory:');
   try {

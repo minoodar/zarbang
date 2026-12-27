@@ -300,7 +300,7 @@ test('with no backend selected, and outside local development, the library files
   }
   const gatesBefore = settingKeys(db).filter((key) => key.startsWith('ops_') || key === 'site_mode');
   assert.deepEqual(gatesBefore, ['ops_auction_participation', 'ops_customer_accounts', 'ops_customer_registration',
-    'ops_online_payment', 'ops_order_fulfillment', 'ops_purchase_settlement'],
+    'ops_entry_intake', 'ops_online_payment', 'ops_order_fulfillment', 'ops_purchase_settlement'],
   'the seeded switches are the shipped ones, all closed');
   await importThrough(env, auth, [item('after')]);
   assert.deepEqual(settingKeys(db).filter((key) => key.startsWith('ops_') || key === 'site_mode'), gatesBefore,

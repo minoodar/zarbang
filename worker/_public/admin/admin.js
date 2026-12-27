@@ -2952,11 +2952,12 @@
     customer_accounts: 'حساب‌های مشتری (ورود و پنل مشتری)',
     customer_registration: 'ثبت‌نام مشتری جدید',
     auction_participation: 'شرکت در مزایده (ورود و پیشنهاد)',
+    entry_intake: 'دریافت فرم شرکت در مزایده (عمومی)',
     online_payment: 'پرداخت آنلاین',
     purchase_settlement: 'خرید و تسویهٔ حساب',
     order_fulfillment: 'ارسال و تحویل سفارش'
   };
-  var OPS_ORDER = ['public_site', 'customer_accounts', 'customer_registration', 'auction_participation', 'online_payment', 'purchase_settlement', 'order_fulfillment'];
+  var OPS_ORDER = ['public_site', 'customer_accounts', 'customer_registration', 'auction_participation', 'entry_intake', 'online_payment', 'purchase_settlement', 'order_fulfillment'];
 
   function opsRows(data) {
     if (!data || !Array.isArray(data.capabilities)) return null;

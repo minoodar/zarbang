@@ -1,4 +1,4 @@
-// The operational switch layer (Phase P1). Six capabilities, one row each in `site_settings`, so the Owner controls
+// The operational switch layer (Phase P1). Seven capabilities, one row each in `site_settings`, so the Owner controls
 // what the live site actually does without a redeploy and without an environment variable.
 //
 // This module deliberately owns only the storage and the fail-closed reading of those rows. It is not the customer
@@ -14,12 +14,13 @@
 import { HttpError } from './validation.js';
 
 // API name -> `site_settings.setting_key`. The names are the public shape of /api/admin/ops and the panel; the keys are
-// what lives in the database. The seventh capability, public site visibility, is absent on purpose: it is already the
-// managed 'site_mode' setting and must keep exactly one writer of each kind.
+// what lives in the database. Public site visibility is absent on purpose: it is already the managed 'site_mode'
+// setting and must keep exactly one writer of each kind.
 export const OPS_SWITCHES = Object.freeze({
   customer_accounts: 'ops_customer_accounts',
   customer_registration: 'ops_customer_registration',
   auction_participation: 'ops_auction_participation',
+  entry_intake: 'ops_entry_intake',
   online_payment: 'ops_online_payment',
   purchase_settlement: 'ops_purchase_settlement',
   order_fulfillment: 'ops_order_fulfillment'
@@ -27,9 +28,9 @@ export const OPS_SWITCHES = Object.freeze({
 
 export const OPS_NAMES = Object.freeze(Object.keys(OPS_SWITCHES));
 
-// What the operations panel and /api/admin/ops accept as capability names: the six switches plus the public site,
-// which arrives here as 'public_site' and is written to 'site_mode'. Keeping one vocabulary means the Owner sees seven
-// controls in one place while only this module's six keys are new storage.
+// What the operations panel and /api/admin/ops accept as capability names: the seven switches plus the public site,
+// which arrives here as 'public_site' and is written to 'site_mode'. Keeping one vocabulary means the Owner sees eight
+// controls in one place while only this module's seven keys are new storage.
 export const OPS_PANEL_NAMES = Object.freeze(['public_site', ...OPS_NAMES]);
 
 const ON = 'true';
@@ -70,7 +71,7 @@ function resolve(raw) {
   return { on: false, stored: true, unrecognized: true };
 }
 
-// All six switches in one query. Never throws: a database that cannot be read leaves every capability closed, which is
+// All seven switches in one query. Never throws: a database that cannot be read leaves every capability closed, which is
 // the same outcome as the migration never having been applied.
 export async function readOpsSwitches(env) {
   const placeholders = OPS_NAMES.map(() => '?').join(', ');

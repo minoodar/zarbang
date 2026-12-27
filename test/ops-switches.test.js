@@ -10,7 +10,7 @@ import { CUSTOMER_CSRF_COOKIE, CUSTOMER_SESSION_COOKIE } from '../worker/src/cus
 import { OPS_PANEL_NAMES, OPS_SWITCHES, readOpsSwitches, opsState } from '../worker/src/ops-switches.js';
 import { closeOps, openOps, setOps, setOpsRaw } from '../scripts/lib/ops-switches.mjs';
 
-// Phase P1 — the seven operational capabilities. What is pinned here is the behaviour the Owner asked for and the
+// Phase P1 — the eight operational capabilities. What is pinned here is the behaviour the Owner asked for and the
 // safety that comes with it: each capability has its own stored key, every one starts closed, a closed switch is
 // enforced inside the API rather than only in the panel, opening one never opens its neighbours, and a switch keeps its
 // value across a restart because it is a row in the settings table and not a Worker variable.
@@ -48,7 +48,7 @@ function boot({ skipSwitchMigration = false, flags = false, switches = [], siteM
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (const name of storeNames) {
-    if (skipSwitchMigration && name === '0016_operational_switches.sql') continue;
+    if (skipSwitchMigration && (name === '0016_operational_switches.sql' || name === '0023_operational_switch_entry_intake.sql')) continue;
     db.exec(storeSql.get(name));
   }
   if (switches.length) openOps(db, ...switches);
@@ -87,10 +87,11 @@ async function adminSession(env) {
 const settingValue = (db, key) => db.prepare('SELECT setting_value FROM site_settings WHERE setting_key = ?').get(key)?.setting_value;
 const auditRows = (db) => db.prepare('SELECT action, entity_type, entity_id FROM audit_log ORDER BY created_at, rowid').all();
 
-async function call(env, path, { method = 'GET', body, session, identity, origin = root, ip = '198.51.100.40', idempotency } = {}) {
+async function call(env, path, { method = 'GET', body, session, identity, origin = root, ip = '198.51.100.40', idempotency, csrf } = {}) {
   const headers = { Origin: origin };
   if (ip) headers['CF-Connecting-IP'] = ip;
   if (idempotency) headers['Idempotency-Key'] = idempotency;
+  if (csrf) headers['X-CSRF-Token'] = csrf;
   if (session) {
     headers.Cookie = `__Host-zarbang_session=${session.token}; __Host-zarbang_csrf=${session.csrf}`;
     if (method !== 'GET') headers['X-CSRF-Token'] = session.csrf;
@@ -133,17 +134,24 @@ async function customerIdentity(env, db, now) {
   return { csrf, cookie: `${csrfCookie}; ${CUSTOMER_SESSION_COOKIE}=${token}` };
 }
 
-test('the switch layer defines six keys and migration 0016 seeds exactly those six as closed', () => {
+test('the switch layer defines seven keys and the seed migrations write exactly those seven as closed', () => {
   assert.deepEqual(Object.keys(OPS_SWITCHES), [
-    'customer_accounts', 'customer_registration', 'auction_participation', 'online_payment', 'purchase_settlement', 'order_fulfillment'
+    'customer_accounts', 'customer_registration', 'auction_participation', 'entry_intake',
+    'online_payment', 'purchase_settlement', 'order_fulfillment'
   ]);
   assert.deepEqual(OPS_PANEL_NAMES.slice(), ['public_site', ...Object.keys(OPS_SWITCHES)]);
-  const seeded = [...storeSql.get('0016_operational_switches.sql').matchAll(/'(ops_\w+)',\s*'(\w+)'/g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(seeded, Object.values(OPS_SWITCHES).map((key) => [key, 'false']),
+  const seeded = Object.create(null);
+  for (const file of ['0016_operational_switches.sql', '0023_operational_switch_entry_intake.sql']) {
+    for (const match of storeSql.get(file).matchAll(/'(ops_\w+)',\s*'(\w+)'/g)) {
+      assert.equal(seeded[match[1]], undefined, match[1] + ': a stored key is seeded by exactly one migration');
+      seeded[match[1]] = match[2];
+    }
+  }
+  assert.deepEqual(Object.entries(seeded).sort(), Object.values(OPS_SWITCHES).map((key) => [key, 'false']).sort(),
     'every stored key is seeded once, and nothing is seeded open');
 });
 
-test('a fresh database reports seven capabilities, all closed, with the ceiling named', async () => {
+test('a fresh database reports eight capabilities, all closed, with the ceiling named', async () => {
   const { env } = boot();
   const session = await adminSession(env);
   const state = await getOps(env, session);
@@ -155,11 +163,13 @@ test('a fresh database reports seven capabilities, all closed, with the ceiling 
   for (const name of Object.keys(OPS_SWITCHES)) {
     assert.equal(table[name].setting, OPS_SWITCHES[name], name + ': the panel names the stored key');
     assert.equal(table[name].on, false, name + ': a seeded switch starts closed');
-    assert.equal(table[name].stored, true, name + ': migration 0016 wrote the row');
+    assert.equal(table[name].stored, true, name + ': its seed migration wrote the row');
     assert.equal(table[name].unrecognized, false);
     assert.ok(Array.isArray(table[name].envGaps), name + ': the ceiling gaps are a list');
   }
   assert.equal(table.customer_accounts.envGaps.includes('CUSTOMER_AUTH_ENABLED'), true);
+  assert.deepEqual(table.entry_intake.envGaps, ['ENTRY_API_ENABLED'], 'the panel names the variable the intake ceiling reads');
+  assert.equal(table.entry_intake.envReady, false, 'and says a fresh install cannot take entries yet');
   // Phase P2 landed the fulfilment surface, so the panel no longer calls it unimplemented. The two facts the Owner
   // still needs stay separate: the switch is stored closed (asserted in the loop above) and the environment ceiling
   // is unmet, which is exactly the gap list the customer-account capability reports.
@@ -169,7 +179,7 @@ test('a fresh database reports seven capabilities, all closed, with the ceiling 
   assert.equal(table.order_fulfillment.envReady, false, 'a fresh install is not ready to take orders');
 });
 
-test('a database that never saw migration 0016 is closed, not open', async () => {
+test('a database that never saw the switch seed migrations is closed, not open', async () => {
   const { db, env } = boot({ skipSwitchMigration: true });
   const session = await adminSession(env);
   const state = await getOps(env, session);
@@ -337,6 +347,50 @@ test('the payment switch gates both simulator routes on top of its environment c
     'the environment ceiling still closes it even with the switch open');
 });
 
+const entryDraft = (phone) => ({
+  productSlug: 'lot-1', fullName: 'Zarbang Buyer', phone, contactMethod: 'whatsapp',
+  postalAddress: '12 Orchid Lane, Unit 4', postalCode: 'NP1 44QX'
+});
+
+// A submission that gets past the ordinary public guards, so what a test measures is the gate and not the CSRF check.
+async function submitEntry(env, idempotency, phone) {
+  const issued = await call(env, '/api/public/csrf', {});
+  assert.equal(issued.status, 200, JSON.stringify(issued.payload));
+  return call(env, '/api/public/entries', {
+    method: 'POST', body: entryDraft(phone), idempotency, csrf: issued.payload.csrfToken
+  });
+}
+const entryCount = (db) => db.prepare('SELECT COUNT(*) AS n FROM entries').get().n;
+
+test('entry intake gates the public form on top of its environment ceiling', async () => {
+  const { db, env } = boot({ flags: true, siteMode: 'full_site' });
+  env.ENTRY_API_ENABLED = 'true';
+  const refused = await submitEntry(env, 'entryswitch0000000000a', '+15550001111');
+  assert.equal(refused.status, 503, 'a closed intake switch refuses the submission');
+  assert.equal(refused.payload.error, 'Entries are not open yet', 'and answers exactly as the environment ceiling does');
+  assert.equal(entryCount(db), 0, 'the refusal writes no entry');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM idempotency_keys').get().n, 0, 'not even the replay record');
+  openOps(db, 'entry_intake');
+  const opened = await submitEntry(env, 'entryswitch0000000000b', '+15550001111');
+  assert.equal(opened.status, 201, JSON.stringify(opened.payload));
+  assert.equal(entryCount(db), 1, 'opening the switch with no environment change takes effect on the next request');
+  assert.equal((await submitEntry(env, 'entryswitch0000000000c', '+15550002222')).status, 201, 'and the next buyer too');
+  closeOps(db, 'entry_intake');
+  assert.equal((await submitEntry(env, 'entryswitch0000000000d', '+15550003333')).status, 503, 'closing it reaches the API immediately');
+  assert.equal(entryCount(db), 2, 'a closed switch never erases or rewrites what was already accepted');
+});
+
+test('an open intake switch never outruns the ENTRY_API_ENABLED ceiling', async () => {
+  const { db, env } = boot({ flags: true, siteMode: 'full_site' });
+  openOps(db, 'entry_intake');
+  assert.equal(env.ENTRY_API_ENABLED, undefined, 'this fixture leaves the ceiling unset on purpose');
+  assert.equal((await submitEntry(env, 'entryceiling0000000000a', '+15550004444')).status, 503,
+    'a switch cannot open a route whose environment variable was never set');
+  assert.equal(entryCount(db), 0);
+  env.ENTRY_API_ENABLED = 'true';
+  assert.equal((await submitEntry(env, 'entryceiling0000000000b', '+15550004444')).status, 201, 'with both layers open the form works');
+});
+
 test('public site visibility is the same stored key the site-mode endpoint writes', async () => {
   const { db, env } = boot({ flags: true });
   const session = await adminSession(env);
@@ -391,7 +445,7 @@ test('audit records name only the control, never the request, an address or a se
   assert.deepEqual(auditRows(db).map((row) => row.action), ['ops.update', 'ops.update']);
 });
 
-test('the admin panel offers the seven controls and reads their state from the backend', async () => {
+test('the admin panel offers the eight controls and reads their state from the backend', async () => {
   const html = await readFile(new URL('../worker/_public/admin/index.html', import.meta.url), 'utf8');
   const script = await readFile(new URL('../worker/_public/admin/admin.js', import.meta.url), 'utf8');
   const css = await readFile(new URL('../worker/_public/admin/admin.css', import.meta.url), 'utf8');
@@ -412,6 +466,9 @@ test('the admin panel offers the seven controls and reads their state from the b
   assert.match(script, /adminSiteModeCache = null;/, 'changing public visibility invalidates the site-mode tab cache');
   assert.equal((script.match(/selectedName === 'ops'/g) || []).length, 1, 'the ops tab loads only the ops endpoint');
   for (const name of OPS_PANEL_NAMES) assert.ok(script.includes(name + ':'), name + ' needs a Persian label in the panel');
+  const countWords = ['', 'یک', 'دو', 'سه', 'چهار', 'پنج', 'شش', 'هفت', 'هشت', 'نه', 'ده'];
+  assert.ok(html.includes('وضعیت ' + countWords[OPS_PANEL_NAMES.length] + ' قابلیت'),
+    'the heading counts the capabilities the layer actually defines');
   assert.match(css, /#panel-ops \.ops-pill/, 'the control states are styled');
   assert.match(css, /#panel-ops \.settings-grid>\*\{min-width:0\}/, 'the panel cards must shrink below their content width on a phone');
   assert.match(css, /#panel-ops \.ops-table\{min-width:620px\}/, 'the table keeps a readable width and scrolls in .table-wrap');

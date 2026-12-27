@@ -571,6 +571,10 @@ async function createPublicEntry(request, env) {
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)) throw new HttpError(400, 'A valid Idempotency-Key is required');
   await consumePublicCsrf(request, env);
   if (env.ENTRY_API_ENABLED !== 'true') throw new HttpError(503, 'Entries are not open yet');
+  // The Owner's intake switch sits under the same ceiling and answers exactly as the ceiling does, so a visitor cannot
+  // tell a switch the Owner closed from a variable that was never set, and no weaker path to the same write is left
+  // reachable. It is read after the ceiling on purpose: with the variable unset, no entry attempt costs a settings row.
+  if (!(await opsState(env, 'entry_intake')).on) throw new HttpError(503, 'Entries are not open yet');
 
   const now = Date.now();
   const product = await env.DB.prepare('SELECT id, entry_fee_toman, hidden, status, opens_at, closes_at FROM products WHERE slug = ? LIMIT 1').bind(entry.productSlug).first();
@@ -1052,7 +1056,7 @@ async function handleAdmin(request, env, url, session) {
     const body = validateSiteModeRequest(await readJson(request));
     return json(await applySiteMode(env, body.mode));
   }
-  // Phase P1 — the operational control surface. Seven capabilities, each independently switchable by the Owner from
+  // Phase P1 — the operational control surface. Eight capabilities, each independently switchable by the Owner from
   // stored data rather than from an environment variable, so a change survives a deploy, a restart and a Worker
   // rollback, and so one capability can be closed without touching its neighbours. Reads are ungated: the panel must
   // always show the true state, including the state the Owner cannot currently reach.
@@ -1576,6 +1580,13 @@ function opsEnvReadiness(env, name) {
     const gaps = [];
     if (!customerAuthEnabled(env)) gaps.push('CUSTOMER_AUTH_ENABLED');
     if (!customerEmailEnabled(env)) gaps.push('CUSTOMER_EMAIL_ENABLED');
+    return { envReady: gaps.length === 0, envGaps: gaps };
+  }
+  if (name === 'entry_intake') {
+    // The intake form's ceiling is its own variable, not the customer-account one: an entry is an anonymous submission,
+    // so the panel names exactly the thing the Owner would have to set for the switch to mean anything.
+    const gaps = [];
+    if (!flagOn(env, 'ENTRY_API_ENABLED')) gaps.push('ENTRY_API_ENABLED');
     return { envReady: gaps.length === 0, envGaps: gaps };
   }
   if (name === 'online_payment') {
