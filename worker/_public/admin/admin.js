@@ -4497,6 +4497,7 @@
     'product.create': 'ثبت اثر تازه', 'product.update': 'ویرایش اثر', 'product.hide': 'پنهان‌کردن اثر',
     'product.delete': 'حذف اثر',
     'page.update': 'به‌روزرسانی صفحهٔ حقوقی', 'settings.update': 'تغییر تنظیمات سایت',
+    'settings.restore': 'بازگرداندن تنظیمات سایت به نسخهٔ پیشین',
     'content.update': 'ذخیرهٔ محتوای فارسی یا انگلیسی', 'site_mode.update': 'تغییر وضعیت سایت',
     'ops.update': 'تغییر کلید عملیاتی', 'gateway.update': 'تغییر درگاه پرداخت',
     'entry.status.update': 'تغییر وضعیت شرکت‌کننده', 'entry.delete': 'حذف شرکت‌کننده',

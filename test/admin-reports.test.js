@@ -453,6 +453,36 @@ test('every action and every subject the writer can emit is one the report can n
   }
 });
 
+// Audit item 6: the vocabulary above is read out of the allowlist, which is only half the story. The enamad restore
+// route swaps two settings rows and records the act in the same D1 batch, so it binds its action literally instead of
+// calling audit() — and settings.restore had been drifting there ever since it shipped: absent from ACTIONS (where a
+// later call through the helper would throw) and absent from the Persian labels. The written half of the vocabulary
+// has to be read from the routes, or the two lists can only ever agree by luck.
+const workerSourceNames = (await readdir(new URL('../worker/src/', import.meta.url))).filter((name) => name.endsWith('.js'));
+const workerSources = await Promise.all(workerSourceNames.map(async (name) =>
+  [name, await readFile(new URL('../worker/src/' + name, import.meta.url), 'utf8')]));
+
+test('every audit action the routes write is one the writer allowlists and the report names', () => {
+  const written = new Map();
+  const note = (action, file) => { if (!written.has(action)) written.set(action, file); };
+  for (const [file, source] of workerSources) {
+    if (file === 'audit.js') continue;
+    for (const match of source.matchAll(/INSERT INTO audit_log[^;]*?\.bind\(\s*'([a-z_.]+)'/gs)) note(match[1], file);
+    for (const match of source.matchAll(/auditAction\(\s*[A-Za-z_.]+\s*,\s*'([a-z_.]+)'/g)) note(match[1], file);
+    for (const match of source.matchAll(/[^A-Za-z]audit\(\s*[A-Za-z_.]+\s*,\s*'([a-z_.]+)'/g)) note(match[1], file);
+  }
+  assert.ok(written.size >= 40, 'the scan reached the routes, found ' + written.size + ' written actions');
+  const unlisted = [...written].filter(([action]) => writerActions.indexOf(action) === -1)
+    .map(([action, file]) => action + ' written in ' + file);
+  assert.deepEqual(unlisted, [],
+    'an action outside ACTIONS throws in audit(), so a route that writes it directly is outside its own vocabulary');
+  const shared = [...written.keys()].filter((action) => clientActions.indexOf(action) !== -1);
+  assert.deepEqual(shared, [], 'the two halves of the trail keep disjoint names, or the source tag stops meaning anything');
+  const labels = mapEntries(reportsBlock, 'AUDIT_ACTION_LABELS').map((entry) => entry[0]);
+  assert.deepEqual([...written.keys()].filter((action) => labels.indexOf(action) === -1).sort(), [],
+    'every action that can appear in the trail is one the Persian report can name');
+});
+
 test('the trail is painted in Persian, with the machine name kept where it can still be read', async () => {
   const panel = await settled(reportPanel({
     events: [
