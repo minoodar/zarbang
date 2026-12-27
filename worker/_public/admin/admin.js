@@ -3699,11 +3699,14 @@
       return api('/api/admin/fulfilment/orders/' + encodeURIComponent(fulfilmentDetailId) + '/state', {
         method: 'POST', body: payload
       });
-    }).then(function () {
-      return loadAdminFulfilment(true).then(function () { return openFulfilmentDetail(fulfilmentDetailId, true); });
-    }).then(function () {
+    }).then(function (result) {
+      return loadAdminFulfilment(true).then(function () { return openFulfilmentDetail(fulfilmentDetailId, true); }).then(function () { return result; });
+    }).then(function (result) {
       setFulfilmentWritePending(false);
-      setFulfilmentStatus('fulfilment-detail-status', spec.label + ' ثبت شد؛ تاریخچهٔ تغییرات به‌روز شد.', false);
+      // A replay left the row where it was, so saying «ثبت شد» would claim a change that never happened.
+      setFulfilmentStatus('fulfilment-detail-status', result && result.replay
+        ? 'این وضعیت پیش‌تر روی همین سفارش ثبت شده بود؛ چیزی تغییر نکرد.'
+        : spec.label + ' ثبت شد؛ تاریخچهٔ تغییرات به‌روز شد.', false);
     }, function (error) {
       return loadAdminFulfilment(true).then(function () { return openFulfilmentDetail(fulfilmentDetailId, true); }).then(function () {
         setFulfilmentWritePending(false);

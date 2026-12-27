@@ -301,8 +301,14 @@ export async function eraseDelivery(env, { id }, { now = Date.now() } = {}) {
 export async function advanceOrder(env, { id, action, actor, carrier = null, trackingCode = null, cancelReason = null }, { now = Date.now() } = {}) {
   const row = await orderById(env, { orderId: id });
   must(row, 404, 'Not found');
+  // The Owner asked for the state the order already holds. That is a no-op, not a conflict: two tabs, a double click,
+  // or a panel that repaints late all arrive here with nothing to change. Answering 409 pushed the Owner to re-read the
+  // row to learn what had already happened, and the reason rewrite below shows why refusing was also unsafe.
+  if (row.state === action) return { order: shapeListItem(row), previousState: row.state, replay: true };
   const kind = TRANSITIONS[row.state] ? TRANSITIONS[row.state][action] : undefined;
-  must(kind, 409, `An order in state ${row.state} cannot be moved to ${action}`);
+  must(kind, 409, CLOSED_STATES.includes(row.state)
+    ? `This order is already ${row.state}, and a closed shipment cannot move again`
+    : `An order in state ${row.state} cannot be moved to ${action}`);
   const columns = ['state = ?', 'updated_at = ?', 'revision = revision + 1'];
   const values = [action, now];
   if (action === 'shipped') {
@@ -330,7 +336,7 @@ export async function advanceOrder(env, { id, action, actor, carrier = null, tra
   }
   const updated = await orderById(env, { orderId: row.id });
   must(updated, 500, 'The order was changed but could not be read back');
-  return { order: shapeListItem(updated), previousState: row.state };
+  return { order: shapeListItem(updated), previousState: row.state, replay: false };
 }
 
 // Correcting the carrier reference on a parcel that has already left. The ship step is where these two values are

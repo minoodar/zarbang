@@ -598,8 +598,32 @@ test('a delivered order is immutable in every column and cancellation keeps its 
     /closed fulfilment order is immutable/i);
 });
 
-test('an order cannot ship once the Owner has defaulted the lot', async () => {
+test('repeating the state an order already holds is a replay, not a baffling refusal', async () => {
   const { api } = await ready();
+  const { id } = await openedOrder(api);
+  const prepared = await read(await adminState(api, id, { action: 'preparing' }));
+  const again = await read(await adminState(api, id, { action: 'preparing' }));
+  assert.equal(again.replay, true, 'the same action the row already holds answers as a replay');
+  assert.equal(again.order.state, 'preparing');
+  assert.equal(again.order.revision, prepared.order.revision, 'a replay burns no revision');
+  assert.equal(again.previousState, 'preparing');
+  assert.equal(eventRows(api.db).filter((row) => row.kind === 'order.preparing').length, 1, 'one real change leaves one history line');
+  assert.equal(auditRows(api.db).filter((row) => row.action === 'fulfilment.order.prepare').length, 1, 'and one audit line');
+
+  // Two tabs, one Owner: cancelling twice must not rewrite the reason the first cancellation recorded.
+  await read(await adminState(api, id, { action: 'cancelled', cancelReason: 'The buyer asked us to hold the piece' }));
+  const reason = orderRows(api.db)[0].cancel_reason;
+  const recancel = await read(await adminState(api, id, { action: 'cancelled', cancelReason: 'A different reason typed twice' }));
+  assert.equal(recancel.replay, true);
+  assert.equal(orderRows(api.db)[0].cancel_reason, reason, 'a replay cannot rewrite a closed order');
+  assert.equal(eventRows(api.db).filter((row) => row.kind === 'order.cancelled').length, 1);
+
+  const wrong = await adminState(api, id, { action: 'delivered' });
+  assert.equal(wrong.status, 409, 'a closed order still refuses a move it has not made');
+  assert.match(String((await wrong.json()).error), /already cancelled/, 'and says which state the order is in');
+});
+
+test('an order cannot ship once the Owner has defaulted the lot', async () => {  const { api } = await ready();
   const { id } = await openedOrder(api);
   await adminState(api, id, { action: 'preparing' });
   api.db.prepare("UPDATE auction_results SET state = 'defaulted' WHERE product_id = 'lot-1'").run();
@@ -1437,6 +1461,8 @@ function fulfilmentPanel(fixture = {}) {
     if (/^\/api\/admin\/fulfilment\/orders\/[^/]+\/state$/.test(url)) {
       calls.state.push(body);
       const previousState = truth.state;
+      // A move the row already holds answers as a replay and changes nothing, which is what the panel must report.
+      if (previousState === body.action) return Promise.resolve(ok({ order: orderRow(), previousState, replay: true }));
       truth.state = body.action;
       truth.revision += 1;
       if (body.action === 'shipped') {
@@ -1451,7 +1477,7 @@ function fulfilmentPanel(fixture = {}) {
         id: 'fulev-state', actor: 'owner', kind: kinds[body.action], stateFrom: previousState, stateTo: body.action,
         trackingCode: body.action === 'shipped' ? (body.trackingCode || null) : null, createdAt: START + 2 * HOUR
       });
-      return Promise.resolve(ok({ order: orderRow(), previousState }));
+      return Promise.resolve(ok({ order: orderRow(), previousState, replay: false }));
     }
     if (/^\/api\/admin\/fulfilment\/orders\/[^/]+$/.test(url)) {
       calls.detail.push(url);
@@ -1574,6 +1600,32 @@ test('the owner panel re-reads a state change from the server instead of repaint
   assert.equal(panel.text('fulfilment-detail-status'), 'تأیید تحویل ثبت شد؛ تاریخچهٔ تغییرات به‌روز شد.');
   assert.equal(panel.calls.detail.length, 2, 'the write is followed by exactly one re-read, not a repaint and not two reads');
   assert.equal(panel.calls.list.length, 2, 'the list is refreshed once by the write');
+});
+
+// The Owner cannot click a button the current state hides, so a replay reaches the panel only from a race: a second
+// tab, or a detail opened from a row read before the first write landed. What is pinned here is that the panel says
+// «nothing changed» rather than claiming it recorded something it did not.
+test('a state write the server reports as a replay is said as a no-op, not as a change', async () => {
+  const panel = fulfilmentPanel({ state: 'preparing', delivery: panelFixtureDelivery() });
+  await panel.settle();
+  await panel.settle();
+  panel.openDetail();
+  await panel.settle();
+  await panel.settle();
+  const eventsBefore = panel.truth.events.length;
+  const revisionBefore = panel.truth.revision;
+
+  panel.clickState('preparing');
+  await panel.settle();
+  await panel.settle();
+  await panel.settle();
+  await panel.settle();
+
+  assert.equal(panel.calls.state.length, 1);
+  assert.equal(panel.text('fulfilment-detail-status'), 'این وضعیت پیش‌تر روی همین سفارش ثبت شده بود؛ چیزی تغییر نکرد.');
+  assert.equal(panel.truth.revision, revisionBefore, 'the scripted server moved nothing');
+  assert.equal(panel.truth.events.length, eventsBefore, 'and the history gained no line');
+  assert.equal(panel.fact('وضعیت'), 'در حال آماده‌سازی', 'the re-read states the same fact the row holds');
 });
 
 test('a successful erasure leaves no personal data in the document while its confirming read is in flight', async () => {

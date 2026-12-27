@@ -73,7 +73,9 @@ async function applyStateChange(env, { id, body, actor }) {
     trackingCode: shipmentField(body.trackingCode, 'Tracking code', 80),
     cancelReason: shipmentField(body.cancelReason, 'Cancellation reason', 300)
   });
-  await audit(env, AUDIT_BY_ACTION[action], 'fulfilment', id);
+  // A replay changed no row and wrote no history line, so it is audited as nothing: the trail keeps exactly one entry
+  // per change the Owner actually made, the same rule the order-create and address-erase routes follow.
+  if (!result.replay) await audit(env, AUDIT_BY_ACTION[action], 'fulfilment', id);
   return result;
 }
 
