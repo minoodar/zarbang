@@ -21,6 +21,9 @@
   // Which artwork the four money fields of the lot form currently describe. A save is only accepted while this
   // matches the selected lot, because what those fields hold is exactly what gets written.
   var adminAuctionConfigKey = '';
+  // Which (lot, participant) pair the settlement table on screen is supposed to hold. Stamping it lets a read that
+  // finishes after the Owner moved on discard its own answer instead of painting it under the new selection.
+  var adminAuctionSettlementKey = '';
   var AUCTION_STATE_LABELS = {
     draft: 'پیش‌نویس', scheduled: 'زمان‌بندی‌شده', open: 'باز', closed: 'بسته‌شده',
     awaiting_owner_decision: 'در انتظار تصمیم مالک', confirmed: 'تأییدشده', rejected: 'ردشده',
@@ -176,6 +179,18 @@
 
   function auctionControls(ids) {
     return ids.map(auctionEl).filter(Boolean);
+  }
+
+  // A chain that rejects before its release never clears its pending flag, and a stuck flag suppresses exactly the
+  // reads and writes that would correct the screen: the Owner has to reload the panel. Every auction chain ends with
+  // this handler on both sides (.then(done, done)) so the release runs whatever happened, and a malformed answer —
+  // the throw inside a success handler — is still reported instead of vanishing as a rejected promise.
+  function settleAuction(release, fallbackMessage) {
+    return function (result) {
+      if (result instanceof Error) setAuctionStatus(result.message || fallbackMessage, true);
+      release();
+      return undefined;
+    };
   }
 
   function auctionAppend(parent, tag, className, text) {
@@ -493,19 +508,25 @@
       return Promise.resolve(adminAuctionTariffsCache);
     }
     if (adminAuctionTariffsRequest) return adminAuctionTariffsRequest;
+    var describeFailure = function (message) {
+      adminAuctionTariffsCache = null;
+      // Releasing the memo on both exits matters because a throw inside the success handler below skipped the
+      // rejection path entirely, and every later read of the rules replayed the same failure.
+      adminAuctionTariffsRequest = null;
+      setAuctionStatus(message, true);
+      return null;
+    };
     adminAuctionTariffsRequest = adminSessionReady.then(function () {
       return api('/api/admin/auction/tariffs');
     }).then(function (data) {
-      if (!data || !Array.isArray(data.tariffs)) throw new Error('ساختار پاسخ قواعد مزایده معتبر نیست.');
+      if (!data || !Array.isArray(data.tariffs)) return describeFailure('ساختار پاسخ قواعد مزایده معتبر نیست.');
       adminAuctionTariffsCache = data.tariffs;
       renderAdminAuctionTariffs(data.tariffs);
       refreshAuctionLotSelectors();
       adminAuctionTariffsRequest = null;
       return adminAuctionTariffsCache;
     }, function (error) {
-      adminAuctionTariffsCache = null;
-      adminAuctionTariffsRequest = null;
-      setAuctionStatus(error.message || 'دریافت قواعد هزینه انجام نشد.', true);
+      describeFailure(error.message || 'دریافت قواعد هزینه انجام نشد.');
       throw error;
     });
     adminAuctionTariffsRequest.catch(function () {});
@@ -579,10 +600,27 @@
     clearAdminAuctionLotConfig();
     auctionAppend(facts, 'p', 'auction-muted', 'در حال دریافت وضعیت اثر…');
     var endpoint = '/api/admin/auction/lots/' + encodeURIComponent(productId);
+    var describeFailure = function (message) {
+      if (adminAuctionLotKey !== productId) return null;
+      adminAuctionLotCache = null;
+      // Releasing the memo is the point: an artwork whose read failed must be readable again, otherwise the failed
+      // answer stayed cached as this lot's result and every later read, including a refresh, replayed it.
+      adminAuctionLotRequest = null;
+      renderAuctionFacts(null);
+      renderAuctionParticipants([]);
+      renderAuctionBids([]);
+      renderAuctionLedger([]);
+      renderAuctionAttempts([]);
+      refreshAuctionLotSelectors();
+      clearAdminAuctionLotConfig();
+      // A missing migration answers 500 with the database's own words; that message is the point of the notice.
+      setAuctionStatus(message + ' اگر جدول‌های مزایده ساخته نشده‌اند، مهاجرت 0013_auction_cycle.sql روی این پایگاه داده اعمال نشده است.', true);
+      return null;
+    };
     adminAuctionLotRequest = adminSessionReady.then(function () {
       return api(endpoint);
     }).then(function (data) {
-      if (!data || !data.snapshot) throw new Error('ساختار پاسخ وضعیت مزایده معتبر نیست.');
+      if (!data || !data.snapshot) return describeFailure('ساختار پاسخ وضعیت مزایده معتبر نیست.');
       // An answer that arrives after the Owner moved to another artwork describes the wrong lot. It is dropped rather
       // than adopted: the figures it carries are what the next save would write onto the lot now on screen.
       if (adminAuctionLotKey !== productId) return null;
@@ -601,19 +639,7 @@
       adminAuctionLotRequest = null;
       return data;
     }, function (error) {
-      if (adminAuctionLotKey !== productId) return null;
-      adminAuctionLotCache = null;
-      adminAuctionLotRequest = null;
-      renderAuctionFacts(null);
-      renderAuctionParticipants([]);
-      renderAuctionBids([]);
-      renderAuctionLedger([]);
-      renderAuctionAttempts([]);
-      refreshAuctionLotSelectors();
-      clearAdminAuctionLotConfig();
-      // A missing migration answers 500 with the database's own words; that message is the point of the notice.
-      setAuctionStatus((error.message || 'خواندن وضعیت مزایده انجام نشد.')
-        + ' اگر جدول‌های مزایده ساخته نشده‌اند، مهاجرت 0013_auction_cycle.sql روی این پایگاه داده اعمال نشده است.', true);
+      describeFailure(error.message || 'خواندن وضعیت مزایده انجام نشد.');
       throw error;
     });
     adminAuctionLotRequest.catch(function () {});
@@ -703,13 +729,11 @@
       // The backend message is already human-readable, including «Fee rules rejected: CODE detail».
       setAuctionStatus(error.message || 'انتشار قواعد هزینه انجام نشد.', true);
       return loadAdminAuctionTariffs(true).catch(function () {});
-    }).then(function () {
+    }).then(settleAuction(release, 'انتشار قواعد هزینه انجام نشد.'), settleAuction(release, 'انتشار قواعد هزینه انجام نشد.'));
+    function release() {
       adminAuctionPublishPending = false;
-      setAuctionBusy(auctionEl('auction-publish-tariff'), auctionControls(['auction-tariff-id', 'auction-entry-fee',
-        'auction-deposit', 'auction-buyer-mode', 'auction-buyer-value', 'auction-seller-mode', 'auction-seller-value',
-        'auction-shipping-payer', 'auction-shipping-estimate', 'auction-shipping-confirmed', 'auction-rounding',
-        'auction-tariff-notes']), false);
-    });
+      setAuctionBusy(button, controls, false);
+    }
   }
 
   function retireAdminAuctionTariff(tariffId) {
@@ -729,10 +753,11 @@
       return loadAdminAuctionTariffs(true);
     }, function (error) {
       setAuctionStatus(error.message || 'بازنشانی قواعد انجام نشد.', true);
-    }).then(function () {
+    }).then(settleAuction(release, 'بازنشانی قواعد انجام نشد.'), settleAuction(release, 'بازنشانی قواعد انجام نشد.'));
+    function release() {
       adminAuctionActionPending = false;
-      setAuctionBusy(auctionEl('auction-refresh'), [], false);
-    });
+      setAuctionBusy(button, [], false);
+    }
   }
 
   function configureAdminAuctionLot(openAfter) {
@@ -781,10 +806,11 @@
       });
     }, function (error) {
       setAuctionStatus(error.message || 'ذخیرهٔ تنظیمات مزایده انجام نشد.', true);
-    }).then(function () {
+    }).then(settleAuction(release, 'ذخیرهٔ تنظیمات مزایده انجام نشد.'), settleAuction(release, 'ذخیرهٔ تنظیمات مزایده انجام نشد.'));
+    function release() {
       adminAuctionLotPending = false;
-      setAuctionBusy(auctionEl('auction-save-lot'), controls, false);
-    });
+      setAuctionBusy(saveButton, controls, false);
+    }
   }
 
   function closeAdminAuctionLot() {
@@ -835,10 +861,11 @@
       return loadAdminAuctionLot(productId);
     }, function (error) {
       setAuctionStatus(error.message || 'ثبت تصمیم انجام نشد.', true);
-    }).then(function () {
+    }).then(settleAuction(release, 'ثبت تصمیم مالک انجام نشد.'), settleAuction(release, 'ثبت تصمیم مالک انجام نشد.'));
+    function release() {
       adminAuctionLotPending = false;
       setAuctionBusy(auctionEl('auction-record-decision'), controls, false);
-    });
+    }
   }
 
   // Open/close share one guarded path so a lot can never be left mid-request by a double click.
@@ -855,10 +882,11 @@
       return loadAdminAuctionLot(productId);
     }, function (error) {
       setAuctionStatus(error.message || fallback, true);
-    }).then(function () {
+    }).then(settleAuction(release, fallback), settleAuction(release, fallback));
+    function release() {
       adminAuctionLotPending = false;
-      setAuctionBusy(auctionEl('auction-close-lot'), controls, false);
-    });
+      setAuctionBusy(button, controls, false);
+    }
   }
 
   function openAdminAuctionLot() {
@@ -880,10 +908,11 @@
       return loadAdminAuctionLot(productId);
     }, function (error) {
       setAuctionStatus(error.message || 'باز کردن مزایده انجام نشد.', true);
-    }).then(function () {
+    }).then(settleAuction(release, 'باز کردن مزایده انجام نشد.'), settleAuction(release, 'باز کردن مزایده انجام نشد.'));
+    function release() {
       adminAuctionLotPending = false;
       setAuctionBusy(auctionEl('auction-open-lot'), controls, false);
-    });
+    }
   }
 
   function auctionMoneyFields() {
@@ -927,10 +956,11 @@
       return loadAdminAuctionLot(productId);
     }, function (error) {
       setAuctionStatus(error.message || fallback, true);
-    }).then(function () {
+    }).then(settleAuction(release, fallback), settleAuction(release, fallback));
+    function release() {
       adminAuctionActionPending = false;
-      setAuctionBusy(auctionEl('auction-record-capture'), auctionControls(auctionMoneyFields()), false);
-    });
+      setAuctionBusy(auctionEl('auction-record-capture'), controls, false);
+    }
   }
 
   function recordAdminAuctionCapture() {
@@ -1053,10 +1083,11 @@
       return loadAdminAuctionLot(true);
     }, function (error) {
       setAuctionStatus(error.message || 'بستن تلاش دریافت انجام نشد.', true);
-    }).then(function () {
+    }).then(settleAuction(release, 'بستن تلاش دریافت انجام نشد.'), settleAuction(release, 'بستن تلاش دریافت انجام نشد.'));
+    function release() {
       adminAuctionActionPending = false;
-      setAuctionBusy(auctionEl('auction-begin-attempt'), auctionControls(auctionMoneyFields()), false);
-    });
+      setAuctionBusy(auctionEl('auction-begin-attempt'), controls, false);
+    }
   }
 
   function reconcileAdminAuctionSettlement() {
@@ -1140,6 +1171,13 @@
       });
   }
 
+  // Either half of the pair can move while a read is in flight: the participant table stays clickable and the lot
+  // select stays usable. Invalidating the key is what turns a late answer into a discarded one.
+  function clearAdminAuctionSettlements() {
+    adminAuctionSettlementKey = '';
+    renderAuctionSettlements(auctionEl('auction-settlement-list'), []);
+  }
+
   function loadAdminAuctionSettlements() {
     var productId = auctionSelectedLot();
     var body = auctionMoneyBody(null);
@@ -1148,23 +1186,35 @@
     if (!host) return;
     if (adminAuctionActionPending) return;
     adminAuctionActionPending = true;
+    // The read belongs to one (lot, participant) pair. The participant table stays clickable while the money controls
+    // are busy, so the Owner can pick somebody else mid-read; this key is what stops the late answer from painting
+    // the previous participant's settlement figures under the new participant's name.
+    var asked = productId + '|' + body.customerId;
+    adminAuctionSettlementKey = asked;
     var controls = auctionControls(auctionMoneyFields());
     setAuctionBusy(auctionEl('auction-load-settlements'), controls, true);
     setAuctionStatus('در حال خواندن تاریخچهٔ تسویه…', false);
     adminSessionReady.then(function () {
       return api('/api/admin/auction/lots/' + encodeURIComponent(productId) + '/settlements/' + encodeURIComponent(body.customerId));
     }).then(function (data) {
+      if (adminAuctionSettlementKey !== asked) {
+        setAuctionStatus('انتخاب مشتری عوض شد؛ تاریخچهٔ تسویهٔ ' + String(body.customerId)
+          + ' نوشته نشد. برای مشتری تازه دوباره بخوانید.', true);
+        return;
+      }
       var settlements = data && Array.isArray(data.settlements) ? data.settlements : [];
       renderAuctionSettlements(host, settlements);
       setAuctionStatus(settlements.length
         ? auctionNumber(settlements.length) + ' رکورد تسویه برای این مشتری خوانده شد؛ تازه‌ترین در بالا.'
         : 'هنوز تسویه‌ای برای این مشتری محاسبه نشده است.', false);
     }, function (error) {
+      if (adminAuctionSettlementKey !== asked) return;
       setAuctionStatus(error.message || 'خواندن تاریخچهٔ تسویه انجام نشد.', true);
-    }).then(function () {
+    }).then(settleAuction(release, 'خواندن تاریخچهٔ تسویه انجام نشد.'), settleAuction(release, 'خواندن تاریخچهٔ تسویه انجام نشد.'));
+    function release() {
       adminAuctionActionPending = false;
-      setAuctionBusy(auctionEl('auction-load-settlements'), auctionControls(auctionMoneyFields()), false);
-    });
+      setAuctionBusy(auctionEl('auction-load-settlements'), controls, false);
+    }
   }
 
   function auctionResultLine(host, label, value, needsDecision) {
@@ -1267,7 +1317,10 @@
     var refresh = auctionEl('auction-refresh');
     if (refresh) refresh.addEventListener('click', function () { loadAdminAuctionPanel(true); });
     var lotSelect = auctionEl('auction-lot-select');
-    if (lotSelect) lotSelect.addEventListener('change', function () { loadAdminAuctionLot(true); });
+    if (lotSelect) lotSelect.addEventListener('change', function () {
+      clearAdminAuctionSettlements();
+      loadAdminAuctionLot(true);
+    });
     var participantRows = auctionEl('auction-participant-rows');
     if (participantRows) {
       participantRows.addEventListener('click', function (event) {
@@ -1278,6 +1331,9 @@
         var select = auctionEl('auction-customer');
         if (!select) return;
         select.value = String(button.dataset.auctionCustomer || '');
+        // Whatever the settlement table holds belongs to whoever was picked before this click, including a read that
+        // is still on its way back.
+        clearAdminAuctionSettlements();
         setAuctionStatus('مشتری ' + String(button.dataset.auctionCustomer || '') + ' برای تسویه انتخاب شد.', false);
       });
     }

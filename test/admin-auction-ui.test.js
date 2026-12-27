@@ -95,6 +95,9 @@ function attachChildren(node) {
 async function bootAuctionPanel({ lot = LOT, overrides = {}, recordDom = false } = {}) {
   const calls = [];
   const elements = new Map();
+  // A deferred answer is a read the test decides when to finish, so a late reply can be released after the Owner
+  // has moved on. That ordering is the whole point of the stale-paint tests; a settled stub cannot express it.
+  const deferred = [];
   const fetchImpl = async (url, options = {}) => {
     const body = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body ?? null);
     calls.push({ url: String(url), method: options.method || 'GET', body });
@@ -105,6 +108,11 @@ async function bootAuctionPanel({ lot = LOT, overrides = {}, recordDom = false }
       const result = typeof answer === 'function' ? answer(body, meta) : answer;
       // A pending override never settles, so a test can pin what the panel does while a read is still running.
       if (result && result.pending) return new Promise(() => {});
+      if (result && result.deferred) {
+        return new Promise((resolve) => {
+          deferred.push({ url: String(url), json: result.json, status: result.status || 200, resolve });
+        });
+      }
       return { status: result.status || 200, ok: (result.status || 200) < 400, json: async () => result.json, text: async () => JSON.stringify(result.json) };
     }
     if (String(url).endsWith('/api/admin/products')) {
@@ -150,7 +158,18 @@ async function bootAuctionPanel({ lot = LOT, overrides = {}, recordDom = false }
   const api = {
     calls, fetchImpl, getElement, tab,
     callsTo: (fragment) => calls.filter((call) => call.url.includes(fragment)),
-    record: (id) => attachChildren(getElement(id))
+    record: (id) => attachChildren(getElement(id)),
+    // Release a held read with the payload it was issued for. Out-of-order releases are how a test builds the
+    // overlapping replies that a real network produces without the panel ever asking for them.
+    holds: () => deferred.filter((box) => !box.settled).length,
+    release(url, json) {
+      const box = deferred.find((entry) => !entry.settled && entry.url === String(url));
+      if (!box) throw new Error('no open deferred read for ' + url);
+      box.settled = true;
+      const payload = json === undefined ? box.json : json;
+      box.resolve({ status: box.status, ok: box.status < 400, json: async () => payload, text: async () => JSON.stringify(payload) });
+      return payload;
+    }
   };
   return api;
 }
@@ -423,6 +442,134 @@ test('the lot form refuses to save before the selected lot has been read', async
   assert.equal(writes.length, 0, 'an unread lot is not configured from another lot’s fields');
   assert.match(api.getElement('auction-status').textContent, /خوانده نشده|خوانده نشد/,
     'and the panel says why instead of accepting the click');
+});
+
+// Audit item 5a: a settlement history is read for one (lot, participant) pair and painted into a table the Owner is
+// looking at. Nothing stamped the reply, so the answer for the first participant could land after the Owner had
+// picked another, and its figures then sat under the wrong name.
+//
+// Audit item 5b: the busy flags were released on the success side of each chain only. A 200 whose body was missing
+// the record it promised threw inside the success handler, so the release never ran — and a stuck flag suppresses
+// the very reads that would correct the screen, which is how lot A’s figures survive a switch to lot B.
+function flattenNodes(node, out = []) {
+  (node.children || []).forEach((child) => { out.push(child); flattenNodes(child, out); });
+  return out;
+}
+
+const SETTLEMENT_CUST_1 = {
+  settlementId: 'set-1', stage: 'proposed', tariffId: 'tariff-2027-1', engineVersion: '1', fingerprint: 'c'.repeat(64),
+  finalInvoiceIssued: false, buyerPayableToman: 16_000_000, refundableRial: 20_000_000, sellerNetRial: 155_000_000,
+  lines: { entryFeeRial: 5_000_000, depositRial: 20_000_000, hammerRial: 160_000_000 }, createdAt: 1_800_095_000_000
+};
+
+test('a settlement history that lands late is never painted under another participant', async () => {
+  const historyUrl = AUCTION_ROUTE + 'lots/lot-1/settlements/cust-1';
+  const api = await bootAuctionPanel({
+    recordDom: true,
+    overrides: { [historyUrl]: { deferred: true, json: { settlements: [SETTLEMENT_CUST_1] } } }
+  });
+  await openAuctionTab(api);
+  // The shared stub discards appended children unless a test asks for them, so the table is made real before the
+  // read whose painting is under test.
+  api.record('auction-settlement-list');
+  api.getElement('auction-customer').value = 'cust-1';
+  api.getElement('auction-load-settlements').handlers.click();
+  await settle(4);
+  assert.equal(api.holds(), 1, 'the history read is still in flight');
+  assert.equal(api.getElement('auction-load-settlements').disabled, true, 'and the money controls are busy while it runs');
+  // Picking a row is not one of the busy controls, so this click is available to the Owner mid-read by design.
+  const pick = makeElement('button');
+  pick.dataset.auctionCustomer = 'cust-2';
+  api.getElement('auction-participant-rows').handlers.click({
+    target: { closest: (selector) => (selector === 'button[data-auction-action="pick"]' ? pick : null) }
+  });
+  assert.equal(api.getElement('auction-customer').value, 'cust-2', 'the selection moved while the read ran');
+  api.release(historyUrl);
+  await settle(12);
+  const painted = flattenNodes(api.getElement('auction-settlement-list'));
+  assert.equal(api.getElement('auction-settlement-list').children.length, 0,
+    'cust-1’s history is dropped instead of painted for cust-2');
+  assert.equal(painted.filter((node) => String(node.className).includes('auction-record')).length, 0,
+    'and no row of it reaches the table');
+  assert.match(api.getElement('auction-status').textContent, /انتخاب|دوباره/,
+    'and the panel says the answer was discarded rather than leaving the Owner to guess');
+  assert.equal(api.getElement('auction-load-settlements').disabled, false, 'the released read frees its controls');
+});
+
+test('a malformed publish answer frees the button and still reports a problem', async () => {
+  const api = await bootAuctionPanel({
+    overrides: { [AUCTION_ROUTE + 'tariffs']: (body, meta) => (meta.method === 'POST' ? { json: { ok: true } } : { json: { tariffs: [] } }) }
+  });
+  await openAuctionTab(api);
+  api.getElement('auction-tariff-id').value = 'tariff-2027-3';
+  api.getElement('auction-entry-fee').value = '500000';
+  api.getElement('auction-deposit').value = '2000000';
+  api.getElement('auction-buyer-mode').value = 'none';
+  api.getElement('auction-seller-mode').value = 'none';
+  api.getElement('auction-shipping-payer').value = 'none';
+  api.getElement('auction-tariff-form').handlers.submit({ preventDefault() {} });
+  await settle(12);
+  assert.equal(api.callsTo(AUCTION_ROUTE + 'tariffs').filter((call) => call.method === 'POST').length, 1, 'the publish was attempted');
+  assert.equal(api.getElement('auction-publish-tariff').disabled, false, 'an unusable answer releases the button it locked');
+  assert.match(api.getElement('auction-status').textContent, /معتبر نیست/, 'and is reported, not left as a stuck spinner');
+  api.getElement('auction-tariff-form').handlers.submit({ preventDefault() {} });
+  await settle(12);
+  assert.equal(api.callsTo(AUCTION_ROUTE + 'tariffs').filter((call) => call.method === 'POST').length, 2,
+    'the Owner can act again without reloading the page');
+});
+
+test('a malformed lot save answer leaves the next lot readable', async () => {
+  const unusableSave = function (body, meta) {
+    if (meta.method === 'PUT') return { json: { written: true } };
+    return { json: LOT_A };
+  };
+  const api = await bootAuctionPanel({
+    lot: LOT_A,
+    overrides: {
+      '/api/admin/auction/lots/lot-1': unusableSave,
+      '/api/admin/auction/lots/lot-2': { json: LOT_B }
+    }
+  });
+  await settle();
+  api.tab.handlers.click();
+  await settle(10);
+  await selectAuctionLot(api, 'lot-1');
+  api.getElement('auction-lot-tariff').value = 'tariff-2027-1';
+  api.getElement('auction-save-lot').handlers.click();
+  await settle(12);
+  assert.equal(api.calls.filter((call) => call.method === 'PUT').length, 1, 'the save was sent once');
+  assert.match(api.getElement('auction-status').textContent, /معتبر نیست/, 'the unusable answer is reported');
+  assert.equal(api.getElement('auction-save-lot').disabled, false, 'and it frees the controls it locked');
+  // The stuck flag used to swallow this read: loadAdminAuctionLot returns early while a lot write is "pending", so
+  // the form kept showing lot A and a later save wrote lot A’s figures onto lot B.
+  await selectAuctionLot(api, 'lot-2');
+  assert.ok(api.callsTo('/api/admin/auction/lots/lot-2').length >= 1, 'the switch still reads lot B');
+  assert.deepEqual(LOT_CONFIG_FIELDS.map((id) => api.getElement(id).value), ['', '', '', ''],
+    'so lot B’s own settings are on screen, not lot A’s');
+});
+
+test('a malformed lot read is retried instead of remembered forever', async () => {
+  // The lot read caches its in-flight promise. When the answer was unusable the cache was never cleared, so the
+  // rejected read was handed back for that artwork for the rest of the session, and تازه‌سازی changed nothing.
+  let lotReads = 0;
+  const api = await bootAuctionPanel({
+    lot: LOT_A,
+    overrides: {
+      '/api/admin/auction/lots/lot-1': function (body, meta) {
+        lotReads += 1;
+        return { json: lotReads === 1 ? { snapshotMissing: true } : LOT_A };
+      }
+    }
+  });
+  await settle();
+  api.tab.handlers.click();
+  await settle(10);
+  await selectAuctionLot(api, 'lot-1');
+  assert.equal(lotReads, 1, 'the unusable answer was read once');
+  assert.match(api.getElement('auction-status').textContent, /معتبر نیست|مهاجرت/, 'and it was reported');
+  await selectAuctionLot(api, 'lot-1');
+  assert.equal(lotReads, 2, 'reading the same artwork again issues a real request rather than replaying the failed one');
+  assert.equal(api.getElement('auction-minimum-bid').value, '12000000', 'and the good answer paints normally');
 });
 
 test('the panel paints a masked address and has no path that reads a whole one from the lot payload', () => {
