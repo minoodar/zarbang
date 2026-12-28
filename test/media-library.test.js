@@ -106,14 +106,19 @@ function settingKeys(db) {
 
 // --- the backend question ------------------------------------------------------------------------------------------------
 
-test('the library has one registered backend and it is the local sample that holds nothing', () => {
+test('the library registers the local sample and the r2 backend the Owner selected on 2026-12-28', () => {
   assert.deepEqual(MEDIA_BACKEND_CONTRACT.slice(), ['key', 'production', 'delivery']);
   assert.equal(isMediaBackend(localSampleMediaBackend), true);
   assert.equal(isMediaBackend({ key: 'x', production: false }), false,
     'a backend that cannot answer the delivery question is not a backend');
   assert.equal(isMediaBackend(null), false);
-  assert.equal(listMediaBackends().length, 1, 'this phase registers exactly one backend');
-  assert.deepEqual(listMediaBackends()[0], { key: LOCAL_SAMPLE_MEDIA_KEY, production: false });
+  // Amended 2026-12-28: this asserted exactly one backend while the storage decision was open. The Owner chose r2
+  // (docs/media-storage-platform-review.md, Option F), and test/media-r2.test.js defends that adapter. The local
+  // sample stays registered and stays local-only.
+  assert.deepEqual(listMediaBackends(), [
+    { key: LOCAL_SAMPLE_MEDIA_KEY, production: false },
+    { key: 'r2', production: true }
+  ]);
   assert.equal(localSampleMediaBackend.production, false, 'no checked-in backend may be usable outside local development');
 
   const local = localSampleMediaBackend.delivery({ ENVIRONMENT: 'local' }, { objectKey: 'media/abc.png' });
@@ -127,7 +132,8 @@ test('the library has one registered backend and it is the local sample that hol
   assert.equal(getMediaBackend(null), null);
   assert.equal(getMediaBackend(''), null);
   assert.equal(getMediaBackend('Local-Sample'), null, 'the key is case-sensitive, so a typo resolves to nothing');
-  assert.equal(getMediaBackend('r2'), null, 'a backend nobody wrote is not silently substituted');
+  assert.equal(getMediaBackend('r2-prod'), null, 'a backend nobody wrote is not silently substituted');
+  assert.equal(getMediaBackend('R2'), null, 'and that holds for the backend the Owner did select');
   assert.equal(getMediaBackend(LOCAL_SAMPLE_MEDIA_KEY), localSampleMediaBackend);
 });
 
@@ -292,11 +298,17 @@ test('with no backend selected, and outside local development, the library files
   assert.equal((await media(nonLocal.env, '/status', { auth: nonLocalAuth })).payload.servesBytes, false);
   assert.equal((await media(nonLocal.env, '/status', { auth: nonLocalAuth })).payload.writable, false);
 
-  // Inertness is also a configuration fact: no checked-in wrangler config selects a backend, and no operational switch
-  // was invented for the library, so the gate stays exactly where the Owner left it.
-  for (const name of ['wrangler.toml', 'wrangler.production.toml', 'wrangler.preview.toml']) {
+  // Inertness is also a configuration fact. The Owner selected r2 for Production on 2026-12-28, so that one config names
+  // a backend and a bucket; the local and preview configs still name neither, and no operational switch was invented
+  // for the library, so the gate stays exactly where the Owner left it.
+  const production = await readFile(new URL('../worker/wrangler.production.toml', import.meta.url), 'utf8');
+  assert.match(production, /^MEDIA_BACKEND = "r2"$/m, 'production selects the backend the Owner chose, by exact name');
+  assert.match(production, /bucket_name = "zarbang-media-prod"/, 'and binds the one bucket that holds masters');
+  assert.match(production, /binding = "MEDIA_BUCKET"/, 'under the binding name worker/src/media/r2.js reads');
+  for (const name of ['wrangler.toml', 'wrangler.preview.toml']) {
     const config = await readFile(new URL('../worker/' + name, import.meta.url), 'utf8');
     assert.equal(config.includes('MEDIA_BACKEND'), false, name + ' must not select a media backend');
+    assert.equal(config.includes('r2_buckets'), false, name + ' must not bind a bucket');
   }
   const gatesBefore = settingKeys(db).filter((key) => key.startsWith('ops_') || key === 'site_mode');
   assert.deepEqual(gatesBefore, ['ops_auction_participation', 'ops_customer_accounts', 'ops_customer_registration',

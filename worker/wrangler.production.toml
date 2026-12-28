@@ -14,6 +14,13 @@ EMAIL_MODE = "resend"
 EMAIL_KEY_VERSION = "v1"
 CUSTOMER_EMAIL_ORIGIN = "https://api.zarbang.ir"
 RESEND_FROM = "Zarbang <noreply@mail.zarbang.ir>"
+# The media backend the Owner selected on 2026-12-28. Exact match against worker/src/media/registry.js, and no
+# default: absent or misspelled, the library refuses writes and reports why.
+MEDIA_BACKEND = "r2"
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "zarbang-media-prod"
 
 [[d1_databases]]
 binding = "DB"

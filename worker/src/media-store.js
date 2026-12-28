@@ -185,6 +185,27 @@ export async function assetDetail(env, rawId, backendName) {
   };
 }
 
+// The minimum a byte route needs: which row, and which derived key it is allowed to read. Nothing here is accepted
+// back from a request, so the object a caller can fetch is always the one this row was filed under.
+export async function assetLocator(env, rawId) {
+  const id = validateMediaAssetId(rawId);
+  let row;
+  try {
+    row = await env.DB.prepare('SELECT id, format, byte_length, sha256, object_key, revision FROM media_assets WHERE id = ?').bind(id).first();
+    must(row, 404, 'Media asset not found');
+  } catch (error) {
+    requireMedia(error);
+  }
+  return {
+    id: row.id,
+    format: row.format,
+    byteLength: Number(row.byte_length),
+    digest: row.sha256,
+    objectKey: row.object_key,
+    revision: Number(row.revision)
+  };
+}
+
 // A write needs a selected backend, and a backend that is not production-capable is refused outside local development.
 // Both answers are 503 rather than 403: this is not a permission the Owner lacks, it is a component the deployment
 // does not have, and the message names what has to be decided.
@@ -196,11 +217,25 @@ function requireImportBackend(env) {
   return backend;
 }
 
+// A backend that answers the delivery question is not necessarily one that can be handed bytes. Uploading needs the
+// second thing as well, and the answer comes from the backend itself rather than from a name match.
+export function requireByteBackend(env) {
+  const backend = requireImportBackend(env);
+  must(backend.acceptsBytes === true, 503,
+    'The ' + backend.key + ' backend holds no bytes, so an upload has nowhere to go');
+  return backend;
+}
+
 // Filing is idempotent by digest, which is what the UNIQUE constraint is for: requesting the same picture twice
 // reports the row that already exists instead of describing the same bytes under a second label. The inserts are one
 // batch, so a list cannot be half-filed.
-export async function importAssets(env, input, { now = Date.now() } = {}) {
-  requireImportBackend(env);
+export async function importAssets(env, input, { now = Date.now(), bytesStored = false } = {}) {
+  const backend = requireImportBackend(env);
+  // A backend that can hold files makes a description without bytes a lie, so metadata-only filing is refused once the
+  // Owner selects one. media-api.js sets bytesStored only after the master is in the bucket, so the upload route is the
+  // only way to file an asset then, and the row is always written second.
+  must(bytesStored || backend.acceptsBytes !== true, 409,
+    'The ' + backend.key + ' backend stores real files, so an image is filed by uploading it rather than by describing it');
   const { assets } = validateMediaImport(input);
   const digests = assets.map((asset) => asset.digest);
   let known;

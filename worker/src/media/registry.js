@@ -1,12 +1,16 @@
 // Media backend registry, mirroring the email and gateway registries: a small frozen map keyed by the exact value the
-// Owner puts in MEDIA_BACKEND, looked up by string, with no implicit default. Only the local sample backend is seeded
-// here. Nothing enables it — MEDIA_BACKEND is absent in every checked-in environment, so every lookup resolves to null
-// and the library refuses writes while still serving its own metadata. registerMediaBackend exists so a backend
-// selected by the Owner can be added without touching the store's rules.
+// Owner puts in MEDIA_BACKEND, looked up by string, with no implicit default. Nothing enables a backend by itself —
+// MEDIA_BACKEND is what selects one, and an unset or misspelled name resolves to null so the library refuses writes
+// while still serving its own metadata. registerMediaBackend exists so a backend the Owner selects is one entry here.
+//
+// Two backends are seeded. local-sample describes pictures and holds no bytes, and is refused outside local
+// development. r2 is the backend the Owner selected on 2026-12-28 for real master storage; it is production-capable,
+// and media-api.js only accepts file contents while the selected backend reports acceptsBytes.
 import { isMediaBackend } from './contract.js';
 import { localSampleMediaBackend } from './local-sample.js';
+import { r2MediaBackend } from './r2.js';
 
-const backends = new Map([[localSampleMediaBackend.key, localSampleMediaBackend]]);
+const backends = new Map([[localSampleMediaBackend.key, localSampleMediaBackend], [r2MediaBackend.key, r2MediaBackend]]);
 
 export function getMediaBackend(name) {
   return typeof name === 'string' && name !== '' ? (backends.get(name) || null) : null;
