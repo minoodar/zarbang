@@ -152,6 +152,16 @@ export function validateMarkdown(value) {
   return text;
 }
 
+// The sentence `worker/migrations/store/0001_initial.sql` seeds into the three legal pages. That file is already applied
+// to every database this project has, so the string cannot be changed there without making a fresh database disagree
+// with a deployed one; naming it here instead lets the panel tell the Owner that a page still holds the seed text
+// rather than legal content. A visitor never sees it: the public projection omits pages while the catalogue is closed.
+export const SITE_PAGE_PLACEHOLDER = 'Placeholder — the owner will provide the final text.';
+
+export function isSitePagePlaceholder(markdown) {
+  return markdown === SITE_PAGE_PLACEHOLDER;
+}
+
 const PHONE_PATTERN = /^\+?[0-9][0-9 ()-]{6,28}$/;
 
 // The four public contact facts are stored as four independent site_settings keys, so the owner can correct one

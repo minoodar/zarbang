@@ -2056,6 +2056,14 @@
     return request;
   }
 
+  // The three legal pages are created by the first migration with one seed sentence. Shown as plain text in the editor
+  // that sentence looks like finished content, so the panel says out loud that the page is still unauthored.
+  function pageNote(page) {
+    return page && page.placeholder
+      ? 'این هنوز متن جای‌نگهدار اولیهٔ پایگاه داده است؛ متن حقوقی نوشته نشده.'
+      : '';
+  }
+
   function loadAdminPages() {
     var selector = document.getElementById('page-key');
     var content = document.getElementById('page-content');
@@ -2067,7 +2075,7 @@
       if (adminPageKeys.indexOf(key) === -1) return;
       if (Object.prototype.hasOwnProperty.call(adminPagesCache, key)) {
         content.value = adminPagesCache[key].markdown;
-        status.textContent = '';
+        status.textContent = pageNote(adminPagesCache[key]);
       } else {
         content.value = '';
         var error = adminPagesErrors[key];
@@ -2140,7 +2148,9 @@
       delete adminPagesErrors[key];
       return fetchAdminPage(key).then(function (page) {
         content.value = page.markdown;
-        setPageSaveStatus('صفحه ذخیره و دوباره بارگذاری شد.', false);
+        setPageSaveStatus(pageNote(page)
+          ? 'صفحه ذخیره شد، اما هنوز همان متن جای‌نگهدار است.'
+          : 'صفحه ذخیره و دوباره بارگذاری شد.', false);
       }, function (error) {
         setPageSaveStatus('صفحه ذخیره شد، اما بارگذاری دوباره ناموفق بود: ' + (error.message || 'خطا در دریافت صفحه.'), true);
       });

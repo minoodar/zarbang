@@ -10,7 +10,7 @@ import {
   CONTENT_KEYS, CONTENT_LANGUAGES, CONTENT_MAX_BLOB_LENGTH, CONTENT_PAGES,
   CONTENT_SETTING_KEYS, contentField, contentSchema, filterContentMap
 } from '../worker/src/content-schema.js';
-import { validateContentSettings } from '../worker/src/validation.js';
+import { validateContentSettings, SITE_PAGE_PLACEHOLDER } from '../worker/src/validation.js';
 import { PAGES_FILES } from '../scripts/build-pages.mjs';
 
 // Editable public copy. The promise this file defends is narrow but load-bearing: the owner can change visitor-facing
@@ -591,5 +591,35 @@ test('the notice owner preview label is editable, independent of the landing ent
     assert.equal(malformed.nodes['notice.ownerPreview'].textContent, 'نمایش ویژه مدیر', 'a malformed document falls back');
     const offline = await loadI18n({ fetchImpl: () => { throw new Error('offline'); } });
     assert.equal(offline.nodes['notice.ownerPreview'].textContent, 'نمایش ویژه مدیر', 'an unreachable API must not remove the entry');
+  } finally { db.close(); }
+});
+
+// The three legal pages arrive from the first migration carrying one English seed sentence. Read back into the editor
+// that sentence is indistinguishable from authored content, so the API names it and the panel says the page is still
+// unauthored. Saving real text clears the flag, and while Coming Soon is on no page body reaches a visitor at all.
+test('the page editor reports the seed placeholder instead of presenting it as finished legal text', async () => {
+  const { db, env } = await createEnv();
+  try {
+    const session = await adminSession(env);
+    for (const key of ['rules', 'privacy', 'refunds']) {
+      const got = await call(root + '/api/admin/pages/' + key, env, { session });
+      assert.equal(got.status, 200, key + ': the editor can read its page');
+      assert.equal(got.payload.markdown, SITE_PAGE_PLACEHOLDER, key + ': the row still holds the seeded sentence');
+      assert.equal(got.payload.placeholder, true, key + ': and the payload says so');
+    }
+    const contact = await call(root + '/api/admin/pages/contact', env, { session });
+    assert.equal(contact.payload.placeholder, false, 'the contact page carries real content');
+
+    const saved = await call(root + '/api/admin/pages/rules', env, {
+      method: 'PUT', session, body: { markdown: 'شرایط شرکت در حراج را مالک اینجا می‌نویسد.' }
+    });
+    assert.equal(saved.status, 200);
+    const reread = await call(root + '/api/admin/pages/rules', env, { session });
+    assert.equal(reread.payload.placeholder, false, 'authoring real text clears the note');
+    assert.equal(reread.payload.markdown, 'شرایط شرکت در حراج را مالک اینجا می‌نویسد.');
+    assert.ok(/page\.placeholder/.test(adminJs), 'the panel consults the flag rather than matching the string itself');
+
+    const site = await publicSite(env);
+    assert.deepEqual(site.payload.pages, {}, 'Coming Soon leaves no page body reachable from the public route');
   } finally { db.close(); }
 });

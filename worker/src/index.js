@@ -51,6 +51,7 @@ import {
   HttpError, parseCsvCell, requireString, validateEntry, validateGateway,
   validateContactSettings, validateEnamadSettings, validateMarkdown, validatePageKey, validateProduct, validateSettings,
   validateAppearanceSettings, APPEARANCE_DEFAULTS, PUBLIC_LANGUAGES, PERSIAN_FONTS, ENGLISH_FONTS, validateContentSettings,
+  isSitePagePlaceholder,
   SITE_MODES, SITE_MODE_DEFAULT, validateSiteMode, validateSiteModeRequest,
   TERMS_TEXT_MAX, validateTermsPublishRequest, validateTermsVersion
 } from './validation.js';
@@ -991,7 +992,7 @@ async function handleAdmin(request, env, url, session) {
   if (method === 'GET' && path.startsWith('/api/admin/pages/')) {
     const key = validatePageKey(path.slice('/api/admin/pages/'.length));
     const row = await env.DB.prepare('SELECT page_key, title, markdown, updated_at FROM site_pages WHERE page_key = ?').bind(key).first();
-    if (!row) throw new HttpError(404, 'Page not found'); return json({ key: row.page_key, title: row.title, markdown: row.markdown, updatedAt: row.updated_at });
+    if (!row) throw new HttpError(404, 'Page not found'); return json({ key: row.page_key, title: row.title, markdown: row.markdown, updatedAt: row.updated_at, placeholder: isSitePagePlaceholder(row.markdown) });
   }
   if (method === 'PUT' && path.startsWith('/api/admin/pages/')) {
     const key = validatePageKey(path.slice('/api/admin/pages/'.length)); const body = await readJson(request);
