@@ -9,11 +9,18 @@ assets = { directory = "./_public", binding = "ASSETS", run_worker_first = true 
 ENVIRONMENT = "production"
 PUBLIC_ORIGIN = "https://zarbang.ir"
 ENCRYPTION_KEY_VERSION = "v1"
-ENTRY_API_ENABLED = "false"
+# The Owner's single public-access key is the site mode (Coming Soon), stored in D1. The variables below are ceilings
+# that say only whether this environment *could* serve a capability; the stored ops_* switch still has to agree, and
+# since 2026-12-29 that switch follows the site mode unless the Owner pins it. Exact string "true" is the only open
+# answer, so a missing or misspelled value keeps failing closed.
+ENTRY_API_ENABLED = "true"
 EMAIL_MODE = "resend"
 EMAIL_KEY_VERSION = "v1"
 CUSTOMER_EMAIL_ORIGIN = "https://api.zarbang.ir"
 RESEND_FROM = "Zarbang <noreply@mail.zarbang.ir>"
+# Registration additionally needs ops_customer_registration to be open, which it is only when the site is open, so
+# turning this on publishes no account form while Coming Soon stays on.
+CUSTOMER_REGISTRATION_ENABLED = "true"
 # The media backend the Owner selected on 2026-12-28. Exact match against worker/src/media/registry.js, and no
 # default: absent or misspelled, the library refuses writes and reports why.
 MEDIA_BACKEND = "r2"

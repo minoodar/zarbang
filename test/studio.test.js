@@ -1047,7 +1047,8 @@ test('building and publishing a page leaves every production gate closed', async
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM customers').get().count, 0);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM entries').get().count, 0);
     assert.deepEqual(opsRows(db), switchesBefore, 'no operational switch moved');
-    assert.equal(opsRows(db).filter((row) => row.setting_value !== 'false').length, 0, 'every switch is still off');
+    assert.equal(opsRows(db).filter((row) => row.setting_value === 'true').length, 0,
+      'no switch was pinned open, so nothing the studio touched can serve a customer');
     assert.equal((await call('/api/customer/register', env, { method: 'POST', body: { email: 'x@y.test', password: 'secret12345' } })).status, 404,
       'registration stays unreachable: the studio grants no customer capability');
     const mode = await call('/api/admin/site-mode', env, { session });

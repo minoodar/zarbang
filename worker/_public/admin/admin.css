@@ -384,6 +384,7 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 #panel-ops .ops-pill.is-off{border-color:#4a4028;background:#241f14;color:#e6cd92}
 #panel-ops .ops-flag,#panel-ops .ops-gaps{display:block;margin-block-start:4px;color:#e0c98e;font-size:9px}
 #panel-ops .ops-gaps{direction:ltr;text-align:start;color:#8f9aab;font-family:monospace}
+#panel-ops .ops-choice{width:100%;min-width:150px;min-height:38px;padding:8px 11px;border:1px solid #343d4a;border-radius:10px;background:#11151b;color:var(--text);font-size:11px;font-family:inherit}
 #panel-ops .ops-env{display:inline-block;font-size:9px;color:#9cdbb8}
 #panel-ops .ops-env.is-blocked{color:#e6cd92}
 #panel-ops .ops-summary{margin:0 0 10px;color:#c2c8d1;font-size:11px;line-height:2}

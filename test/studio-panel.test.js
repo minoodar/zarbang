@@ -14,9 +14,12 @@ import vm from 'node:vm';
 import { STUDIO_ARTWORK_KEYS } from '../worker/src/studio-schema.js';
 
 const ADMIN_DIR = new URL('../worker/_public/admin/', import.meta.url);
-const adminHtml = await readFile(new URL('index.html', ADMIN_DIR), 'utf8');
-const adminJs = await readFile(new URL('admin.js', ADMIN_DIR), 'utf8');
-const adminCss = await readFile(new URL('admin.css', ADMIN_DIR), 'utf8');
+// A Windows checkout with core.autocrlf hands these files CRLF endings. The assertions below quote the source with
+// real line breaks, so the test reads the same text on every platform instead of only on the one it was written on.
+const readSource = async (url) => (await readFile(url, 'utf8')).replace(/\r\n/g, '\n');
+const adminHtml = await readSource(new URL('index.html', ADMIN_DIR));
+const adminJs = await readSource(new URL('admin.js', ADMIN_DIR));
+const adminCss = await readSource(new URL('admin.css', ADMIN_DIR));
 
 function functionBody(name) {
   const match = new RegExp('function ' + name + '\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}').exec(adminJs);
@@ -837,7 +840,7 @@ test('the artworks page is previewed in the shared frame and promises nothing pu
 
 test('the showcase page is styled as a catalogue, three columns wide on a desktop', async () => {
   const blockCss = await readFile(new URL('../worker/_public/studio/studio-blocks.css', import.meta.url), 'utf8');
-  const preview = await readFile(new URL('../worker/_public/studio/preview.js', import.meta.url), 'utf8');
+  const preview = await readSource(new URL('../worker/_public/studio/preview.js', import.meta.url));
   assert.match(blockCss, /\.zb-showcase__grid\s*\{[^}]*grid-template-columns: repeat\(1, minmax\(0, 1fr\)\)/,
     'a phone gets one column and nothing to scroll sideways');
   assert.match(blockCss, /@media \(min-width: 40rem\) \{ \.zb-showcase__grid \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/,
@@ -863,7 +866,7 @@ test('the showcase page is styled as a catalogue, three columns wide on a deskto
 });
 
 test('a work picked in an unsaved draft reaches the live preview by name, through the admin API only', async () => {
-  const preview = await readFile(new URL('../worker/_public/studio/preview.js', import.meta.url), 'utf8');
+  const preview = await readSource(new URL('../worker/_public/studio/preview.js', import.meta.url));
   assert.match(preview, /\/preview\?slot=draft&want=' \+ encodeURIComponent\(slugs\.join\(','\)\)\s*\+\s*'&wantGroups=' \+ encodeURIComponent\(groups\.join\(','\)\)/,
     'the frame asks the server for a pick the stored document does not know yet, and for a shelf it has not read');
   assert.match(preview, /function fetchDraftWorks\(slugs, groups\) \{[\s\S]*?if \(!route \|\| route\.mode !== 'page'\) return Promise\.resolve\(\);/,

@@ -7,7 +7,7 @@ import worker from '../worker/src/index.js';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { keyedHash, sha256 } from '../worker/src/security.js';
 import { CUSTOMER_CSRF_COOKIE, CUSTOMER_SESSION_COOKIE } from '../worker/src/customer-auth.js';
-import { openOps } from '../scripts/lib/ops-switches.mjs';
+import { closeOps, openOps } from '../scripts/lib/ops-switches.mjs';
 import { validateDeliveryDetails } from '../worker/src/validation.js';
 
 // Phase P2 — the order and fulfilment cycle, from a confirmed winner to a delivered parcel.
@@ -299,7 +299,12 @@ test('the P1 capability key stays order_fulfillment and now reports the surface 
   assert.equal(capability.name, 'order_fulfillment');
   assert.equal(capability.implemented, true, 'P2 built the surface, so the panel no longer calls it missing');
   assert.deepEqual(capability.envGaps, [], 'this environment has what the surface needs');
-  assert.equal(capability.on, false, 'implemented does not mean switched on');
+  assert.equal(capability.source, 'follow', 'the seeded row defers to the single public-access key');
+  assert.equal(capability.on, true, 'this fixture opens the site, and a following row opens with it');
+  closeOps(api.db, 'order_fulfillment');
+  const pinned = (await read(await api.admin('/api/admin/ops'))).capabilities.find((item) => item.name === 'order_fulfillment');
+  assert.equal(pinned.on, false, 'implemented does not mean pinned open: one row shuts just this capability');
+  assert.equal(pinned.source, 'pinned');
 
   const naked = await boot({ flags: false });
   const gaps = (await read(await naked.admin('/api/admin/ops'))).capabilities
@@ -681,7 +686,10 @@ test('the customer answer carries no seller-side accounting reference', async ()
 
 // 7. Gates: switch, flags, session, Origin, CSRF
 test('every fulfilment route sits behind the stored switch, on both sides', async () => {
+  // The single-key model opens a following capability with the site, so this fixture pins it shut to measure the
+  // switch itself rather than the site mode.
   const closed = await boot({ switches: [...CYCLE] });
+  closeOps(closed.db, 'order_fulfillment');
   await closed.confirmedWinner('alice');
   const alice = await attachSession(closed, 'alice');
 
@@ -989,7 +997,10 @@ test('erasing a guessed or foreign order id answers like the rest of the API', a
 });
 
 test('the erasure route sits behind the same switch, session and checks as the rest of the surface', async () => {
+  // The single-key model opens a following capability with the site, so this fixture pins it shut to measure the
+  // switch itself rather than the site mode.
   const closed = await boot({ switches: [...CYCLE] });
+  closeOps(closed.db, 'order_fulfillment');
   const response = await adminErase(closed, 'ful-anything');
   assert.equal(response.status, 409, 'a closed switch answers before the resource is even looked up');
   assert.match(await bodyOf(response), /switched off in the operations panel/i);
@@ -1929,7 +1940,10 @@ test('a tracking correction validates its input before it looks at the order', a
 });
 
 test('the tracking and candidate routes answer to the same gates as the rest of the surface', async () => {
+  // The single-key model opens a following capability with the site, so this fixture pins it shut to measure the
+  // switch itself rather than the site mode.
   const closed = await boot({ switches: [...CYCLE] });
+  closeOps(closed.db, 'order_fulfillment');
   assert.equal((await adminCandidates(closed)).status, 409, 'a closed capability is not merely an empty list');
   assert.match(await bodyOf(await adminCandidates(closed)), /switched off in the operations panel/i);
   assert.equal((await adminTracking(closed, 'ful-anything', { trackingCode: TRACKING })).status, 409);

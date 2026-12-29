@@ -2970,6 +2970,9 @@
         on: item.on === true,
         stored: item.stored === true,
         unrecognized: item.unrecognized === true,
+        // 'follow' means this capability has no opinion of its own and answers from Coming Soon; 'pinned' means the
+        // Owner wrote a boolean. Only the seven capability keys can follow — the site mode is the master itself.
+        source: item.source === 'pinned' || item.source === 'follow' ? item.source : null,
         implemented: item.implemented !== false,
         envReady: item.envReady === true,
         envGaps: Array.isArray(item.envGaps) ? item.envGaps.filter(function (gap) { return typeof gap === 'string' && /^[A-Z0-9_]{1,64}$/.test(gap); }) : [],
@@ -2986,6 +2989,54 @@
     node.textContent = text;
     parent.appendChild(node);
     return node;
+  }
+
+  // What the control must show as its starting position. An absent row follows the site mode, exactly as a stored
+  // 'follow' does, so the two are not two different choices in the panel.
+  function opsCurrentValue(row) {
+    if (row.name === 'public_site') return row.on;
+    if (row.source === 'pinned') return row.on;
+    return 'follow';
+  }
+
+  function opsChoiceLabel(value) {
+    if (value === 'follow') return 'پیروی از وضعیت سایت';
+    return value ? 'همیشه روشن' : 'همیشه خاموش';
+  }
+
+  // The seven capability keys get three positions; the master switch keeps the plain on/off it has always had.
+  function opsEditor(row) {
+    if (row.name === 'public_site') {
+      var label = document.createElement('label');
+      label.className = 'switch-label';
+      var caption = document.createElement('span');
+      caption.textContent = 'سایت کامل باز باشد';
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.id = 'ops-switch-' + row.name;
+      input.setAttribute('aria-label', 'کلید عملیاتی: ' + OPS_LABELS[row.name]);
+      input.checked = row.on === true;
+      input.addEventListener('change', syncAdminOpsForm);
+      var knob = document.createElement('i');
+      knob.setAttribute('aria-hidden', 'true');
+      label.appendChild(caption);
+      label.appendChild(input);
+      label.appendChild(knob);
+      return label;
+    }
+    var select = document.createElement('select');
+    select.className = 'ops-choice';
+    select.id = 'ops-switch-' + row.name;
+    select.setAttribute('aria-label', 'کلید عملیاتی: ' + OPS_LABELS[row.name]);
+    ['follow', true, false].forEach(function (value) {
+      var option = document.createElement('option');
+      option.value = String(value);
+      option.textContent = opsChoiceLabel(value);
+      select.appendChild(option);
+    });
+    select.value = String(opsCurrentValue(row));
+    select.addEventListener('change', syncAdminOpsForm);
+    return select;
   }
 
   function renderAdminOps(rows) {
@@ -3006,7 +3057,6 @@
     // Only a switch the Owner actually left on can be blocked by its environment, so a closed capability with missing
     // prerequisites is not counted here.
     var blocked = 0;
-    var closed = 0;
     rows.forEach(function (row) {
       var tr = document.createElement('tr');
       tr.setAttribute('data-ops-row', row.name);
@@ -3028,26 +3078,14 @@
       tr.appendChild(keyCell);
       var stateCell = document.createElement('td');
       opsCell(stateCell, 'ops-pill ' + (row.on ? 'is-on' : 'is-off'), row.on ? 'روشن' : 'خاموش');
+      if (row.name !== 'public_site') {
+        opsCell(stateCell, 'ops-flag', row.source === 'pinned' ? 'قفل‌شده روی همین وضعیت' : 'پیروی از وضعیت سایت');
+      }
       if (!row.stored) opsCell(stateCell, 'ops-flag', 'کلید ذخیره نشده');
       if (row.unrecognized) opsCell(stateCell, 'ops-flag', 'مقدار نامعتبر');
       tr.appendChild(stateCell);
       var editCell = document.createElement('td');
-      var label = document.createElement('label');
-      label.className = 'switch-label';
-      var caption = document.createElement('span');
-      caption.textContent = 'روشن باشد';
-      var input = document.createElement('input');
-      input.type = 'checkbox';
-      input.id = 'ops-switch-' + row.name;
-      input.setAttribute('aria-label', 'کلید عملیاتی: ' + OPS_LABELS[row.name]);
-      input.checked = row.on;
-      input.addEventListener('change', syncAdminOpsForm);
-      var knob = document.createElement('i');
-      knob.setAttribute('aria-hidden', 'true');
-      label.appendChild(caption);
-      label.appendChild(input);
-      label.appendChild(knob);
-      editCell.appendChild(label);
+      editCell.appendChild(opsEditor(row));
       tr.appendChild(editCell);
       var envCell = document.createElement('td');
       if (row.envReady) {
@@ -3063,9 +3101,19 @@
     });
     var readiness = document.getElementById('ops-readiness');
     if (readiness) {
-      readiness.textContent = closed === 0
-        ? 'همهٔ قابلیت‌ها روشن‌اند. ' + (blocked ? blocked + ' مورد از آن‌ها به دلیل نبودِ پیش‌نیاز محیطی در عمل کار نمی‌کنند.' : '')
-        : (rows.length - closed) + ' قابلیت روشن و ' + closed + ' قابلیت خاموش است.' + (blocked ? ' ' + blocked + ' موردِ روشن پیش‌نیاز محیطی ندارد.' : '');
+      // One sentence the Owner can act on: with the master switch the whole row moves together, so the only thing
+      // worth counting is what stands apart from it.
+      var pinned = rows.filter(function (row) { return row.name !== 'public_site' && row.source === 'pinned'; });
+      var derived = rows.length - 1 - pinned.length;
+      var master = rows.filter(function (row) { return row.name === 'public_site'; })[0];
+      var head = master && master.on
+        ? 'وضعیت سایت: باز — ' + derived + ' قابلیت از همان پیروی می‌کنند.'
+        : 'وضعیت سایت: به‌زودی — ' + derived + ' قابلیت در انتظار همان کلیدند.';
+      var tail = pinned.length
+        ? ' ' + pinned.map(function (row) { return OPS_LABELS[row.name] + ' (' + (row.on ? 'روشن قفل‌شده' : 'خاموش قفل‌شده') + ')'; }).join('، ') + ' قفل جدا دارند.'
+        : ' هیچ قابلیتی قفل جداگانه ندارد.';
+      var blockedText = blocked ? ' ' + blocked + ' مورد به دلیل نبودِ پیش‌نیاز محیطی در عمل کار نمی‌کند.' : '';
+      readiness.textContent = head + tail + blockedText;
     }
     var notes = document.getElementById('ops-notes');
     if (notes) {
@@ -3090,8 +3138,15 @@
     if (!adminOpsCache) return changes;
     adminOpsCache.forEach(function (row) {
       var input = document.getElementById('ops-switch-' + row.name);
-      if (!input || input.checked === row.on) return;
-      changes[row.name] = input.checked === true;
+      if (!input) return;
+      var current = opsCurrentValue(row);
+      if (row.name === 'public_site') {
+        if (input.checked === current) return;
+        changes[row.name] = input.checked === true;
+        return;
+      }
+      if (input.value === String(current)) return;
+      changes[row.name] = input.value === 'follow' ? 'follow' : input.value === 'true';
     });
     return changes;
   }
@@ -3160,7 +3215,9 @@
     var changes = opsPendingChanges();
     var names = Object.keys(changes);
     if (names.length === 0) { setOpsStatus('تغییری انتخاب نشده است.', false); return; }
-    var summary = names.map(function (name) { return OPS_LABELS[name] + ' → ' + (changes[name] ? 'روشن' : 'خاموش'); }).join('، ');
+    var summary = names.map(function (name) {
+      return OPS_LABELS[name] + ' → ' + (name === 'public_site' ? (changes[name] ? 'سایت کامل' : 'به‌زودی') : opsChoiceLabel(changes[name]));
+    }).join('، ');
     if (typeof window.confirm === 'function' && !window.confirm('این کلیدهای عملیاتی اعمال شود؟ ' + summary)) return;
     adminOpsPending = true;
     var inputs = [];

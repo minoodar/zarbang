@@ -8,12 +8,13 @@ import { OPS_SWITCHES } from '../../worker/src/ops-switches.js';
 // Deliberately not part of worker/src: production code never calls it, and keeping it under scripts/ means `node
 // --test` never mistakes it for a test file.
 
-export function setOps(db, name, on) {
+export function setOps(db, name, value) {
   const key = OPS_SWITCHES[name];
   if (!key) throw new Error(`Unknown operational capability in test: ${name}`);
+  const stored = value === 'follow' ? 'follow' : (value ? 'true' : 'false');
   db.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) '
     + 'ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at')
-    .run(key, on ? 'true' : 'false', 1700000000000);
+    .run(key, stored, 1700000000000);
 }
 
 export function openOps(db, ...names) {
@@ -22,6 +23,11 @@ export function openOps(db, ...names) {
 
 export function closeOps(db, ...names) {
   for (const name of names) setOps(db, name, false);
+}
+
+// The single-key model: the capability has no opinion of its own and answers from the site mode.
+export function followOps(db, ...names) {
+  for (const name of names) setOps(db, name, 'follow');
 }
 
 // Writes a stored value verbatim, for the cases the reader has to survive: a row holding something this build does not

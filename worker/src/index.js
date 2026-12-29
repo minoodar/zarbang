@@ -14,7 +14,7 @@ import { handleAdminFulfilment, handleCustomerFulfilment } from './fulfilment-ap
 import { handleAdminMedia } from './media-api.js';
 import { handleAdminCustomers } from './customer-admin-api.js';
 import { customerAuthEnabled, customerEmailEnabled, customerSurfaceLive, flagOn } from './customer-flags.js';
-import { OPS_PANEL_NAMES, opsState, readOpsSwitches, requireOpsEnabled, validateOpsRequest, writeOpsSwitch } from './ops-switches.js';
+import { OPS_PANEL_NAMES, clearSiteModeCache, opsState, readOpsSwitches, requireOpsEnabled, validateOpsRequest, writeOpsSwitch } from './ops-switches.js';
 import { drainCustomerEmailOutbox, EMAIL_OUTBOX_POLICY, readEmailDrainSummary, summarizeCustomerEmailOutbox } from './customer-email.js';
 import { simulatorAdapter } from './gateways/simulator.js';
 import { toPublicProduct } from './public-catalog.js';
@@ -1080,7 +1080,10 @@ async function handleAdmin(request, env, url, session) {
       }
       const result = await writeOpsSwitch(env, name, body.changes[name]);
       await auditAction(env, 'ops.update', 'settings', name);
-      applied.push({ name, setting: 'ops_' + name, on: result.on, previousOn: result.previousOn, changed: result.changed });
+      applied.push({
+        name, setting: 'ops_' + name, value: result.value, on: result.on,
+        previousOn: result.previousOn, changed: result.changed
+      });
     }
     return json({ applied, capabilities: (await opsCapabilities(env)).capabilities });
   }
@@ -1546,6 +1549,9 @@ async function applySiteMode(env, mode, now = Date.now()) {
   const before = await readSiteMode(env);
   await env.DB.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at')
     .bind('site_mode', mode, now).run();
+  // The capability switches derive from this row, so a request that continues after writing it must not answer from a
+  // site mode read taken before the change.
+  clearSiteModeCache(env);
   await auditAction(env, 'site_mode.update', 'settings', mode);
   const after = await readSiteMode(env);
   return Object.assign(siteModePayload(after), { previousMode: before.mode, changed: before.mode !== after.mode });
@@ -1615,18 +1621,25 @@ async function opsCapabilities(env) {
   const publicReady = opsEnvReadiness(env, 'public_site');
   const capabilities = [{
     name: 'public_site', setting: 'site_mode', on: publicOn, stored: siteMode.stored, unrecognized: siteMode.unrecognized,
-    updatedAt: siteMode.updatedAt, implemented: true, envReady: publicReady.envReady, envGaps: publicReady.envGaps
+    source: 'master', followsSiteMode: false, updatedAt: siteMode.updatedAt, implemented: true,
+    envReady: publicReady.envReady, envGaps: publicReady.envGaps
   }];
   for (const name of Object.keys(ops.switches)) {
     const state = ops.switches[name];
     const ready = opsEnvReadiness(env, name);
     capabilities.push({
       name, setting: 'ops_' + name, on: state.on, stored: state.stored, unrecognized: state.unrecognized,
+      // 'follow' means the capability answers from Coming Soon; 'pinned' means the Owner gave it its own opinion.
+      source: state.source, followsSiteMode: state.source === 'follow',
       updatedAt: state.updatedAt, implemented: true,
       envReady: ready.envReady, envGaps: ready.envGaps
     });
   }
-  return { capabilities, readFailed: ops.readFailed, names: OPS_PANEL_NAMES.slice() };
+  return {
+    capabilities, readFailed: ops.readFailed, names: OPS_PANEL_NAMES.slice(),
+    // The master key, stated once, so the panel can explain every derived answer without guessing at it.
+    siteMode: siteMode.mode, siteModeOpen: publicOn, masterSwitch: 'site_mode'
+  };
 }
 
 async function readEnamadSettings(env) {

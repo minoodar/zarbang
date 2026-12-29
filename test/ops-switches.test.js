@@ -47,8 +47,10 @@ function assetStub() {
 function boot({ skipSwitchMigration = false, flags = false, switches = [], siteMode = 'coming_soon' } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
+  const switchMigrations = ['0016_operational_switches.sql', '0023_operational_switch_entry_intake.sql',
+    '0024_operational_switch_follow_site_mode.sql'];
   for (const name of storeNames) {
-    if (skipSwitchMigration && (name === '0016_operational_switches.sql' || name === '0023_operational_switch_entry_intake.sql')) continue;
+    if (skipSwitchMigration && switchMigrations.includes(name)) continue;
     db.exec(storeSql.get(name));
   }
   if (switches.length) openOps(db, ...switches);
@@ -134,7 +136,7 @@ async function customerIdentity(env, db, now) {
   return { csrf, cookie: `${csrfCookie}; ${CUSTOMER_SESSION_COOKIE}=${token}` };
 }
 
-test('the switch layer defines seven keys and the seed migrations write exactly those seven as closed', () => {
+test('the switch layer defines seven keys and the seed migrations leave six following the site mode', () => {
   assert.deepEqual(Object.keys(OPS_SWITCHES), [
     'customer_accounts', 'customer_registration', 'auction_participation', 'entry_intake',
     'online_payment', 'purchase_settlement', 'order_fulfillment'
@@ -148,24 +150,48 @@ test('the switch layer defines seven keys and the seed migrations write exactly 
     }
   }
   assert.deepEqual(Object.entries(seeded).sort(), Object.values(OPS_SWITCHES).map((key) => [key, 'false']).sort(),
-    'every stored key is seeded once, and nothing is seeded open');
+    'every stored key is seeded once by the original migrations, and nothing is seeded open');
+  // What a fresh database ends up holding after the whole chain, which is the state the Owner is asked to trust.
+  const db = new DatabaseSync(':memory:');
+  try {
+    for (const name of storeNames) db.exec(storeSql.get(name));
+    const rows = Object.fromEntries(db.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key LIKE 'ops_%'")
+      .all().map((row) => [row.setting_key, row.setting_value]));
+    assert.deepEqual(rows, {
+      ops_customer_accounts: 'follow', ops_customer_registration: 'follow', ops_auction_participation: 'follow',
+      ops_entry_intake: 'follow', ops_online_payment: 'false', ops_purchase_settlement: 'follow', ops_order_fulfillment: 'follow'
+    }, 'six capabilities follow Coming Soon and payment stays pinned closed until a gateway is verified');
+    assert.equal(rows.ops_online_payment, 'false', 'the unimplemented payment surface is never opened by the site mode');
+  } finally {
+    db.close();
+  }
 });
 
-test('a fresh database reports eight capabilities, all closed, with the ceiling named', async () => {
+test('a fresh database reports eight capabilities, all closed while Coming Soon is on, with the ceiling named', async () => {
   const { env } = boot();
   const session = await adminSession(env);
   const state = await getOps(env, session);
   assert.equal(state.status, 200);
   assert.deepEqual(state.payload.capabilities.map((item) => item.name), OPS_PANEL_NAMES.slice());
+  assert.equal(state.payload.siteMode, 'coming_soon', 'the response names the master switch it derived from');
+  assert.equal(state.payload.siteModeOpen, false);
+  assert.equal(state.payload.masterSwitch, 'site_mode');
   const table = rows(state);
   assert.equal(table.public_site.setting, 'site_mode', 'public site visibility stays the managed site mode key');
   assert.equal(table.public_site.on, false, 'coming_soon means the public site capability is closed');
   for (const name of Object.keys(OPS_SWITCHES)) {
     assert.equal(table[name].setting, OPS_SWITCHES[name], name + ': the panel names the stored key');
-    assert.equal(table[name].on, false, name + ': a seeded switch starts closed');
-    assert.equal(table[name].stored, true, name + ': its seed migration wrote the row');
+    assert.equal(table[name].on, false, name + ': following a closed site means closed');
+    assert.equal(table[name].stored, true, name + ': its migration wrote the row');
     assert.equal(table[name].unrecognized, false);
     assert.ok(Array.isArray(table[name].envGaps), name + ': the ceiling gaps are a list');
+    if (name === 'online_payment') {
+      assert.equal(table[name].source, 'pinned', 'payment is the one capability pinned shut by the seed migrations');
+      assert.equal(table[name].followsSiteMode, false);
+    } else {
+      assert.equal(table[name].source, 'follow', name + ': the answer comes from Coming Soon, not from its own row');
+      assert.equal(table[name].followsSiteMode, true);
+    }
   }
   assert.equal(table.customer_accounts.envGaps.includes('CUSTOMER_AUTH_ENABLED'), true);
   assert.deepEqual(table.entry_intake.envGaps, ['ENTRY_API_ENABLED'], 'the panel names the variable the intake ceiling reads');
@@ -179,17 +205,29 @@ test('a fresh database reports eight capabilities, all closed, with the ceiling 
   assert.equal(table.order_fulfillment.envReady, false, 'a fresh install is not ready to take orders');
 });
 
-test('a database that never saw the switch seed migrations is closed, not open', async () => {
+test('a database that never saw the switch seed migrations follows the site mode, never outruns it', async () => {
   const { db, env } = boot({ skipSwitchMigration: true });
   const session = await adminSession(env);
   const state = await getOps(env, session);
   assert.equal(state.status, 200, 'the panel still answers, so the Owner can see why nothing works');
   for (const item of state.payload.capabilities) {
     if (item.name === 'public_site') continue;
-    assert.equal(item.on, false, item.name + ': absence means off');
+    assert.equal(item.on, false, item.name + ': absence means closed while the site is closed');
     assert.equal(item.stored, false, item.name + ': the missing row is reported, not hidden');
+    assert.equal(item.source, 'follow', item.name + ': a missing row is the same instruction as the follow sentinel');
   }
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM site_settings WHERE setting_key LIKE 'ops_%'").get().n, 0);
+  // The point of the derivation: with no switch rows at all, opening the one public key opens the product.
+  assert.equal((await putOps(env, session, { changes: { public_site: true }, confirm: true })).status, 200);
+  const open = rows(await getOps(env, session));
+  for (const name of Object.keys(OPS_SWITCHES)) {
+    if (name === 'online_payment') continue;
+    assert.equal(open[name].on, true, name + ': opening the site opens the capability with no second confirmation');
+  }
+  assert.equal(open.online_payment.on, true, 'a database with no rows at all follows too — the payment pin is a seeded row, not code');
+  assert.equal(open.online_payment.envReady, false, 'and the ceiling still says there is no verified gateway behind it');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM site_settings WHERE setting_key LIKE 'ops_%'").get().n, 0,
+    'deriving from the site mode writes no rows, so the control set stays as small as it was');
 });
 
 test('an unrecognised stored value reads as closed and is reported as drift', async () => {
@@ -211,7 +249,7 @@ test('a settings table that cannot be read leaves every capability closed', asyn
   assert.equal(single.readFailed, true);
 });
 
-test('the write endpoint refuses anything that is not a confirmed allowlisted boolean change set', async () => {
+test('the write endpoint refuses anything that is not a confirmed allowlisted boolean-or-follow change set', async () => {
   const { db, env } = boot();
   const session = await adminSession(env);
   const rejected = [
@@ -220,20 +258,24 @@ test('the write endpoint refuses anything that is not a confirmed allowlisted bo
     ['no capability named', { changes: {}, confirm: true }],
     ['unknown capability', { changes: { launch_missiles: true }, confirm: true }],
     ['value is not a boolean', { changes: { online_payment: 'true' }, confirm: true }],
+    ['follow is spelled as an object', { changes: { online_payment: {} }, confirm: true }],
+    ['anything but the follow sentinel', { changes: { online_payment: 'auto' }, confirm: true }],
+    ['null is not a switch position', { changes: { online_payment: null }, confirm: true }],
     ['extra top level field', { changes: { online_payment: true }, confirm: true, mode: 'full_site' }],
     ['changes is not an object', { changes: ['online_payment'], confirm: true }],
     ['more capabilities than exist', { changes: Object.fromEntries([...OPS_PANEL_NAMES, 'extra'].map((name) => [name, true])), confirm: true }]
   ];
+  const before = Object.fromEntries(db.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key LIKE 'ops_%'")
+    .all().map((row) => [row.setting_key, row.setting_value]));
   for (const [label, body] of rejected) {
     assert.equal((await putOps(env, session, body)).status, 400, label + ' must be refused');
   }
   assert.deepEqual(auditRows(db), [], 'a refused request writes nothing and audits nothing');
-  for (const key of Object.values(OPS_SWITCHES)) {
-    assert.equal(settingValue(db, key), 'false', key + ': stays closed after a refused request');
-  }
+  assert.deepEqual(Object.fromEntries(db.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key LIKE 'ops_%'")
+    .all().map((row) => [row.setting_key, row.setting_value])), before, 'every row keeps its value after a refused request');
   assert.equal((await call(env, '/api/admin/ops', {})).status, 401, 'the control surface is admin-only');
   assert.equal((await putOps(env, session, { changes: { online_payment: true }, confirm: true })).status, 200);
-  assert.equal((await putOps(env, session, { changes: { customer_accounts: true }, confirm: true })).status, 200,
+  assert.equal((await putOps(env, session, { changes: { customer_accounts: 'follow' }, confirm: true })).status, 200,
     'the same request from an allowed Origin passes the ordinary admin guards');
 });
 
@@ -249,8 +291,9 @@ test('an accepted change writes the row, audits the capability name and reports 
   assert.equal(settingValue(db, OPS_SWITCHES.online_payment), 'true');
   assert.equal(rows(await getOps(env, session)).customer_accounts.on, true, 'the read-back is the stored state, not the request');
   const again = await putOps(env, session, { changes: { customer_accounts: true }, confirm: true });
-  assert.deepEqual(again.payload.applied, [{ name: 'customer_accounts', setting: OPS_SWITCHES.customer_accounts, on: true, previousOn: true, changed: false }],
-    're-sending the stored value is accepted and reported as no change');
+  assert.deepEqual(again.payload.applied, [{
+    name: 'customer_accounts', setting: OPS_SWITCHES.customer_accounts, value: 'true', on: true, previousOn: true, changed: false
+  }], 're-sending the stored value is accepted and reported as no change');
   await putOps(env, session, { changes: { customer_accounts: false }, confirm: true });
   assert.deepEqual(auditRows(db).map((row) => [row.action, row.entity_type, row.entity_id].join('/')), [
     'ops.update/settings/customer_accounts', 'ops.update/settings/online_payment',
@@ -299,7 +342,10 @@ test('opening one capability never opens another', async () => {
 });
 
 test('auction participation gates what a customer writes and never what anyone reads', async () => {
+  // The site is open, so the participation row is pinned closed here on purpose: this test measures what the Owner's
+  // emergency close does, which is the only way a capability is shut once Coming Soon is off.
   const { db, env, now } = boot({ flags: true, switches: ['customer_accounts'], siteMode: 'full_site' });
+  closeOps(db, 'auction_participation');
   const session = await adminSession(env);
   assert.equal((await call(env, '/api/admin/auction/lots/lot-1', { session })).status, 200,
     'reading a lot works while participation is closed');
@@ -317,6 +363,7 @@ test('auction participation gates what a customer writes and never what anyone r
 
 test('purchase and settlement refuses money writes with a reason while reads stay open', async () => {
   const { db, env } = boot({ flags: true, switches: ['customer_accounts', 'auction_participation'], siteMode: 'full_site' });
+  closeOps(db, 'purchase_settlement');
   const session = await adminSession(env);
   for (const path of ['settlements', 'reconcile', 'captures', 'refunds', 'decision']) {
     const refused = await call(env, '/api/admin/auction/lots/lot-1/' + path, { method: 'POST', body: {}, session });
@@ -365,6 +412,7 @@ const entryCount = (db) => db.prepare('SELECT COUNT(*) AS n FROM entries').get()
 test('entry intake gates the public form on top of its environment ceiling', async () => {
   const { db, env } = boot({ flags: true, siteMode: 'full_site' });
   env.ENTRY_API_ENABLED = 'true';
+  closeOps(db, 'entry_intake');
   const refused = await submitEntry(env, 'entryswitch0000000000a', '+15550001111');
   assert.equal(refused.status, 503, 'a closed intake switch refuses the submission');
   assert.equal(refused.payload.error, 'Entries are not open yet', 'and answers exactly as the environment ceiling does');
@@ -400,7 +448,24 @@ test('public site visibility is the same stored key the site-mode endpoint write
   assert.equal(settingValue(db, 'site_mode'), 'full_site');
   assert.equal((await call(env, '/api/admin/site-mode', { session })).payload.mode, 'full_site', 'one key, one truth');
   assert.deepEqual(auditRows(db).map((row) => row.action), ['site_mode.update'], 'the shared write path keeps the existing audit action');
-  assert.equal(settingValue(db, OPS_SWITCHES.customer_accounts), 'false', 'opening the shop opens no other capability');
+  assert.equal(settingValue(db, OPS_SWITCHES.customer_accounts), 'follow',
+    'opening the shop writes no capability row: the derived answer comes from the site mode itself');
+  const afterOpen = rows(await getOps(env, session));
+  assert.equal(afterOpen.customer_accounts.on, true, 'Coming Soon off is what opens the capabilities that follow it');
+  assert.equal(afterOpen.customer_accounts.source, 'follow');
+  assert.equal(afterOpen.online_payment.on, false, 'the one pinned capability does not open with the shop');
+  // A row the Owner pinned stays on its own answer in both directions, which is what keeps a single door shut-able
+  // without reopening the six that follow the site mode.
+  closeOps(db, 'customer_registration');
+  assert.equal(rows(await getOps(env, session)).customer_registration.on, false,
+    'a pinned close survives the site being open');
+  openOps(db, 'customer_registration');
+  await putOps(env, session, { changes: { public_site: false }, confirm: true });
+  assert.equal(rows(await getOps(env, session)).customer_registration.on, true,
+    'and a pinned open survives the site closing, so the Owner can test one surface behind the gate');
+  closeOps(db, 'customer_registration');
+  assert.equal(settingValue(db, OPS_SWITCHES.customer_accounts), 'follow', 'none of that rewrote the derived row');
+  await putOps(env, session, { changes: { public_site: true }, confirm: true });
   // The catalog stays a 200 with an empty list by design: the Pages edge worker reads the mode from /api/public/status
   // and the shipped bundle renders the notice, so the API never turns into a second, different gate.
   const open = await call(env, '/api/public/products', {});
@@ -470,6 +535,13 @@ test('the admin panel offers the eight controls and reads their state from the b
   assert.ok(html.includes('وضعیت ' + countWords[OPS_PANEL_NAMES.length] + ' قابلیت'),
     'the heading counts the capabilities the layer actually defines');
   assert.match(css, /#panel-ops \.ops-pill/, 'the control states are styled');
+  // The single-key model needs three positions per capability, and only the master switch keeps a plain boolean.
+  assert.match(script, /\['follow', true, false\]\.forEach/, 'each capability offers follow, pinned open and pinned closed');
+  assert.match(script, /if \(row\.name === 'public_site'\) \{/, 'the site mode stays the two-position master control');
+  assert.match(script, /changes\[row\.name\] = input\.value === 'follow' \? 'follow' : input\.value === 'true';/,
+    'the panel sends the sentinel itself, never a string that the reader would have to guess about');
+  assert.match(script, /پیروی از وضعیت سایت/, 'the follow position is named in Persian');
+  assert.match(css, /#panel-ops \.ops-choice\{/, 'the three-position control is styled');
   assert.match(css, /#panel-ops \.settings-grid>\*\{min-width:0\}/, 'the panel cards must shrink below their content width on a phone');
   assert.match(css, /#panel-ops \.ops-table\{min-width:620px\}/, 'the table keeps a readable width and scrolls in .table-wrap');
 });
