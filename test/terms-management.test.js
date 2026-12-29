@@ -228,7 +228,7 @@ test('publishing copies the stored draft into a new immutable version and keeps 
     assert.match(doc.headers.get('Content-Type'), /text\/html/);
     assert.equal(doc.headers.get('Cache-Control'), 'no-store');
     assert.equal(doc.headers.get('X-Robots-Tag'), 'noindex, follow',
-      'the crawl policy follows the draft flag, not the existence of a row');
+      'publishing makes the document current, it does not ask to be indexed');
     assert.ok(doc.text.includes('English body of the first published version.'));
     assert.ok(doc.text.includes('متن فارسی نسخهٔ نخست.'), 'the Persian panel must be visible on the published document');
     assert.ok(doc.text.includes('zarbang-terms-v2'));

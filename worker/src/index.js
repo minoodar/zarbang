@@ -19,7 +19,7 @@ import { drainCustomerEmailOutbox, EMAIL_OUTBOX_POLICY, readEmailDrainSummary, s
 import { simulatorAdapter } from './gateways/simulator.js';
 import { toPublicProduct } from './public-catalog.js';
 import {
-  TERMS_CONSENT_LIMIT, currentTermsVersion, listTermsConsents, listTermsVersions, publishTermsDraft,
+  TERMS_CONSENT_LIMIT, TERMS_CRAWL_POLICY, currentTermsVersion, listTermsConsents, listTermsVersions, publishTermsDraft,
   readTermsDraft, readTermsVersion, renderTermsDocument, restoreTermsVersion, saveTermsDraft
 } from './terms-store.js';
 import { CONTENT_LANGUAGES, CONTENT_SETTING_KEYS, contentSchema, filterContentMap } from './content-schema.js';
@@ -77,11 +77,6 @@ const VISITOR_NEW_ID_LIMIT = 500;
 // that looks complete: the query asks for one row past it, and that extra row is the evidence of truncation.
 const ENTRIES_EXPORT_LIMIT = 5000;
 const ENAMAD_DEFAULT = Object.freeze({ id: '26727', code: 'qnBLcFM2jMY3t8TbLl1y', enabled: true });
-// The Terms text still holds pending clauses and the owner has not accepted it, so it must not be indexed while it is
-// a draft even though it stays publicly readable. Flipping this to false is the owner's acceptance step, not a
-// discovery the code may make on its own: nothing here reads a stored value, so the crawl policy cannot drift away
-// from the document it describes.
-const TERMS_IS_DRAFT = true;
 // The two shapes a studio preview document may take. A page id is the opaque token the store mints; an artwork slug is
 // a product slug. Anything else under /studio/ is not a document, and /studio/preview/ with no segment at all is not
 // either, so there is no directory to browse.
@@ -1825,9 +1820,9 @@ async function serveAssets(request, env) {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
       });
-      // Publishing a version is an editorial act, not the owner's legal acceptance, so the crawl policy still
-      // follows TERMS_IS_DRAFT rather than the existence of a row.
-      if (TERMS_IS_DRAFT) rendered.headers.set('X-Robots-Tag', 'noindex, follow');
+      // Publishing is an editorial act, not the owner's decision to be indexed, so the crawl policy is its own
+      // constant rather than something the presence of a row flips.
+      rendered.headers.set('X-Robots-Tag', TERMS_CRAWL_POLICY);
       return rendered;
     }
     // Only the two known assets are reachable, and a stylesheet or script carries no crawl policy of its own.

@@ -297,7 +297,7 @@ test('Terms is public on one switch only: the owner has published a version, and
     assert.deepEqual(Object.values(CONTACT).filter((value) => rows.find((row) => row.path === '/terms/').text.includes(value)), [],
       'rendering Terms does not pull the contact settings into the document');
     assert.equal(rows.find((row) => row.path === '/terms/').headers.get('X-Robots-Tag'), 'noindex, follow',
-      'the legal draft stays a draft: indexable links, no indexable document');
+      'the published legal page keeps its own crawl policy: indexable links, no indexable document');
     assert.equal((await fetchPath(env, '/terms/index.html')).status, 404, 'the shipped file is not reachable under the gate');
   } finally { db.close(); }
 });

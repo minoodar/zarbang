@@ -417,7 +417,7 @@ test('the Terms document is public exactly when the owner has published a versio
     const html = await page.text();
     assert.equal(page.status, 200);
     assert.equal(page.headers.get('X-Robots-Tag'), 'noindex, follow',
-      'publishing a version is an editorial act, so the draft crawl policy still applies');
+      'a published document is not thereby asking to be indexed');
     assert.match(html, /<meta name="robots" content="noindex, follow">/, 'the document must not contradict its own header');
     assert.match(html, /<link rel="canonical" href="https:\/\/api\.zarbang\.ir\/terms\/">/, 'the legal page has exactly one URL');
     assert.match(html, /role="tablist"/);

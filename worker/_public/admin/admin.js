@@ -5280,13 +5280,13 @@
     }
     var note = document.getElementById('terms-current-note');
     if (note) {
-      // The consent target is not the same fact as "what /terms/ shows": the shipped draft file stays reachable while
-      // nothing is published, but it is no longer a version a registration may record, so the note must not promise it.
+      // The consent target is the only published-version fact this note may state: while terms_versions is empty the
+      // shipped file is reachable from no public path at all, so the note must not promise a page that answers 404.
       note.textContent = !storageAvailable
         ? (state.storage.error || 'دادهٔ نسخه‌ها در دسترس نیست') + ' تا این مهاجرت اعمال نشود، پیش‌نویس را می‌توانید ذخیره کنید ولی انتشار ممکن نیست.'
         : (state.consentTarget
           ? 'صفحهٔ /terms/ همین متن را نمایش می‌دهد و ثبت‌نام نسخهٔ ' + state.consentTarget + ' را به‌عنوان پذیرش ثبت می‌کند. ویرایش پیش‌نویس تا زمان انتشار روی آن تأثیری ندارد.'
-          : 'تا اولین انتشار، ثبت‌نام با خطای ۵۰۳ متوقف می‌شود و هیچ پذیرشی ثبت نمی‌شود؛ صفحهٔ قوانین همچنان همان پیش‌نویس فایل را نشان می‌دهد.');
+          : 'تا اولین انتشار، صفحهٔ قوانین پاسخ ۴۰۴ می‌دهد و ثبت‌نام با خطای ۵۰۳ متوقف می‌شود؛ هیچ پذیرشی ثبت نمی‌شود، و متن فایل پیش‌نویس از هیچ مسیر عمومی نمایش داده نمی‌شود.');
     }
     var draftNote = document.getElementById('terms-draft-note');
     if (draftNote) {

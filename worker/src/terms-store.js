@@ -15,6 +15,10 @@ import { HttpError, validateTermsDraftText, validateTermsPublish, validateTermsV
 
 export const TERMS_DRAFT_KEYS = Object.freeze({ fa: 'terms_draft_fa', en: 'terms_draft_en' });
 export const TERMS_VERSION_PREFIX = 'zarbang-terms-v';
+// The crawl policy of a published Terms document, stated once so the <meta> tag and the response header can never
+// disagree. Publishing answers "is this the agreement"; this answers "may a crawler list it", and the two are
+// deliberately independent — a published version of a pre-launch service stays out of the index by choice.
+export const TERMS_CRAWL_POLICY = 'noindex, follow';
 // The v1 draft stays reserved even if the table is empty, which is the state production is in today.
 const TERMS_RESERVED_VERSIONS = 1;
 export const TERMS_CONSENT_LIMIT = 200;
@@ -246,7 +250,7 @@ export function renderTermsDocument(version) {
     '<head>',
     '  <meta charset="utf-8">',
     '  <meta name="viewport" content="width=device-width, initial-scale=1">',
-    '  <meta name="robots" content="noindex, follow">',
+    '  <meta name="robots" content="' + TERMS_CRAWL_POLICY + '">',
     '  <meta name="referrer" content="no-referrer">',
     '  <meta name="theme-color" content="#101318">',
     '  <meta name="description" content="Zarbang Terms of Service, published version ' + escapeHtml(version.version) + '.">',
