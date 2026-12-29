@@ -31,9 +31,10 @@ UPDATE site_settings SET setting_value = 'follow'
 -- rather than inferred from six missing rows.
 --
 -- ops_online_payment is deliberately NOT set to 'follow' and stays pinned 'false': there is no verified payment
--- gateway in this build (worker/src/payment/adapters/zibal.js is marked unverified and only the local simulator is
--- implemented), so opening the site must not imply that a customer can pay. It becomes a follow row on the day the
--- Owner verifies a real gateway and opens it from the operations panel.
+-- gateway in this build (worker/src/gateways/zibal.js carries ZIBAL_DOCS_VERIFIED = false and only the local
+-- simulator in worker/src/gateways/simulator.js is implemented), so opening the site must not imply that a customer
+-- can pay. It becomes a follow row on the day the Owner verifies a real gateway and opens it from the operations
+-- panel.
 INSERT OR IGNORE INTO site_settings(setting_key, setting_value, updated_at) VALUES
   ('ops_customer_accounts', 'follow', 0),
   ('ops_customer_registration', 'follow', 0),

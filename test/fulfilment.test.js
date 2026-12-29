@@ -7,7 +7,7 @@ import worker from '../worker/src/index.js';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { keyedHash, sha256 } from '../worker/src/security.js';
 import { CUSTOMER_CSRF_COOKIE, CUSTOMER_SESSION_COOKIE } from '../worker/src/customer-auth.js';
-import { closeOps, openOps } from '../scripts/lib/ops-switches.mjs';
+import { closeOps, followOps, openOps } from '../scripts/lib/ops-switches.mjs';
 import { validateDeliveryDetails } from '../worker/src/validation.js';
 
 // Phase P2 — the order and fulfilment cycle, from a confirmed winner to a delivered parcel.
@@ -23,7 +23,8 @@ import { validateDeliveryDetails } from '../worker/src/validation.js';
 //   5. delivery details are captured only after that confirmation, and stop being editable once the parcel leaves;
 //   6. no personal data reaches the audit log or any list view;
 //   7. fulfilment computes nothing about money;
-//   8. every route sits behind the stored switch as well as the ceiling flags.
+//   8. every fulfilment write sits behind the stored switch as well as the ceiling flags, while the Owner's reads do
+//      not: a closed capability stops the work rather than hiding an order that already exists;
 //
 // Local evidence only. Nothing here is applied to a deployed database, no production flag or secret is set, no
 // carrier is contacted, no message is sent, and no payment is moved.
@@ -685,7 +686,7 @@ test('the customer answer carries no seller-side accounting reference', async ()
 });
 
 // 7. Gates: switch, flags, session, Origin, CSRF
-test('every fulfilment route sits behind the stored switch, on both sides', async () => {
+test('the stored switch shuts every fulfilment write and leaves the Owner readable, on both sides', async () => {
   // The single-key model opens a following capability with the site, so this fixture pins it shut to measure the
   // switch itself rather than the site mode.
   const closed = await boot({ switches: [...CYCLE] });
@@ -694,10 +695,13 @@ test('every fulfilment route sits behind the stored switch, on both sides', asyn
   const alice = await attachSession(closed, 'alice');
 
   const admin = await adminList(closed);
-  assert.equal(admin.status, 409, 'the Owner is told which switch to open');
-  assert.match(await bodyOf(admin), /operations panel/i);
+  assert.equal(admin.status, 200, 'an emergency close stops the work, it does not hide the orders');
+  assert.deepEqual(await read(admin), { orders: [] }, 'nothing was ordered yet, and the closed switch invents no row');
+  assert.equal((await adminDetail(closed, 'ful-any')).status, 404, 'the read answers as absence, not as a locked door');
+  assert.equal((await adminCandidates(closed)).status, 200, 'the winner list stays readable too');
   assert.equal((await adminCreate(closed, { productId: 'lot-1', customerId: 'alice' })).status, 409);
-  assert.equal((await adminDetail(closed, 'ful-any')).status, 409, 'even a read is behind the key');
+  assert.match(await bodyOf(await adminCreate(closed, { productId: 'lot-1', customerId: 'alice' })), /operations panel/i,
+    'the Owner is told which switch to open');
   assert.equal((await adminState(closed, 'ful-any', { action: 'preparing' })).status, 409);
   assert.equal((await adminDelivery(closed, 'ful-any', deliveryPayload())).status, 409);
   const customer = await customerOrders(closed, alice);
@@ -707,7 +711,7 @@ test('every fulfilment route sits behind the stored switch, on both sides', asyn
   assert.equal(orderRows(closed.db).length, 0, 'a closed switch wrote nothing');
 
   const open = await ready();
-  assert.equal((await adminList(open.api)).status, 200, 'the same route answers once the Owner opens it');
+  assert.equal((await adminList(open.api)).status, 200, 'the same route answers the same way once the Owner opens it');
 });
 
 test('the customer fulfilment surface still needs the environment ceiling and a session', async () => {
@@ -1190,6 +1194,32 @@ test('a coming-soon store still lets a confirmed buyer read their own shipment',
   assert.equal((await api.public('/api/public/products')).status, 200, 'and the catalog answers closed');
   const mine = await read(await customerOrder(api, alice, id));
   assert.equal(mine.order.orderId, id, 'a buyer keeps their own shipment through a storefront closure');
+});
+
+test('a following switch leaves the sold order on the Owner desk and out of the customer sight', async () => {
+  // Migration 0024 seeds this row as 'follow', so after this point the only thing deciding any of these answers is the
+  // Coming Soon key. The order and its address were written while the site was open.
+  const { api, identity: alice } = await ready();
+  const { id } = await openedOrder(api);
+  await customerDelivery(api, alice, id, deliveryPayload());
+  followOps(api.db, 'order_fulfillment');
+  assert.equal((await api.admin('/api/admin/site-mode', { method: 'PUT', body: { mode: 'coming_soon', confirm: true } })).status, 200);
+
+  assert.deepEqual((await read(await adminList(api))).orders.map((order) => order.orderId), [id],
+    'the parcel a buyer already paid for stays readable while the storefront is closed');
+  assert.equal((await adminDetail(api, id)).status, 200);
+  assert.equal((await adminCandidates(api)).status, 200);
+  assert.equal((await adminState(api, id, { action: 'preparing' })).status, 409, 'a closure stops the shipment moving');
+  assert.equal((await adminDelivery(api, id, deliveryPayload({ recipientName: 'Someone Else' }))).status, 409);
+  assert.equal((await adminErase(api, id)).status, 409);
+  assert.equal((await adminCreate(api, { productId: 'lot-1', customerId: 'alice' })).status, 409);
+  assert.equal((await customerOrders(api, alice)).status, 404, 'the same closure is absence for the buyer, not a door');
+  assert.equal(orderRows(api.db)[0].state, 'created', 'nothing the closed switch refused changed a row');
+  assert.equal(api.db.prepare('SELECT recipient_name FROM fulfilment_delivery WHERE order_id = ?').get(id).recipient_name,
+    RECIPIENT, 'and the stored address is the one the buyer gave');
+
+  assert.equal((await api.admin('/api/admin/site-mode', { method: 'PUT', body: { mode: 'full_site', confirm: true } })).status, 200);
+  assert.equal((await adminState(api, id, { action: 'preparing' })).status, 200, 'one key reopens the work it stopped');
 });
 
 // 11. The migration is additive and safe to re-apply
@@ -1944,8 +1974,8 @@ test('the tracking and candidate routes answer to the same gates as the rest of 
   // switch itself rather than the site mode.
   const closed = await boot({ switches: [...CYCLE] });
   closeOps(closed.db, 'order_fulfillment');
-  assert.equal((await adminCandidates(closed)).status, 409, 'a closed capability is not merely an empty list');
-  assert.match(await bodyOf(await adminCandidates(closed)), /switched off in the operations panel/i);
+  assert.equal((await adminCandidates(closed)).status, 200, 'a closed capability is a stopped write, not a hidden list');
+  assert.deepEqual(await read(await adminCandidates(closed)), { candidates: [] });
   assert.equal((await adminTracking(closed, 'ful-anything', { trackingCode: TRACKING })).status, 409);
   assert.match(await bodyOf(await adminTracking(closed, 'ful-anything', { trackingCode: TRACKING })), /switched off/i);
   assert.equal(orderRows(closed.db).length, 0, 'a refused read issued no write of its own');

@@ -5,15 +5,18 @@ import { opsState, requireOpsEnabled } from './ops-switches.js';
 
 // HTTP surface for order fulfilment (Phase P2). Request shape, access control and audit only.
 //
-// Every route on both sides sits behind the stored `order_fulfillment` switch as well as the customer ceiling flags,
-// so a capability the Owner has not opened is unreachable rather than merely empty. The two sides answer differently
-// on purpose, matching what Phase P1 established: the Owner's own authenticated panel gets a 409 that names the
-// switch, because a silent 404 there would hide a control the Owner can see on screen. A customer gets the same 404
-// the closed environment flag produces, so a closed capability and a non-existent resource cannot be told apart by
-// someone probing the API.
+// Every mutating route on both sides sits behind the stored `order_fulfillment` switch as well as the customer
+// ceiling flags, so a capability the Owner has not opened cannot move an order, save an address or ship a parcel.
+// The two sides answer differently on purpose, matching what Phase P1 established: the Owner's own authenticated
+// panel gets a 409 that names the switch, because a silent 404 there would hide a control the Owner can see on
+// screen. A customer gets the same 404 the closed environment flag produces, so a closed capability and a
+// non-existent resource cannot be told apart by someone probing the API.
 //
-// Unlike the auction surface, the Owner's fulfilment reads are gated too. The list and detail rows sit next to
-// personal delivery data, and the Owner's instruction for this phase was that all routes are behind the key.
+// The Owner's reads are the exception and answer in either site mode, exactly as `purchase_settlement` does: the
+// switch is a write kill, not a blinder. An order that a buyer already paid for has to stay readable while the
+// site is coming soon again, and the personal data on those rows is reachable only behind the admin session, the
+// same checks that guard every other admin screen. The customer's own reads stay behind the switch, because a
+// closed capability must not answer a customer at all.
 
 const DELIVERY_ACTIONS = Object.freeze(['preparing', 'shipped', 'delivered', 'cancelled']);
 const DELIVERY_RATE = Object.freeze({ windowMs: 10 * 60_000, limit: 20, lockMs: 10 * 60_000 });
@@ -82,18 +85,31 @@ async function applyStateChange(env, { id, body, actor }) {
 export async function handleAdminFulfilment(request, env, url) {
   const method = request.method;
   const path = url.pathname.slice('/api/admin/fulfilment'.length);
+
+  // The Owner's three reads answer whether or not the switch is open, which is the settlement convention: a closed
+  // capability must not hide the orders that already exist. Closing the site, or pinning this row shut during a
+  // pause, is how an emergency stop is supposed to look — no new order and no shipment moves, while the list of
+  // parcels already paid for stays readable. Every route below still sits behind the switch.
+  if (method === 'GET') {
+    if (path === '/orders') {
+      const state = url.searchParams.get('state') || '';
+      if (state && !['created', 'preparing', 'shipped', 'delivered', 'cancelled'].includes(state)) throw new HttpError(400, 'Order state filter is invalid');
+      return json({ orders: await listOrders(env, { state: state || null }) });
+    }
+    if (path === '/candidates') {
+      // Read from the auction's own decision row rather than from anything fulfilment keeps about winners, so the
+      // candidate list and the database rule cannot drift apart. No amount crosses this route.
+      return json({ candidates: await listCandidates(env) });
+    }
+    const detailMatch = path.match(/^\/orders\/([A-Za-z0-9_-]{1,80})$/);
+    if (!detailMatch) throw new HttpError(404, 'Not found');
+    const detail = await orderHistory(env, { id: idField(detailMatch[1], 'Order id'), includeDelivery: true });
+    if (!detail) return json({ error: 'Not found' }, 404);
+    return json(detail);
+  }
+
   await requireFulfilmentOpen(env);
 
-  if (method === 'GET' && path === '/orders') {
-    const state = url.searchParams.get('state') || '';
-    if (state && !['created', 'preparing', 'shipped', 'delivered', 'cancelled'].includes(state)) throw new HttpError(400, 'Order state filter is invalid');
-    return json({ orders: await listOrders(env, { state: state || null }) });
-  }
-  if (method === 'GET' && path === '/candidates') {
-    // Read from the auction's own decision row rather than from anything fulfilment keeps about winners, so the
-    // candidate list and the database rule cannot drift apart. No amount crosses this route.
-    return json({ candidates: await listCandidates(env) });
-  }
   if (method === 'POST' && path === '/orders') {
     const body = await readJson(request);
     const result = await createOrder(env, { productId: idField(body.productId, 'Product id'), customerId: idField(body.customerId, 'Customer id') });
@@ -101,13 +117,6 @@ export async function handleAdminFulfilment(request, env, url) {
     return json({ order: result.order, replay: result.replay }, result.replay ? 200 : 201);
   }
 
-  const detailMatch = path.match(/^\/orders\/([A-Za-z0-9_-]{1,80})$/);
-  if (method === 'GET' && detailMatch) {
-    const id = idField(detailMatch[1], 'Order id');
-    const detail = await orderHistory(env, { id, includeDelivery: true });
-    if (!detail) return json({ error: 'Not found' }, 404);
-    return json(detail);
-  }
   const deliveryMatch = path.match(/^\/orders\/([A-Za-z0-9_-]{1,80})\/delivery$/);
   if (method === 'PUT' && deliveryMatch) {
     const id = idField(deliveryMatch[1], 'Order id');
