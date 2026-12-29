@@ -18,9 +18,13 @@ EMAIL_MODE = "resend"
 EMAIL_KEY_VERSION = "v1"
 CUSTOMER_EMAIL_ORIGIN = "https://api.zarbang.ir"
 RESEND_FROM = "Zarbang <noreply@mail.zarbang.ir>"
-# Registration additionally needs ops_customer_registration to be open, which it is only when the site is open, so
-# turning this on publishes no account form while Coming Soon stays on.
-CUSTOMER_REGISTRATION_ENABLED = "true"
+# No customer ceiling is declared here, and that is deliberate. worker/src/customer-flags.js reads an absent key as
+# disabled, and the Owner set CUSTOMER_AUTH_ENABLED and CUSTOMER_EMAIL_ENABLED out of band — a declared [vars] entry
+# would claim those binding names and block the same-named variable or secret. Registration stays withheld because it
+# depends on two things that do not exist yet, not because of a leftover switch: no Terms version is published, so
+# /api/customer/register answers 503 by design, and as read on 2026-12-29 the sender domain mail.zarbang.ir has no
+# DKIM record while zarbang.ir's SPF authorizes only an unrelated host, so a verification mail could not be relied
+# on to arrive. Setting this here would open a form that can only fail or strand an account.
 # The media backend the Owner selected on 2026-12-28. Exact match against worker/src/media/registry.js, and no
 # default: absent or misspelled, the library refuses writes and reports why.
 MEDIA_BACKEND = "r2"
