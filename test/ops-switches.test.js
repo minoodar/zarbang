@@ -550,3 +550,29 @@ test('setOps refuses an unknown capability so a test cannot invent a switch', ()
   const { db } = boot();
   assert.throws(() => setOps(db, 'ops_that_does_not_exist', 'true'), /Unknown operational capability/);
 });
+
+// The local simulator's Owner list is the only place these rows are read back. It must answer as an empty list on an
+// empty store, and the projection must stop at the accounting columns: the callback and idempotency hashes are the
+// capability to act on a payment, and they belong to no read surface.
+test('the simulator list reads as a projected list, never as the row behind it', async () => {
+  const { db, env } = boot({ flags: true, switches: ['online_payment'] });
+  const session = await adminSession(env);
+  assert.equal((await call(env, '/api/admin/test-payments')).status, 401, 'the list is not a public read');
+  assert.deepEqual((await call(env, '/api/admin/test-payments', { session })).payload.orders, [],
+    'an empty store reads as empty rather than as a failure');
+
+  db.prepare(`INSERT INTO test_payment_orders(id, product_id, amount_toman, gateway_key, status, provider_reference,
+    callback_token_hash, idempotency_key_hash, created_at, verified_at)
+    VALUES ('tp-1', 'lot-1', 2500, 'simulator', 'paid', 'SIM-1', 'a-callback-hash-0123456789',
+    'an-idempotency-hash-0123456789', ?, ?)`).run(Date.now(), Date.now());
+
+  const order = (await call(env, '/api/admin/test-payments', { session })).payload.orders[0];
+  assert.equal(order.id, 'tp-1');
+  assert.equal(order.product_slug, 'lot-1', 'the list joins the product so the Owner knows which lot');
+  assert.equal(order.product_title, 'Canvas no.1');
+  assert.equal(order.status, 'paid');
+  assert.equal(order.amount_toman, 2500);
+  for (const hidden of ['callback_token_hash', 'idempotency_key_hash', 'product_id', 'phone']) {
+    assert.equal(hidden in order, false, hidden + ' never crosses the admin read');
+  }
+});
