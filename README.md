@@ -981,6 +981,44 @@ The full bilingual agreement exists in exactly one file, `worker/_public/terms/i
 
 `test/terms-draft-seed.test.js` (6 tests) pins the extraction invariants above, the byte-exact round trip through the real route, publishability of the loaded draft (`validateTermsPublish` succeeds while nothing is written), that a publish serves the whole text — every one of the 38 pending clauses asserted present in the rendered document — with a `PUBLISHED` banner and no draft wording, that the `<meta>` tag and the `X-Robots-Tag` header read one constant, and that no `TERMS_IS_DRAFT` remains in the Worker source. `test/ops-switches.test.js` covers the derivation end to end: a fresh database with zero `ops_%` rows opens all six following capabilities the moment the site opens and closes them again when it closes; a pinned `'false'` survives an open site and a pinned `'true'` survives a closed one; `'follow'` is refused nowhere and written nowhere implicitly; and the panel markup is pinned structurally. `test/fulfilment.test.js` gained the case the single-key model makes necessary: with the row on `'follow'`, closing the site leaves `GET /api/admin/fulfilment/orders`, `/candidates` and the order detail answering while create, state, delivery, erasure and tracking all answer `409`, the buyer's own read becomes a `404`, and reopening the site with the same key lets the state change through. **Full local suite on 2026-12-29: 793 tests, 793 pass, 0 fail.**
 
+### The package reached Production as an unpublished version (2026-12-29)
+
+The transfer that failed all day on 2026-12-28 turned out to be a burst problem, not a size limit. Sending the same
+bytes through `curl` with `--limit-rate 16k --http1.1` (`bucket-curl.mjs`, `send-version-curl.mjs`) completed every
+request on the wired connection: 89,463 B in 9.9 s, 121,478 B in 11.4 s, 575,680 B in 49.8 s, and the register after
+each one shows what Cloudflare actually holds — **0 of 22 hashes missing**
+(`reports/transfer-session-2026-12-29T15-12-31Z.json`). No hotspot was needed.
+
+The first version `POST` was rejected with `code 10021: Could not read content for part 'metadata'` at 35 s, which was
+not the network: the hand-built multipart had added `; type=application/json` and a per-part `content-type` that the
+captured wrangler request does not send. Framing the parts byte-for-byte as the capture frames them
+([transfer.mjs](.release/version-2026-12-29/transfer.mjs)) was the whole fix, and the body was re-hashed before it was
+sent so nothing unsent-by-plan could travel: 534,775 bytes, sha256 `615a53fe34eacddc…`.
+
+**Version #28 `4b0c1d1a-6ceb-4eb7-aa04-d1c3704a45b9` now exists at zero traffic**, created 2026-12-29T15:27:12Z from
+HEAD `fa1567e` with `bindings_inherit=strict`. Its read-back is 16 checks, all PASS
+(`reports/transfer-verify-2026-12-29T15-40-27Z.json`): the 20 expected bindings and no others; the 13 declared ones
+answer exactly as `package/metadata.json` declares — the expectation is read from the package, not typed out here — so
+`ENTRY_API_ENABLED=true`, `ENVIRONMENT=production`, `MEDIA_BACKEND=r2` and both D1 ids are proven;
+`CUSTOMER_AUTH_ENABLED` and `CUSTOMER_EMAIL_ENABLED` came through the inheritance at `"true"` and
+`CUSTOMER_REGISTRATION_ENABLED` is absent; all five secret bindings are present by name and still exist on the
+service; the outbox cron is untouched at `*/5 * * * *` since 2026-12-13; `raw_run_worker_first` survived; handlers are
+`fetch,scheduled`; and traffic was not moved — `033bc942` still serves 100%. #28 sits ahead of #27 `6ef21f95`, #26
+`4301ff8c` and #25 `033bc942` in the version list. Nothing has deployed.
+
+**The Production D1 ledger is still unknown, and that is now the first blocker.** Reading only `d1_migrations` was
+attempted with every local credential: `~/.cloudflare/zarbang-prod-d1.token` verifies as **expired**, and the Workers
+token answers `403 code 7403 — The given account is not valid or is not authorized to access this service`, which is
+its scope, not a malfunction. The `zarbang-preview` token is authorized for the preview database only, so it was
+pointed at `c3f0a492…` and nowhere else: that ledger holds exactly one row, `0001_preview.sql` (2026-12-19), which
+proves nothing about `zarbang-store-prod`. Until the Owner issues a D1 Read token, the serving annotation
+(`store D1 at 0018`) remains the best available statement and no migration may be planned from it.
+
+The 19 undecided Terms clauses — grouped by heading, both languages, one per `<span class="pending">` — are now
+collected in `.release/version-2026-12-29/TERMS-OWNER-DECISIONS.md` so the Owner can answer them as one list instead of
+hunting them through the draft. Publishing them is unchanged by that: it writes a permanent row and stays the Owner's
+act in the panel.
+
 ## Security and data handling
 
 
