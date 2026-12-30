@@ -3120,7 +3120,6 @@
         opsCell(envCell, 'ops-env is-blocked', 'منتظر پیش‌نیاز محیط');
         if (row.envGaps.length) opsCell(envCell, 'ops-gaps', row.envGaps.join(' · '));
       }
-      if (!row.on) closed += 1;
       tr.appendChild(envCell);
       body.appendChild(tr);
     });
@@ -3197,6 +3196,14 @@
     status.setAttribute('data-pinned', '1');
   }
 
+  // The stored-change line describes the rows the backend just reported, so every path that learns about a write
+  // refreshes it. Leaving it to the read path alone makes a successful save claim no key has ever changed.
+  function setOpsSavedNote(rows) {
+    var saved = (rows || []).filter(function (row) { return row.updatedAt; }).map(function (row) { return row.updatedAt; });
+    var note = document.getElementById('ops-saved-note');
+    if (note) note.textContent = saved.length ? 'آخرین تغییر کلید: ' + new Date(Math.max.apply(null, saved)).toLocaleString('fa-IR') : 'هیچ کلیدی هنوز از این پنل تغییر نکرده است.';
+  }
+
   function loadAdminOps(force) {
     if (adminOpsCache && !force) {
       renderAdminOps(adminOpsCache);
@@ -3211,9 +3218,7 @@
       if (!rows) throw new Error('ساختار پاسخ کنترل‌های عملیاتی معتبر نیست.');
       adminOpsCache = rows;
       renderAdminOps(rows);
-      var saved = rows.filter(function (row) { return row.updatedAt; }).map(function (row) { return row.updatedAt; });
-      var note = document.getElementById('ops-saved-note');
-      if (note) note.textContent = saved.length ? 'آخرین تغییر کلید: ' + new Date(Math.max.apply(null, saved)).toLocaleString('fa-IR') : 'هیچ کلیدی هنوز از این پنل تغییر نکرده است.';
+      setOpsSavedNote(rows);
       var status = document.getElementById('ops-status');
       if (status) { status.removeAttribute('data-pinned'); status.textContent = 'وضعیت از سرور خوانده شد.'; }
       if (data && data.readFailed === true) setOpsStatus('خواندن جدول تنظیمات با خطا مواجه شد؛ همهٔ قابلیت‌ها خاموش در نظر گرفته می‌شوند.', true);
@@ -3260,6 +3265,7 @@
       if (!rows) throw new Error('پاسخ ذخیرهٔ کلیدهای عملیاتی معتبر نیست.');
       adminOpsCache = rows;
       renderAdminOps(rows);
+      setOpsSavedNote(rows);
       var applied = Array.isArray(data.applied) ? data.applied : [];
       var changed = applied.filter(function (item) { return item && item.changed === true; });
       var text = changed.length === 0

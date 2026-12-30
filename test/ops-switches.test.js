@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
+import vm from 'node:vm';
 import worker from '../worker/src/index.js';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { createSession } from '../worker/src/auth.js';
@@ -569,5 +570,113 @@ test('the simulator list reads as a projected list, never as the row behind it',
   assert.equal(order.amount_toman, 2500);
   for (const hidden of ['callback_token_hash', 'idempotency_key_hash', 'product_id', 'phone']) {
     assert.equal(hidden in order, false, hidden + ' never crosses the admin read');
+  }
+});
+
+// A `balancedBlock` returns the source of one declaration, from its first `{` to the brace that closes it, so a test can
+// run a single shipped panel function without booting the whole 11,000-line script.
+function balancedBlock(source, marker, file) {
+  const start = source.indexOf(marker);
+  assert.notEqual(start, -1, `${marker} must exist in ${file}`);
+  const open = source.indexOf('{', start);
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === '{') depth += 1;
+    else if (source[index] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, index + 1);
+    }
+  }
+  throw new Error(`${marker} is unbalanced in ${file}`);
+}
+
+// Real headless Chrome found this on 2026-12-30: the ops renderer incremented a counter named `closed` that it never
+// declared. `admin.js` is 'use strict' inside an IIFE, so that line read `window.closed` — a getter-only property —
+// and wrote back to it, which throws. The throw landed on the first row, so the whole operations tab rendered as an
+// empty table: the screen the Owner uses to open the seven capabilities was dead for a week while every fake-DOM panel
+// test stayed green, because a fake DOM makes every global writable and never takes the browser's side. This runs the
+// shipped function and fails if it writes to any global the panel script did not declare — the same mistake in any name.
+test('the shipped ops renderer declares every name it writes and fills the table end to end', async () => {
+  const source = await readFile(new URL('../worker/_public/admin/admin.js', import.meta.url), 'utf8');
+  const blocks = [
+    balancedBlock(source, 'var OPS_LABELS = {', 'admin.js'),
+    balancedBlock(source, 'function opsCell(', 'admin.js'),
+    balancedBlock(source, 'function opsCurrentValue(', 'admin.js'),
+    balancedBlock(source, 'function opsChoiceLabel(', 'admin.js'),
+    balancedBlock(source, 'function opsEditor(', 'admin.js'),
+    balancedBlock(source, 'function renderAdminOps(', 'admin.js')
+  ];
+
+  const nodes = [];
+  function node(tag) {
+    const element = {
+      tag, children: [], attributes: {}, handlers: {}, className: '', textContent: '', value: '',
+      hidden: false, disabled: false, checked: false, type: '', firstChild: null, childNodes: [],
+      appendChild(child) { this.children.push(child); this.childNodes.push(child); this.firstChild = this.children[0]; return child; },
+      removeChild(child) {
+        this.children = this.children.filter((item) => item !== child);
+        this.childNodes = this.children.slice();
+        this.firstChild = this.children[0] ?? null;
+        return child;
+      },
+      setAttribute(name, value) { this.attributes[name] = value; },
+      getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; },
+      addEventListener(type, handler) { this.handlers[type] = handler; }
+    };
+    nodes.push(element);
+    return element;
+  }
+  const byId = {};
+  for (const id of ['ops-table-wrap', 'ops-empty', 'ops-rows', 'ops-status', 'apply-ops', 'refresh-ops', 'ops-readiness', 'ops-notes', 'ops-saved-note']) {
+    byId[id] = node('div');
+    byId[id].id = id;
+  }
+  const documentStub = { getElementById: (id) => byId[id] || null, createElement: node };
+
+  const rows = OPS_PANEL_NAMES.map((name, index) => ({
+    name,
+    setting: name === 'public_site' ? 'site_mode' : 'ops_' + name,
+    on: false,
+    stored: index > 0,
+    unrecognized: false,
+    source: name === 'public_site' ? 'master' : 'follow',
+    followsSiteMode: name !== 'public_site',
+    updatedAt: 0,
+    implemented: true,
+    envReady: name !== 'online_payment',
+    envGaps: name === 'online_payment' ? ['LOCAL_PAYMENT_SIMULATOR', 'LIVE_GATEWAY_NOT_OWNER_AUTHORIZED'] : []
+  }));
+
+  const context = vm.createContext({ document: documentStub, console, String, Number, Object, Array, Boolean, JSON, rows });
+  const declaredBefore = Reflect.ownKeys(context).length;
+  // The declarations stay at the top level of an IIFE, so an undeclared write escapes into the context object instead
+  // of staying local — the same escape that hits `window` in the browser.
+  vm.runInContext("'use strict';\n(function () {\nfunction syncAdminOpsForm() {}\n" + blocks.join('\n') +
+    "\nrenderAdminOps(rows);\n})();", context);
+
+  assert.equal(Reflect.ownKeys(context).length, declaredBefore,
+    'the ops renderer writes only names it declares — an undeclared write is a TypeError on a real browser');
+  assert.equal(byId['ops-rows'].children.length, OPS_PANEL_NAMES.length,
+    'every capability gets a row, so the Owner can act on all of them');
+  const selects = byId['ops-rows'].children.filter((row) => row.children.some((cell) => cell.children.some((child) => child.tag === 'select')));
+  assert.equal(selects.length, OPS_PANEL_NAMES.length - 1, 'each of the seven stored keys gets its three-position control');
+  assert.match(byId['ops-readiness'].textContent, /وضعیت سایت: به‌زودی/, 'the readiness sentence is written from the rendered rows');
+  assert.equal(byId['ops-empty'].hidden, true, 'a rendered table hides the empty-state notice');
+  assert.equal(byId['ops-table-wrap'].hidden, false);
+});
+
+// The second defect the same browser walk found: a successful save repaints the table and the readiness sentence but
+// left the "last key change" line to the read path, so the panel went on saying no key had ever been changed after the
+// Owner had just changed one. One writer, called from both paths that learn about a write, is what keeps that line
+// describing the database instead of the page load.
+test('every ops path that learns of a write refreshes the stored-change note', async () => {
+  const source = await readFile(new URL('../worker/_public/admin/admin.js', import.meta.url), 'utf8');
+  const helper = balancedBlock(source, 'function setOpsSavedNote(', 'admin.js');
+  assert.match(helper, /getElementById\('ops-saved-note'\)/, 'the note has exactly one writer');
+  assert.equal((source.match(/getElementById\('ops-saved-note'\)/g) || []).length, 1,
+    'no path may hand-write the note beside the helper, or the two drift apart');
+  for (const marker of ['function loadAdminOps(', 'function saveAdminOps(']) {
+    assert.match(balancedBlock(source, marker, 'admin.js'), /setOpsSavedNote\(rows\);/,
+      `${marker} must refresh the note from the rows the backend just returned`);
   }
 });

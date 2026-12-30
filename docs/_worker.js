@@ -76,12 +76,25 @@ async function serveNotice(request, env) {
 }
 
 // Pages answers a path that matches no file with the site document at 200 text/html, so status alone never proves a
-// file exists. Only a successful non-HTML asset response is a real bundle file; HTML from any other path is the
-// fallback the gate must own together with the entry paths.
-function isRealAsset(response) {
-  if (!response || (response.status !== 200 && response.status !== 206)) return false;
+// file exists. Only a successful non-HTML asset response is a real bundle file, together with the 304 that answers a
+// validator for a file the browser already holds; HTML from any other path is the fallback the gate must own together
+// with the entry paths.
+function isRealAsset(response, request) {
+  if (!response) return false;
+  // A 304 is the exception, and it is the common case on a second page view: every stored asset carries a validator, so
+  // a browser revalidates the stylesheet, the script and the font before it re-downloads them, and the answer is a 304
+  // with no body and therefore no Content-Type to read. The file exists, so the bundle's own answer is handed back;
+  // treating it as a miss turns every reload into a 404 for exactly the files that make the page render.
+  if (response.status === 304) return hasValidator(request);
+  if (response.status !== 200 && response.status !== 206) return false;
   const type = (response.headers.get('Content-Type') || '').toLowerCase();
   return !type.includes('text/html') && !type.includes('application/xhtml+xml');
+}
+
+// Only a request that carried a validator can earn a 304, so an answer of 304 to a plain fetch is still read as the
+// missing file it is.
+function hasValidator(request) {
+  return Boolean(request && (request.headers.get('If-None-Match') || request.headers.get('If-Modified-Since')));
 }
 
 // Pages answers a path that matches no file with the site document (verified on the live origin: /deep-link-xyz,
@@ -127,7 +140,7 @@ export default {
     if (!ENTRY_PATHS.has(path)) {
       found = await env.ASSETS.fetch(request);
       // A real static file wins over the gate and over the fallback, untouched — status, headers and body as stored.
-      if (isRealAsset(found)) return found;
+      if (isRealAsset(found, request)) return found;
       // An asset-shaped path that is not in the bundle is a missing file, in either mode. The HTML the bundle returns
       // for it is the hosting fallback, never the answer to this URL.
       if (isAssetPath(path)) return assetMiss(request);
