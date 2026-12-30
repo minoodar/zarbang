@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import edge from '../_worker.js';
+import { buildPagesOutput } from '../scripts/build-pages.mjs';
 
 // The Pages output worker is the delivery-level half of Managed Site Mode: it runs before Pages answers from the
 // bundle, so it is the only place the closed mode can hold against a visitor or a crawler that never executes the
@@ -42,20 +46,38 @@ function bundle(extra = {}) {
           return new Response('not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
         }
         const status = hit.status || 200;
-        return new Response(status === 204 ? null : hit.body, { status, headers: { 'Content-Type': hit.type || 'text/html; charset=utf-8', ETag: '"asset-' + path + '"' } });
+        const etag = '"asset-' + path + '"';
+        const type = hit.type || 'text/html; charset=utf-8';
+        // A stored asset carries a validator and "must-revalidate", so a browser revalidates it on a reload and asks
+        // for byte ranges when it can. Both answers come from the asset layer, not from the worker.
+        if (status === 200 && request.headers.get('If-None-Match') === etag) {
+          // The validator answer the live origin gives for a stored file, measured 2026-12-30 on zarbang.ir.
+          return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'public, max-age=14400, must-revalidate' } });
+        }
+        const range = status === 200 && /^bytes=(\d+)-(\d*)$/.exec(request.headers.get('Range') || '');
+        if (range) {
+          const body = String(hit.body);
+          const start = Math.min(Number(range[1]), body.length - 1);
+          const end = range[2] === '' ? body.length - 1 : Math.min(Number(range[2]), body.length - 1);
+          return new Response(body.slice(start, end + 1), {
+            status: 206,
+            headers: { 'Content-Type': type, ETag: etag, 'Content-Range': 'bytes ' + start + '-' + end + '/' + body.length, 'Accept-Ranges': 'bytes' }
+          });
+        }
+        return new Response(status === 204 ? null : hit.body, { status, headers: { 'Content-Type': type, ETag: etag } });
       }
     }
   };
 }
 
 // A distinct API origin per test, because the worker memoises the mode per origin for a short window.
-async function withEdge(origin, responder, run) {
+async function withEdge(origin, responder, run, extra) {
   const real = globalThis.fetch;
   const probes = [];
   globalThis.fetch = async (url, init) => { probes.push(url); return responder(url, init); };
   try {
     return await run({
-      env: { ZARBANG_API_ORIGIN: origin, ...bundle() },
+      env: { ZARBANG_API_ORIGIN: origin, ...bundle(extra) },
       probes,
       request: (path, method = 'GET') => new Request('https://zarbang.ir' + path, { method })
     });
@@ -306,3 +328,118 @@ test('a broken notice cannot take the site down', async () => {
     globalThis.fetch = real;
   }
 });
+
+// Every stored asset is served with a validator and "must-revalidate", so a reload makes the browser revalidate the
+// stylesheet, the script and the font instead of re-downloading them, and Pages answers a matching validator with a
+// 304 — no body, and so no Content-Type to read. That answer describes a file that exists, and the gate has to hand it
+// back untouched: reading it as a miss turns the second page view into an unstyled page. Measured on the live origin
+// on 2026-12-30, all 150 conditional requests for the five assets the notice loads came back as the gate's 404.
+test('a revalidated asset keeps its 304 instead of becoming a miss', async () => {
+  const assets = {
+    '/public.css': { body: SHEET, type: 'text/css; charset=utf-8' },
+    '/i18n.js': { body: 'var i18n = 1;\n', type: 'text/javascript; charset=utf-8' },
+    '/fonts/vazirmatn/Vazirmatn[wght].woff2': { body: 'FONTBYTES', type: 'font/woff2' }
+  };
+  await withEdge('https://api-revalidate.test', closedMode, async ({ env, probes }) => {
+    for (const path of ['/style.css', ...Object.keys(assets)]) {
+      probes.length = 0;
+      const etag = '"asset-' + path + '"';
+      const warm = await edge.fetch(new Request('https://zarbang.ir' + path), env);
+      assert.equal(warm.status, 200, path + ' must be a real file before it can be revalidated');
+      const again = await edge.fetch(new Request('https://zarbang.ir' + path + '?v=1', { headers: { 'If-None-Match': etag } }), env);
+      assert.equal(again.status, 304, path + ' must keep the bundle answer to a matching validator');
+      assert.equal(await again.text(), '', path + ': a 304 carries no body');
+      assert.equal(again.headers.get('ETag'), etag, path + ' must keep the validator the browser will use next time');
+      assert.equal(again.headers.get('X-Robots-Tag'), null, path + ' is a file, not a gated document');
+      assert.match(again.headers.get('Cache-Control'), /must-revalidate/, path + ' keeps the revalidating cache policy');
+      assert.deepEqual(probes, [], path + ' must not cost a mode probe');
+    }
+  }, assets);
+});
+
+test('a range request keeps its 206 instead of becoming a miss', async () => {
+  await withEdge('https://api-range.test', closedMode, async ({ env, probes }) => {
+    const response = await edge.fetch(new Request('https://zarbang.ir/fonts/inter/InterVariable.woff2', { headers: { Range: 'bytes=2-5' } }), env);
+    assert.equal(response.status, 206, 'a partial font response is the asset layer answering a real file');
+    assert.equal(await response.text(), '2345');
+    assert.equal(response.headers.get('Content-Range'), 'bytes 2-5/16');
+    assert.equal(response.headers.get('X-Robots-Tag'), null);
+    assert.deepEqual(probes, [], 'a range request for a file is not a page request');
+  }, { '/fonts/inter/InterVariable.woff2': { body: '0123456789ABCDEF', type: 'font/woff2' } });
+});
+
+// The pass-through is keyed to the request carrying a validator, not to the status alone, so a bundle that answered
+// 304 to a plain fetch is still reported as the missing file it is. Without this half, a stray 304 would claim a file
+// exists at a path the Pages output has never had.
+test('a 304 that answers no validator is still a miss', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = closedMode;
+  try {
+    const env = {
+      ZARBANG_API_ORIGIN: 'https://api-stray.test',
+      ASSETS: { fetch: async () => new Response(null, { status: 304, headers: { ETag: '"odd"' } }) }
+    };
+    const plain = await edge.fetch(new Request('https://zarbang.ir/ghost.css'), env);
+    assert.equal(plain.status, 404, 'a 304 with no validator proves nothing about this path');
+    assert.equal(await plain.text(), 'not found');
+    const revalidated = await edge.fetch(new Request('https://zarbang.ir/ghost.css', { headers: { 'If-None-Match': '"odd"' } }), env);
+    assert.equal(revalidated.status, 304, 'the same answer to a validator is the file the browser already holds');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+// The published notice and the built Pages output have to agree file by file: a reference the allowlist does not
+// publish is a 404 for a real visitor no matter how the gate behaves. Thirty sequential loads per asset is the shape
+// the owner asked to see, and a stable zero-miss rate is only meaningful against the real files, so the asset binding
+// here is backed by the directory scripts/build-pages.mjs produces rather than by a stub.
+test('every asset the shipped notice loads is served from the built Pages output, thirty times over', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'zarbang-edge-assets-'));
+  const real = globalThis.fetch;
+  try {
+    await buildPagesOutput({ outDir: dir });
+    const notice = await readFile(join(dir, 'coming-soon.html'), 'utf8');
+    const refs = [...notice.matchAll(/(?:src|href)="(\/[^"?]+)(?:\?[^"]*)?"/g)].map((m) => m[1]);
+    const assets = [...new Set(refs.filter((r) => !r.endsWith('.html') && r !== '/'))];
+    assert.ok(assets.length >= 8, 'the notice must load its stylesheets, scripts and font table, got ' + JSON.stringify(assets));
+    const types = {
+      '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+      '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml'
+    };
+    const env = {
+      ZARBANG_API_ORIGIN: 'https://api-bundle.test',
+      ASSETS: {
+        fetch: async (request) => {
+          const path = decodeURIComponent(new URL(request.url).pathname);
+          const name = path.replace(/^\//, '');
+          if (!existsSync(join(dir, name)) || !types['.' + name.split('.').pop()]) {
+            const index = await readFile(join(dir, 'index.html'));
+            return new Response(index, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"fallback"' } });
+          }
+          const body = await readFile(join(dir, name));
+          return new Response(body, {
+            status: 200,
+            headers: { 'Content-Type': types['.' + name.split('.').pop()], ETag: '"stored-' + name + '"' }
+          });
+        }
+      }
+    };
+    globalThis.fetch = closedMode;
+    for (const path of assets) {
+      const expected = await readFile(join(dir, path.replace(/^\//, '')));
+      const seen = new Set();
+      for (let i = 0; i < 30; i += 1) {
+        const response = await edge.fetch(new Request('https://zarbang.ir' + path), env);
+        const body = Buffer.from(await response.arrayBuffer());
+        assert.equal(response.status, 200, path + ' load ' + (i + 1) + ' must not miss');
+        assert.equal(body.compare(expected), 0, path + ' load ' + (i + 1) + ' must be the stored bytes');
+        seen.add(body.length + ':' + response.headers.get('Content-Type'));
+      }
+      assert.equal(seen.size, 1, path + ' must answer identically every time');
+    }
+  } finally {
+    globalThis.fetch = real;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
