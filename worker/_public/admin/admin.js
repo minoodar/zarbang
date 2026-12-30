@@ -3120,7 +3120,6 @@
         opsCell(envCell, 'ops-env is-blocked', 'منتظر پیش‌نیاز محیط');
         if (row.envGaps.length) opsCell(envCell, 'ops-gaps', row.envGaps.join(' · '));
       }
-      if (!row.on) closed += 1;
       tr.appendChild(envCell);
       body.appendChild(tr);
     });
