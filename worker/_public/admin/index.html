@@ -367,7 +367,7 @@
         </section>
 
         <section class="page-panel" id="panel-media" role="tabpanel" aria-labelledby="nav-media" hidden>
-          <div class="page-heading"><div><p class="eyebrow">تصویرهای آثار</p><h1>کتابخانهٔ تصویرها</h1><p class="muted">این کتابخانه توصیفِ فایل را نگه می‌دارد، نه خودِ فایل. انتخاب محل نگهداری فایل هنوز تصمیم مالک است و هیچ آپلودی باز نیست.</p></div><div class="heading-actions"><span class="content-summary" id="media-summary" role="status" aria-live="polite">در حال خواندن…</span><button class="button button-subtle" type="button" id="media-refresh" disabled>تازه‌سازی</button></div></div>
+          <div class="page-heading"><div><p class="eyebrow">تصویرهای آثار</p><h1>کتابخانهٔ تصویرها</h1><p class="muted">تصویر و توصیف آن جدا نگه داشته می‌شوند: خودِ فایل در محلِ انتخابی مالک، توصیفش در پایگاه داده. وضعیت نگهداری را سرور گزارش می‌کند، نه این متن.</p></div><div class="heading-actions"><span class="content-summary" id="media-summary" role="status" aria-live="polite">در حال خواندن…</span><button class="button button-subtle" type="button" id="media-refresh" disabled>تازه‌سازی</button></div></div>
           <p class="mode-status" id="media-status" role="status" aria-live="polite">در حال خواندن کتابخانه…</p>
           <div class="info-callout"><span aria-hidden="true">i</span><p id="media-backend-note">وضعیت نگهداری فایل خوانده نشده است.</p></div>
           <div class="settings-grid media-layout">
@@ -382,10 +382,22 @@
               <div class="table-wrap" id="media-table-wrap" hidden><table class="ops-table"><caption class="visually-hidden">تصویرهای کتابخانه با ابعاد، اندازه، قالب و تعداد استفاده</caption><thead><tr><th scope="col">برچسب</th><th scope="col">ابعاد</th><th scope="col">اندازه</th><th scope="col">قالب</th><th scope="col">استفاده</th><th scope="col"><span class="visually-hidden">عملیات</span></th></tr></thead><tbody id="media-rows"></tbody></table></div>
               <div class="empty-state compact" id="media-empty" hidden><strong id="media-empty-title">تصویری ثبت نشده است</strong><p id="media-empty-note">هیچ فایلی هنوز توصیف نشده است.</p></div>
             </section>
+            <section class="surface settings-card" aria-labelledby="media-upload-title" id="media-upload-card">
+              <div class="section-heading"><div><h2 id="media-upload-title">افزودن تصویر</h2><p class="muted">قالب، ابعاد، اندازه و اثر انگشت از خودِ فایل خوانده می‌شود، نه از نام آن. فایل‌های غیرتصویر پذیرفته نمی‌شوند.</p></div></div>
+              <p class="mode-status" id="media-upload-status" role="status" aria-live="polite">در حال خواندن وضعیت آپلود…</p>
+              <form id="media-upload-form" autocomplete="off">
+                <label for="media-upload-file">فایل تصویر<input id="media-upload-file" name="file" type="file" accept="image/png,image/jpeg,image/webp,image/avif"></label>
+                <label for="media-upload-label">برچسب<input id="media-upload-label" name="label" type="text" maxlength="80"></label>
+                <label for="media-upload-alt-en">متن جایگزین (انگلیسی)<textarea id="media-upload-alt-en" name="altEn" rows="2" maxlength="200"></textarea></label>
+                <label for="media-upload-alt-fa">متن جایگزین (فارسی)<textarea id="media-upload-alt-fa" name="altFa" rows="2" maxlength="200"></textarea></label>
+                <p class="media-note" id="media-upload-note">—</p>
+                <div class="form-actions"><button class="button button-primary" type="submit" id="media-upload-save" disabled>ارسال فایل به کتابخانه</button></div>
+              </form>
+            </section>
             <section class="surface settings-card" aria-labelledby="media-detail-title" id="media-detail-card" hidden>
               <div class="section-heading"><div><h2 id="media-detail-title">اطلاعات فایل</h2><p class="muted" id="media-detail-sub">—</p></div><button class="button button-subtle" type="button" id="media-detail-close">بستن</button></div>
               <p class="mode-status" id="media-detail-status" role="status" aria-live="polite">—</p>
-              <div class="media-preview" id="media-preview"><p class="media-preview-ratio" id="media-preview-ratio">—</p><p class="media-preview-note" id="media-preview-note">تصویر نمایش داده نمی‌شود.</p></div>
+              <div class="media-preview" id="media-preview"><img class="media-preview-image" id="media-preview-image" alt="" hidden><p class="media-preview-ratio" id="media-preview-ratio">—</p><p class="media-preview-note" id="media-preview-note">تصویر نمایش داده نمی‌شود.</p></div>
               <dl class="media-facts" id="media-facts"></dl>
               <h3>برچسب و متن جایگزین</h3>
               <form id="media-meta-form" autocomplete="off">

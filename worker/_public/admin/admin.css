@@ -603,6 +603,9 @@ button:disabled,.button:disabled{cursor:not-allowed;opacity:.58}
 #panel-media .media-gallery span{color:#77808d;font-size:9.5px}
 #panel-media .row-actions{flex-wrap:wrap;gap:6px}
 #panel-media .media-deps+.row-actions,#panel-media .form-actions{margin-block-start:12px}
+#panel-media .media-preview-image{display:block;width:100%;max-width:460px;height:auto;border-radius:8px;background:#0b0e13}
+#panel-media input[type=file]{min-height:0;padding:7px 9px;font-size:11px;color:#b5bbc5}
+#panel-media input:disabled,#panel-media textarea:disabled{cursor:not-allowed;opacity:.58}
 @media(max-width:760px){#panel-media .media-facts{grid-template-columns:minmax(0,1fr)}#panel-media .filters label{flex:1 1 145px;min-width:0}#panel-media .filters input,#panel-media .filters select{width:100%}}
 /* Phase F2: collections and categories. One table, two kinds, and the panel says which kind it is showing. The only
    picture it can draw is the artwork plate the catalogue already uses, because a group owns no bytes of its own. */

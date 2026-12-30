@@ -15,7 +15,7 @@
 import { randomToken } from './security.js';
 import { HttpError } from './validation.js';
 import {
-  MEDIA_GALLERY_MAX, mediaObjectKey, validateMediaAssetId, validateMediaFilters,
+  MEDIA_GALLERY_MAX, MEDIA_MAX_BYTES, mediaObjectKey, validateMediaAssetId, validateMediaFilters,
   validateMediaImport, validateMediaMetadata, validateProductMedia
 } from './media-schema.js';
 import { getMediaBackend } from './media/registry.js';
@@ -457,6 +457,9 @@ export async function mediaStatus(env) {
     writable: Boolean(backend) && (backend.production === true || (Boolean(env) && env.ENVIRONMENT === 'local')),
     servesBytes: Boolean(delivery) && delivery.available === true,
     reason: delivery ? String(delivery.reason || '') : (counts.available ? MEDIA_NO_BACKEND : counts.error),
+    // The ceiling the upload route will enforce, stated by the server rather than duplicated in the panel: an admin
+    // form that refuses a file at its own copy of the limit drifts silently the day the constant changes.
+    maxBytes: MEDIA_MAX_BYTES,
     counts
   };
 }

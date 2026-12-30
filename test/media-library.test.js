@@ -483,6 +483,8 @@ test('the status card counts what the library holds and says plainly that it ser
   assert.equal(status.writable, true, 'writes are allowed here: local development with a selected backend');
   assert.equal(status.servesBytes, false, 'and the bytes are still not served');
   assert.match(status.reason, /stores descriptions only/);
+  assert.equal(status.maxBytes, MEDIA_MAX_BYTES,
+    'the ceiling the upload route enforces is published, so the panel never keeps its own copy of it');
   assert.equal(status.counts.assets, 2);
   assert.equal(status.counts.attached, 1);
   assert.equal(status.counts.detached, 1);
@@ -800,7 +802,7 @@ test('a real file on disk reaches the library only as a digest, a size and two d
 
 // --- the shipped panel -------------------------------------------------------------------------------------------------
 
-test('the media panel is a tab, a section, and no way to render a byte', () => {
+test('the media panel is a tab, a section, and one narrow way to move a byte', () => {
   const nav = /<button class="nav-item"[^>]*id="nav-media"[^>]*><span aria-hidden="true">[^<]*<\/span> کتابخانهٔ تصویرها<\/button>/.exec(adminHtml);
   assert.ok(nav, 'the sidebar carries a media tab labelled in Persian');
   const tag = nav[0];
@@ -817,14 +819,23 @@ test('the media panel is a tab, a section, and no way to render a byte', () => {
   assert.equal(/ on[a-z]+="/.test(body), false, 'the panel ships no inline event handler');
   assert.equal(/ style="/.test(body), false, 'the panel ships no inline style');
   assert.equal(/<script|<style/.test(body), false, 'and no script or style element, so the strict CSP needs no exception');
-  assert.equal(/<img/.test(body), false, 'nothing in the panel draws a picture');
   assert.equal(/<form[^>]*method=/.test(body), false, 'no media form is a plain document post');
+  // The panel draws exactly one picture, declared rather than constructed, and it starts hidden: an <img> with a src in
+  // the markup would ask the Worker for the bytes of a file the Owner has not opened, on every panel paint.
+  const image = /<img[^>]*id="media-preview-image"[^>]*>/.exec(body);
+  assert.ok(image, 'the detail card has one preview element');
+  assert.equal((body.match(/<img/g) || []).length, 1, 'and only the preview draws a picture');
+  assert.ok(image[0].includes('alt=""'), 'the shipped alt is empty because the panel fills it with the real label');
+  assert.ok(image[0].includes('hidden'), 'nothing is requested until a file is selected');
+  assert.equal(/src=/.test(image[0]), false, 'the preview address is set by the script from the row it painted, never declared');
   for (const needle of ['کتابخانهٔ تصویرها', 'media-search', 'media-format', 'media-usage', 'media-sort', 'media-rows',
     'media-summary', 'media-refresh', 'media-status', 'media-backend-note', 'media-detail-card', 'media-facts',
     'media-preview-ratio', 'media-preview-note', 'media-deps', 'media-deps-note', 'media-detach', 'media-delete',
     'media-meta-form', 'media-label', 'media-alt-en', 'media-alt-fa', 'media-save-meta', 'media-attach-card',
     'media-attach-product', 'media-attach-main', 'media-attach-cover', 'media-gallery-list', 'media-gallery-add',
-    'media-attach-save', 'media-table-wrap', 'media-empty']) {
+    'media-attach-save', 'media-table-wrap', 'media-empty', 'media-preview-image', 'media-upload-card',
+    'media-upload-form', 'media-upload-file', 'media-upload-label', 'media-upload-alt-en', 'media-upload-alt-fa',
+    'media-upload-save', 'media-upload-status', 'media-upload-note']) {
     assert.ok(body.includes('id="' + needle + '"') || body.includes(needle), 'the panel needs ' + needle);
   }
 
@@ -857,8 +868,26 @@ test('the media panel is a tab, a section, and no way to render a byte', () => {
   assert.equal(/createElement\(['"]img['"]\)/.test(adminJs), false, 'no image element is ever constructed for a media asset');
   assert.equal(/createObjectURL|createObjectUrl/.test(mediaCode), false, 'no blob URL is forged from a digest');
   assert.equal(/src\s*=\s*[^;\n]*objectKey/.test(mediaCode), false, 'an object key is never used as an address');
+  // The one address a preview can take is the authenticated byte route, named by row id. That keeps the picture on the
+  // same session, the same CSP origin and the same Vary: Cookie the route itself declares, instead of inventing a
+  // second, public way to reach a master.
+  assert.match(mediaCode, /setAttribute\('src', '\/api\/admin\/media\/assets\/' \+ encodeURIComponent\(asset\.id\) \+ '\/bytes'\)/,
+    'the preview is fetched through the byte route that the server already guards');
   assert.match(mediaCode, /delivery\.reason/, 'the panel shows the backend own reason instead of a broken thumbnail');
   assert.match(adminJs, /appendProductAction\(actions, product, 'images'/, 'the artwork row gains one entry point');
+
+  // Uploading is the one write whose body is not JSON, and that difference is confined to its own helper: no
+  // Content-Type is set, so the browser owns the multipart boundary, and the CSRF header is still sent, because the
+  // route sits behind the same Origin and token checks as every other admin mutation.
+  const multipart = /function apiMultipart\(path, body\) \{[\s\S]*?\n  \}/.exec(adminJs);
+  assert.ok(multipart, 'a multipart request helper exists');
+  assert.equal(/Content-Type/.test(multipart[0]), false, 'the helper never declares a content type the browser must set');
+  assert.match(multipart[0], /'X-CSRF-Token': csrfToken/, 'and it carries the CSRF token like api() does');
+  assert.match(mediaCode, /apiMultipart\('\/api\/admin\/media\/upload', body\)/, 'the upload form posts to the upload route');
+  // The size ceiling is read from /status rather than copied into the panel, so a changed constant cannot leave the
+  // form refusing files at a number the server no longer uses.
+  assert.match(mediaCode, /mediaStatusData && mediaStatusData\.maxBytes/, 'the panel asks the server how large a file may be');
+  assert.equal(/26214400/.test(adminJs), false, 'the byte ceiling is not duplicated in the panel source');
 
   // The stylesheet rules exist, stay scoped to the panel, and keep every block closed on its own line.
   const rules = adminCss.split(/\r?\n/).filter((line) => line.startsWith('#panel-media'));

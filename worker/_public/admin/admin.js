@@ -1392,6 +1392,21 @@
   });
   adminSessionReady.catch(function () {});
 
+  // A file upload cannot go through api(): that helper is what makes every other admin call JSON, and stringifying a
+  // FormData gives "[object FormData]", which the upload route refuses as a body it cannot read. Everything else about
+  // the request is deliberately the same — same cookies, same CSRF header, the same 401 redirect, and the server's own
+  // error sentence when it says no. Content-Type is absent on purpose: the multipart boundary belongs to the browser.
+  function apiMultipart(path, body) {
+    var headers = { Accept: 'application/json', 'X-CSRF-Token': csrfToken };
+    return fetch(path, { method: 'POST', credentials: 'same-origin', headers: headers, body: body }).then(function (response) {
+      if (response.status === 401) { window.location.replace('/login/'); throw new Error('نشست پایان یافته است.'); }
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (!response.ok) { throw new Error(data.error || 'ارسال فایل انجام نشد.'); }
+        return data;
+      });
+    });
+  }
+
   var adminProductsLoaded = false;
   var adminProductsRequest = null;
   var adminProductsCache = null;
@@ -8961,11 +8976,11 @@
     });
   }
 
-  // Phase E4: the media library. This panel describes image files and how artworks use them. It does not upload,
-  // render or delete bytes, because where bytes may live is still an Owner decision
-  // (docs/media-storage-platform-review.md), and every statement about that below is read from the server rather than
-  // asserted here: the status route answers with the backend's own reason, and the assets route answers 503 with the
-  // migration it is waiting for.
+  // Phase E4: the media library. This panel files a picture, describes it, and shows how artworks use it. The Owner
+  // chose the byte store on 2026-12-28 (docs/media-storage-platform-review.md), so the upload route and the byte route
+  // are real, and every statement about them below is read from the server rather than asserted here: the status route
+  // answers with the backend's own reason and the size ceiling it enforces, the detail route answers with whether this
+  // one row can be served, and the assets route answers 503 with the migration it is waiting for.
   var mediaList = null;
   var mediaListRequest = null;
   var mediaStatusData = null;
@@ -8984,6 +8999,61 @@
   var mediaAttachLoaded = false;
   var mediaFormatLabels = { png: 'PNG', jpeg: 'JPEG', webp: 'WebP', avif: 'AVIF' };
   var mediaSlotLabels = { main: 'تصویر اصلی', cover: 'کاور', gallery: 'گالری' };
+
+  // The Worker answers in English everywhere, and api() hands that sentence to the panel unchanged. Every other admin
+  // surface names its own Persian versions of what it can receive (CUSTOMER_ERROR_SENTENCES does this for accounts),
+  // because a Persian screen that prints «Another window changed this image first» has told the Owner nothing about
+  // what to do. The table is matched by prefix so a sentence that carries a backend key or an id at the end still
+  // resolves; anything unmapped is passed through rather than hidden, because a wrong translation of a refusal is
+  // worse than an English one the Owner can report.
+  var MEDIA_SERVER_TEXTS = [
+    ['Media storage is unavailable; migration 0021', 'کتابخانه در این پایگاه‌داده نصب نشده است؛ مهاجرت 0021_media_library.sql اعمال نشده است.'],
+    ['Media import is unavailable: no media backend is selected', 'هیچ محل نگهداری فایل انتخاب نشده است، پس نه فایلی ثبت می‌شود و نه تصویری سرو می‌شود.'],
+    ['The sample backend stores descriptions only', 'بک‌اند نمونه فقط توصیف را نگه می‌دارد؛ هیچ مسیری برای فایل در این محیط پیکربندی نشده است.'],
+    ['Media bytes are not served in this environment', 'فایل در این محیط سرو نمی‌شود.'],
+    ['The r2 backend is selected but no R2 bucket is bound', 'بک‌اند r2 انتخاب شده است، اما هیچ بکتی به نام MEDIA_BUCKET بسته نشده؛ پس فایلی خوانده یا نوشته نمی‌شود.'],
+    ['Media storage is unavailable:', 'محل نگهداری فایل در این استقرار در دسترس نیست؛ بکت MEDIA_BUCKET بسته نشده است.'],
+    ['Masters are read from the bound R2 bucket', 'فایل‌های اصلی از بکت بسته‌شده خوانده می‌شوند و کلید هر فایل از اثر انگشت خودش ساخته می‌شود.'],
+    ['Stored as the master under ', 'خودِ فایل در محل نگهداری زیر همین کلید ذخیره شده است.'],
+    ['This row does not carry a derived digest key', 'این ردیف کلید اشتقاقی ندارد، پس فایلی برایش خوانده نمی‌شود.'],
+    ['This media backend holds no bytes', 'این بک‌اند فایل را نگه نمی‌دارد، پس تصویری برای نمایش وجود ندارد.'],
+    ['The stored file for this image is missing from the bucket', 'خودِ فایل در محل نگهداری پیدا نشد؛ توصیف باقی است اما فایل رفته است. این مورد را گزارش کنید.'],
+    ['Only PNG, JPEG, WebP or AVIF images are accepted', 'تنها تصویرهای PNG، JPEG، WebP یا AVIF پذیرفته می‌شوند. قالب از سرِ فایل خوانده می‌شود، نه از نام آن.'],
+    ['The uploaded file is empty', 'فایلی که انتخاب کرده‌اید خالی است.'],
+    ['The uploaded file is larger than the media library accepts', 'این فایل از سقف اندازهٔ کتابخانه بزرگ‌تر است.'],
+    ['Media upload is larger than the library accepts', 'این فایل از سقف اندازهٔ کتابخانه بزرگ‌تر است.'],
+    ['Media upload must carry a file', 'ارسال باید یک فایل داشته باشد.'],
+    ['Media upload contains unsupported fields', 'فرم آپلود تنها فایل، برچسب و متن جایگزین را می‌پذیرد.'],
+    ['Media upload body is not readable as a form', 'بدنهٔ ارسال به شکل فرم خوانده نشد؛ دوباره امتحان کنید.'],
+    ['Media upload body must be multipart/form-data', 'ارسال فایل باید با بدنهٔ چندبخشی انجام شود.'],
+    ['Media upload field ', 'فیلد متنی ارسال باید رشته باشد.'],
+    ['The r2 backend stores real files', 'در این بک‌اند تصویر با آپلود کردن ثبت می‌شود، نه با نوشتن توصیف؛ فرم «افزودن تصویر» را به کار ببرید.'],
+    ['Media import needs a production-capable backend', 'ثبت تصویر به بک‌اندی نیاز دارد که برای محیط عملیاتی آماده است.'],
+    ['Another window changed this image first', 'پنجرهٔ دیگری پیش از این، همین تصویر را تغییر داد. فهرست تازه شد؛ دوباره امتحان کنید.'],
+    ['This image is still attached to an artwork', 'این تصویر هنوز نامِ یک اثر است؛ اول آن را جدا کنید، بعد حذفش کنید.'],
+    ['The same file appears twice in one import', 'یک فایل دو بار در همین ارسال آمده است.'],
+    ['The gallery holds at most ', 'گالری هر اثر بیش از سقف مجاز تصویر دارد.'],
+    ['Media asset not found', 'تصویری با این شناسه در کتابخانه نیست.'],
+    ['This image is not in the library', 'تصویری که نام برده‌اید در کتابخانه نیست.'],
+    ['Product not found', 'اثری با این شناسه پیدا نشد.'],
+    ['Not found', 'چیزی با این نشانی پیدا نشد.'],
+    ['Media label is required', 'برچسب تصویر لازم است.'],
+    ['Media label is too long', 'برچسب از سقف مجاز بلندتر است.'],
+    ['Alt text (', 'متن جایگزین نمی‌تواند خالی باشد اگر نوشته می‌شود و از سقف مجاز بلندتر نباشد.'],
+    ['File size is out of range', 'اندازهٔ فایل خارج از مجاز است.'],
+    ['Width is out of range', 'پهنای تصویر خارج از مجاز است.'],
+    ['Height is out of range', 'بلندای تصویر خارج از مجاز است.'],
+    ['Pixel count is out of range', 'تعداد پیکسل تصویر از مجاز بیشتر است.'],
+    ['Media format is not accepted', 'این قالب تصویر پذیرفته نمی‌شود.']
+  ];
+
+  function mediaServerText(value) {
+    var raw = String(value || '');
+    for (var index = 0; index < MEDIA_SERVER_TEXTS.length; index += 1) {
+      if (raw.indexOf(MEDIA_SERVER_TEXTS[index][0]) === 0) return MEDIA_SERVER_TEXTS[index][1];
+    }
+    return raw;
+  }
 
   function mediaEl(id) { return document.getElementById(id); }
   function mediaNumber(value) { return new Intl.NumberFormat('fa-IR').format(Number(value) || 0); }
@@ -9012,18 +9082,24 @@
   function setMediaMessage(id, text, isError) {
     var node = mediaEl(id);
     if (!node) return;
-    node.textContent = text;
+    // Every refusal this panel can show arrives here, so the server's sentence is translated on the way in rather than
+    // at nine call sites. A message this file wrote in Persian matches no prefix and passes through untouched.
+    node.textContent = isError ? mediaServerText(text) : String(text);
     node.classList.toggle('is-error', Boolean(isError));
   }
   function setMediaBusy(busy) {
     mediaWritePending = busy;
-    ['media-refresh', 'media-save-meta', 'media-detach', 'media-delete', 'media-attach-save', 'media-gallery-add'].forEach(function (id) {
+    ['media-refresh', 'media-save-meta', 'media-detach', 'media-delete', 'media-attach-save', 'media-gallery-add',
+      'media-upload-save'].forEach(function (id) {
       var control = mediaEl(id);
       if (!control) return;
       control.disabled = busy;
       if (busy) control.setAttribute('aria-busy', 'true');
       else control.removeAttribute('aria-busy');
     });
+    // Clearing a write does not by itself open the upload card: whether an upload is possible is a fact about the
+    // deployment, and only the status read says so.
+    if (!busy) renderMediaUploadCard();
   }
   function mediaAssetById(id) {
     return (mediaList || []).find(function (asset) { return asset && asset.id === id; }) || null;
@@ -9060,7 +9136,7 @@
       return;
     }
     note.textContent = 'محل نگهداری انتخاب‌شده: ' + mediaStatusData.backend + ' — '
-      + (mediaStatusData.servesBytes ? 'فایل قابل سرو است.' : (mediaStatusData.reason || 'فایل قابل سرو نیست.'));
+      + (mediaStatusData.servesBytes ? 'فایل قابل سرو است.' : (mediaServerText(mediaStatusData.reason) || 'فایل قابل سرو نیست.'));
   }
 
   function renderMediaSummary() {
@@ -9070,6 +9146,31 @@
     var counts = mediaStatusData.counts || {};
     node.textContent = mediaNumber(counts.assets) + ' توصیف فایل · ' + mediaNumber(counts.attached) + ' به‌کاررفته · '
       + mediaBytes(counts.bytes);
+  }
+
+  // The upload card states only what /status proved. A missing backend, a local-only backend and a backend whose bytes
+  // cannot be read are three different refusals with three different reasons, and the route answers each of them again;
+  // the card's job is to not offer a control the deployment rejects, and to name the ceiling the server will enforce.
+  function renderMediaUploadCard() {
+    var note = mediaEl('media-upload-note');
+    var status = mediaStatusData;
+    var blocker = '';
+    if (!status) blocker = 'وضعیت کتابخانه خوانده نشده است، پس آپلود باز نیست.';
+    else if (!status.installed) blocker = 'کتابخانه در این پایگاه داده نصب نشده است.';
+    else if (!status.backend) blocker = mediaServerText(status.reason) || 'هیچ محل نگهداری فایل انتخاب نشده است.';
+    else if (!status.writable) blocker = 'محل نگهداری انتخاب‌شده در این محیط پذیرای فایل تازه نیست.';
+    else if (!status.servesBytes) blocker = mediaServerText(status.reason) || 'فایل در این محیط سرو نمی‌شود، پس آپلود هم باز نیست.';
+    if (note) {
+      note.textContent = blocker
+        ? blocker
+        : (Number(status.maxBytes) > 0 ? 'حداکثر اندازهٔ فایل: ' + mediaBytes(status.maxBytes) + '. ' : '')
+          + 'قالب‌های پذیرفته: PNG، JPEG، WebP، AVIF. ابعاد و اثر انگشت از خودِ فایل خوانده می‌شود.';
+    }
+    var open = !blocker && !mediaWritePending;
+    [mediaEl('media-upload-save'), mediaEl('media-upload-file'), mediaEl('media-upload-label'),
+      mediaEl('media-upload-alt-en'), mediaEl('media-upload-alt-fa')].forEach(function (control) {
+      if (control) control.disabled = !open;
+    });
   }
 
   function renderMediaRows() {
@@ -9157,7 +9258,7 @@
       mediaList = data && Array.isArray(data.assets) ? data.assets : [];
       renderMediaRows();
       setMediaMessage('media-status', mediaList.length
-        ? mediaNumber(mediaList.length) + ' توصیف فایل خوانده شد. خودِ فایل در هیچ مکانی نگهداری نمی‌شود.'
+        ? mediaNumber(mediaList.length) + ' توصیف فایل خوانده شد.'
         : 'تصویری در این فهرست نیست.', false);
       return mediaList;
     }, function (error) {
@@ -9179,6 +9280,7 @@
       mediaStatusData = data && typeof data === 'object' ? data : null;
       renderMediaCallout();
       renderMediaSummary();
+      renderMediaUploadCard();
       if (mediaEl('media-refresh')) mediaEl('media-refresh').disabled = false;
       if (!mediaStatusData || !mediaStatusData.installed) {
         mediaList = [];
@@ -9194,6 +9296,7 @@
       mediaList = null;
       renderMediaCallout();
       renderMediaSummary();
+      renderMediaUploadCard();
       renderMediaRows();
       setMediaMessage('media-status', error.message || 'وضعیت کتابخانه خوانده نشد.', true);
       return null;
@@ -9229,10 +9332,24 @@
     if (previewNote) {
       previewNote.textContent = delivery.available
         ? 'آدرس فایل: ' + String(asset.objectKey || '')
-        : 'فایل نمایش داده نمی‌شود: ' + String(delivery.reason || 'محل نگهداری فایل انتخاب نشده است.');
+        : 'فایل نمایش داده نمی‌شود: ' + (mediaServerText(delivery.reason) || 'محل نگهداری فایل انتخاب نشده است.');
     }
     var preview = mediaEl('media-preview');
     if (preview) preview.classList.toggle('is-unavailable', !delivery.available);
+    // The bytes route is the authenticated Owner surface these masters live behind, so the preview is the file itself
+    // rather than a copy of it: an unguessable digest key is not what keeps a private picture private.
+    var previewImage = mediaEl('media-preview-image');
+    if (previewImage) {
+      if (delivery.available) {
+        previewImage.setAttribute('src', '/api/admin/media/assets/' + encodeURIComponent(asset.id) + '/bytes');
+        previewImage.alt = String(asset.label || '');
+        previewImage.hidden = false;
+      } else {
+        previewImage.removeAttribute('src');
+        previewImage.alt = '';
+        previewImage.hidden = true;
+      }
+    }
     var facts = mediaEl('media-facts');
     if (facts) {
       facts.textContent = '';
@@ -9301,6 +9418,12 @@
     if (ratio) ratio.textContent = '—';
     var previewNote = mediaEl('media-preview-note');
     if (previewNote) previewNote.textContent = '';
+    var previewImage = mediaEl('media-preview-image');
+    if (previewImage) {
+      previewImage.removeAttribute('src');
+      previewImage.alt = '';
+      previewImage.hidden = true;
+    }
     ['media-label', 'media-alt-en', 'media-alt-fa'].forEach(function (fieldId) {
       var field = mediaEl(fieldId);
       if (field) field.value = '';
@@ -9406,7 +9529,7 @@
   function deleteAdminMedia() {
     if (!mediaDetail || !mediaDetail.asset || mediaWritePending) return;
     if (typeof window.confirm === 'function'
-      && !window.confirm('توصیف این فایل حذف شود؟ خودِ فایل در هیچ مکانی نیست و حذف نمی‌شود.')) return;
+      && !window.confirm('توصیف این فایل حذف شود؟ خودِ فایل از محل نگهداری پاک نمی‌شود؛ این کتابخانه پاک‌کردن فایل را انجام نمی‌دهد.')) return;
     var id = mediaDetail.asset.id;
     mediaWritePending = true;
     setMediaBusy(true);
@@ -9421,6 +9544,79 @@
       return loadAdminMedia(true);
     }, function (error) {
       return afterMediaWrite(error.message || 'حذف انجام نشد.', true);
+    });
+  }
+
+  function clearMediaUploadForm() {
+    ['media-upload-label', 'media-upload-alt-en', 'media-upload-alt-fa'].forEach(function (id) {
+      var field = mediaEl(id);
+      if (field) field.value = '';
+    });
+    // A file picker keeps its selection when only the text fields are cleared, and the next send would then file the
+    // old picture under whatever label the Owner typed for a different one.
+    var picker = mediaEl('media-upload-file');
+    if (picker) picker.value = '';
+  }
+
+  function uploadAdminMedia(event) {
+    if (event) event.preventDefault();
+    if (mediaWritePending) return;
+    var picker = mediaEl('media-upload-file');
+    var file = picker && picker.files && picker.files[0];
+    if (!file) {
+      setMediaMessage('media-upload-status', 'اول یک فایل تصویر انتخاب کنید.', true);
+      return;
+    }
+    // The ceiling is the number the server published with /status, not a copy of a constant kept here. Refusing a huge
+    // file before sending it is courtesy, not trust: the route checks the same thing, and it is the one that decides.
+    var ceiling = Number(mediaStatusData && mediaStatusData.maxBytes) || 0;
+    if (ceiling && Number(file.size) > ceiling) {
+      setMediaMessage('media-upload-status', 'این فایل ' + mediaBytes(file.size) + ' است و سقف کتابخانه '
+        + mediaBytes(ceiling) + ' است.', true);
+      return;
+    }
+    var body = new FormData();
+    body.append('file', file);
+    body.append('label', ((mediaEl('media-upload-label') || {}).value || '').trim());
+    var altEn = ((mediaEl('media-upload-alt-en') || {}).value || '').trim();
+    var altFa = ((mediaEl('media-upload-alt-fa') || {}).value || '').trim();
+    if (altEn) body.append('altEn', altEn);
+    if (altFa) body.append('altFa', altFa);
+    mediaWritePending = true;
+    setMediaBusy(true);
+    setMediaMessage('media-upload-status', 'در حال ارسال فایل…', false);
+    adminSessionReady.then(function () {
+      return apiMultipart('/api/admin/media/upload', body);
+    }).then(function (data) {
+      var created = data && Array.isArray(data.created) ? data.created : [];
+      var existing = data && Array.isArray(data.existing) ? data.existing : [];
+      var filed = created.concat(existing);
+      var message;
+      var isError = false;
+      if (created.length) {
+        // stored:false is the ordinary answer when the identical bytes are already in the bucket: this is a second label
+        // for one picture, not a second copy of the file.
+        message = data.stored === false
+          ? 'تصویر ثبت شد. خودِ فایل پیش‌تر در محل نگهداری بود، پس نسخهٔ دومی نوشته نشد.'
+          : 'تصویر ثبت شد.';
+      } else if (existing.length) {
+        message = 'این فایل با همین اثر انگشت از پیش در کتابخانه بود؛ ردیف تازه‌ای ساخته نشد.';
+      } else {
+        message = 'پاسخ کتابخانه خوانده نشد.';
+        isError = true;
+      }
+      clearMediaUploadForm();
+      setMediaMessage('media-upload-status', message, isError);
+      setMediaBusy(false);
+      // The list is re-read rather than patched: the row the server filed carries the format, dimensions and digest it
+      // derived from the bytes, and the panel has no business guessing at any of them.
+      return loadAdminMedia(true).then(function () {
+        return filed.length ? selectAdminMedia(filed[0].id) : null;
+      });
+    }, function (error) {
+      setMediaMessage('media-upload-status', error.message || 'ارسال فایل انجام نشد.', true);
+      setMediaBusy(false);
+      return null;
     });
   }
 
@@ -9664,6 +9860,8 @@
     if (detailClose) detailClose.addEventListener('click', closeMediaDetail);
     var metaForm = mediaEl('media-meta-form');
     if (metaForm) metaForm.addEventListener('submit', saveAdminMediaMetadata);
+    var uploadForm = mediaEl('media-upload-form');
+    if (uploadForm) uploadForm.addEventListener('submit', uploadAdminMedia);
     ['media-label', 'media-alt-en', 'media-alt-fa'].forEach(function (id) {
       var field = mediaEl(id);
       if (!field) return;
