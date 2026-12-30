@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { matchesGlob } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { OPS_SWITCHES } from '../worker/src/ops-switches.js';
 
 const configUrl = new URL('../worker/wrangler.toml', import.meta.url);
 const migrationsUrl = new URL('../worker/migrations/', import.meta.url);
@@ -1157,4 +1158,70 @@ test('Wrangler selects only store migrations for DB and only the visitor migrati
 
   const rootEntries = await readdir(migrationsUrl, { withFileTypes: true });
   assert.equal(rootEntries.filter((entry) => entry.isFile() && entry.name.endsWith('.sql')).length, 0, 'migrations must not remain at the shared root');
+});
+
+// The Owner's ruling of 2026-12-30 on migration 0024 removed its `PRAGMA` line and its `INSERT OR IGNORE` backfill and
+// replaced both with a guard, because creating a row in Production is not authorized. These assertions are the standing
+// form of that ruling: a later edit that reintroduces a write of any other kind fails here rather than in the window.
+test('0024 moves the seven seeded switches to follow and cannot write anything else', async () => {
+  const name = '0024_operational_switch_follow_site_mode.sql';
+  const sql = await readFile(new URL(name, storeUrl), 'utf8');
+  const body = sql.replace(/^\s*--.*$/gm, '');
+  const keys = Object.values(OPS_SWITCHES);
+  const settingsDump = (db) => db.prepare('SELECT setting_key, setting_value, updated_at FROM site_settings ORDER BY setting_key').all();
+
+  assert.deepEqual((await migrationNames(storeUrl)).filter((file) => file.startsWith('0024')), [name], 'exactly one 0024 file exists');
+  assert.match(body, /^\s*SELECT CASE/, 'the guard is the first statement');
+  assert.match(body, /COUNT\(DISTINCT setting_key\)/, 'the guard rejects a duplicated key as well as a missing one');
+  assert.equal((body.match(/COUNT\(\*\) FROM site_settings/g) || []).length, 2, 'the guard and the UPDATE each count the seven rows themselves');
+  assert.match(body, /abs\(-9223372036854775808\)/, 'the guard aborts with the only conditional error plain SQLite offers without DDL');
+  assert.match(body, /ZARBANG_0024_GUARD_FAIL/, 'the failing column names itself in the log');
+  assert.equal(/\bpragma\b/i.test(body), false, 'the Owner ruled the PRAGMA line out of scope');
+  for (const banned of ['insert', 'delete', 'create', 'drop', 'alter', 'begin', 'commit']) {
+    assert.equal(new RegExp(`\\b${banned}\\b`, 'i').test(body), false, `0024 must not ${banned} anything`);
+  }
+  assert.equal((body.match(/\bUPDATE\b/gi) || []).length, 1, 'exactly one UPDATE statement');
+  assert.equal(/UPDATE\s+(?!site_settings)/i.test(body), false, 'site_settings is the only assignment target');
+  assert.equal(/\bsite_mode\b/i.test(body), false, 'the file never names the master switch, so it cannot move it');
+  assert.deepEqual([...new Set([...body.matchAll(/'(ops_[a-z_]+)'/g)].map((match) => match[1]))].sort(), keys.slice().sort(),
+    'the file names exactly the shipped switch keys, no more and no fewer');
+  assert.match(body, /AND setting_value = 'false'/, 'only a row still holding the seeded value is converted, so a pin survives');
+
+  const chain = (await migrationNames(storeUrl)).filter((file) => file !== name);
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    await applyMigrations(db, storeUrl, chain);
+    const seeded = db.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key LIKE 'ops_%' ORDER BY setting_key").all();
+    assert.deepEqual(seeded.map((row) => `${row.setting_key}=${row.setting_value}`).sort(), keys.map((key) => `${key}=false`).sort(),
+      'the chain reaches 0024 with every switch present once and still seeded false');
+    db.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?)').run('site_mode', 'coming_soon', 1797506569415);
+    const before = settingsDump(db);
+    const writesBefore = db.prepare('SELECT total_changes() AS n').get().n;
+    db.exec(sql);
+    assert.equal(db.prepare('SELECT total_changes() AS n').get().n - writesBefore, 7, 'seven row-level writes, which is every existing row and nothing else');
+    assert.deepEqual(settingsDump(db).filter((row) => row.setting_key.startsWith('ops_')).map((row) => `${row.setting_key}=${row.setting_value}@${row.updated_at}`).sort(),
+      keys.map((key) => `${key}=follow@0`).sort(), 'all seven follow the site mode and a migration is not recorded as an Owner edit');
+    assert.deepEqual(settingsDump(db).length, before.length, 'no row is created or destroyed');
+    const modeRow = db.prepare("SELECT setting_value, updated_at FROM site_settings WHERE setting_key = 'site_mode'").get();
+    assert.equal(`${modeRow.setting_value}@${modeRow.updated_at}`, 'coming_soon@1797506569415', 'the master switch keeps its value and its timestamp');
+    const idempotentFrom = db.prepare('SELECT total_changes() AS n').get().n;
+    db.exec(sql);
+    assert.equal(db.prepare('SELECT total_changes() AS n').get().n - idempotentFrom, 0, 'applying the file a second time writes nothing');
+  } finally { db.close(); }
+
+  const broken = new DatabaseSync(':memory:');
+  try {
+    await applyMigrations(broken, storeUrl, chain);
+    broken.prepare('INSERT INTO site_settings(setting_key, setting_value, updated_at) VALUES (?, ?, ?)').run('site_mode', 'coming_soon', 1797506569415);
+    broken.prepare('DELETE FROM site_settings WHERE setting_key = ?').run('ops_entry_intake');
+    const beforeBroken = settingsDump(broken);
+    const writesBeforeBroken = broken.prepare('SELECT total_changes() AS n').get().n;
+    assert.throws(() => broken.exec(sql), /integer overflow/, 'a missing switch row stops the file instead of being papered over');
+    assert.equal(broken.prepare('SELECT total_changes() AS n').get().n - writesBeforeBroken, 0, 'and it stops before writing a single row');
+    assert.deepEqual(settingsDump(broken), beforeBroken, 'nothing else in the settings table moved');
+    assert.deepEqual(broken.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key LIKE 'ops_%' ORDER BY setting_key")
+      .all().map((row) => `${row.setting_key}=${row.setting_value}`).sort(),
+      keys.filter((key) => key !== 'ops_entry_intake').sort().map((key) => `${key}=false`), 'the remaining six still carry the seeded value');
+  } finally { broken.close(); }
 });
