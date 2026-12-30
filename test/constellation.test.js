@@ -354,7 +354,8 @@ function runEngine({ standalone = false, reduced = false, nodes = 3, withObserve
   sandbox.document.defaultView = sandbox.window;
   vm.runInNewContext(engine, sandbox);
   const states = () => morphs.map((node) => node.getAttribute('data-morph-state'));
-  return { body, html, main, canvas, morphs, svg, trigger, calls, frames, states, api: sandbox.window.ZarbangConstellation };
+  return { body, html, main, canvas, morphs, svg, trigger, calls, frames, states, api: sandbox.window.ZarbangConstellation,
+    windowHasI18n: sandbox.window.ZarbangI18n !== undefined || sandbox.window.ZARBANG_API_BASE !== undefined };
 }
 
 test('the engine boots against a DOM, stages every node and answers the inspector API', () => {
@@ -411,4 +412,36 @@ test('the brand mark ripples through corner-distance bands instead of thousands 
   assert.equal(Number(dots[1].getAttribute('data-ripple')) > 0, true, 'the far dot trails behind it');
   assert.equal(/\.style\.|setAttribute\((['"])style\1/.test(engine), false,
     'the engine writes classes and data only, so a strict style-src CSP is never in the way');
+});
+
+// Measured on the published origin: when one deferred script stalls, every deferred script behind it is never
+// executed and the page loses the whole visual layer. The tag order below is the guard, so it is asserted on the
+// shipped bytes rather than left to whoever edits the head next. The reorder is only correct because the engine and
+// the two content scripts share no global in either direction, which the next test pins as behaviour.
+test('the engine is requested ahead of i18n.js in every published copy of both documents', async () => {
+  const copies = [['index.html', page], ['docs/index.html', await read('docs/index.html')],
+    ['coming-soon.html', notice], ['docs/coming-soon.html', await read('docs/coming-soon.html')]];
+  const at = (html, file) => html.search(new RegExp('<script src="/?' + file.replace('.', '\\.') + '\\?[^"]*" defer>'));
+  for (const [name, html] of copies) {
+    const apiConfig = at(html, 'api-config.js');
+    const engineAt = at(html, 'constellation.js');
+    const i18nAt = at(html, 'i18n.js');
+    assert.notEqual(engineAt, -1, name + ' must load the engine');
+    assert.ok(apiConfig !== -1 && apiConfig < engineAt, name + ': api-config.js stays first, it is the one-line base URL the other scripts read');
+    assert.ok(i18nAt !== -1 && engineAt < i18nAt, name + ': a stalled i18n.js must not be able to hold the engine behind it');
+    if (!name.startsWith('index')) continue;
+    const siteAt = at(html, 'site.js');
+    const statsAt = at(html, 'visitor-stats.js');
+    assert.ok(engineAt < siteAt && engineAt < statsAt, name + ': the engine leads site.js and visitor-stats.js too');
+    assert.ok(i18nAt < siteAt, name + ': site.js reads window.ZarbangI18n while it executes, so i18n.js keeps its place ahead of it');
+  }
+});
+
+test('the engine runs against a page where api-config.js and i18n.js never arrived', async () => {
+  const seen = runEngine({ standalone: true, nodes: 5 });
+  assert.equal(seen.windowHasI18n, false, 'the harness defines neither window.ZARBANG_API_BASE nor window.ZarbangI18n');
+  assert.ok(seen.api, 'the engine boots on its own');
+  assert.equal(seen.api.particleCount, 240, 'the star field is built without any content script');
+  assert.equal(seen.states().every((state) => state === 'scatter'), true);
+  assert.ok(seen.calls.arcs > 0 && seen.calls.fills > 0, 'and it draws');
 });
