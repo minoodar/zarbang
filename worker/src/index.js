@@ -1338,7 +1338,7 @@ async function handleAdmin(request, env, url, session) {
     const input = validateGateway(Object.assign({ gatewayKey: gatewayMatch[1] }, await readJson(request)));
     const current = await env.DB.prepare('SELECT credential_set FROM gateways WHERE gateway_key = ?').bind(input.key).first();
     if (!current) throw new HttpError(404, 'Gateway not found');
-    if (input.enabled && !ZIBAL_DOCS_VERIFIED) throw new HttpError(409, 'This gateway remains disabled until official documentation is reviewed in B4');
+    if (input.enabled && !ZIBAL_DOCS_VERIFIED) throw new HttpError(409, 'Live payments stay disabled until the Owner authorizes them for this gateway');
     const hasCredential = Boolean(input.credentials) || Boolean(current.credential_set);
     if (input.enabled && !hasCredential) throw new HttpError(400, 'Set gateway credentials before enabling it');
     const encrypted = input.credentials ? await encryptSecret(env, input.credentials) : null; const now = Date.now();
@@ -1557,7 +1557,7 @@ async function applySiteMode(env, mode, now = Date.now()) {
 // has switched it on (stored data, changed here) and whether the environment could serve it at all (the
 // customer-flags ceiling and the secrets beside it). Reporting both is what stops a half-configured environment from
 // looking like an enabled capability, and `envGaps` names only variable names — never values.
-const OPS_PAYMENT_GAPS = ['LOCAL_PAYMENT_SIMULATOR', 'LIVE_GATEWAY_DOCUMENTATION_UNVERIFIED'];
+const OPS_PAYMENT_GAPS = ['LOCAL_PAYMENT_SIMULATOR', 'LIVE_GATEWAY_NOT_OWNER_AUTHORIZED'];
 
 // A capability that can only be reached by a signed-in customer needs the same three things the account surface
 // needs, and the panel names them rather than inventing a second vocabulary for the same missing secret.

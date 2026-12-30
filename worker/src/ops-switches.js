@@ -44,8 +44,9 @@ const OFF = 'false';
 
 // The stored value that means "no independent opinion: do whatever Coming Soon says". Migration
 // worker/migrations/store/0024_operational_switch_follow_site_mode.sql moves six of the seven seeded rows onto it and
-// leaves `ops_online_payment` pinned to 'false', because a gateway with unverified documentation must not open with the
-// site. An absent row reads the same way so a database that never saw the seed migrations behaves identically.
+// leaves `ops_online_payment` pinned to 'false', because no live gateway has been authorized or exercised, and the
+// site must not open a payment path on the Owner's behalf. An absent row reads the same way so a database that never
+// saw the seed migrations behaves identically.
 export const OPS_FOLLOW = 'follow';
 
 // The only public value this layer accepts besides a boolean pin.

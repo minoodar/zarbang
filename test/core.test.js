@@ -569,6 +569,9 @@ test('Zibal adapter remains behind its injected transport guard', async () => {
   await assert.rejects(zibalAdapter.verifyPayment({
     callback: { trackId: 123 }, merchant: 'test-merchant', expectedAmountToman: 25000
   }), /Injected transport is required; global fetch is prohibited/);
+  await assert.rejects(zibalAdapter.inquiryPayment({
+    trackId: 123, merchant: 'test-merchant'
+  }), /Injected transport is required; global fetch is prohibited/);
 });
 
 test('Zibal createPayment converts Toman and builds request using only the injected mock', async () => {
@@ -608,7 +611,13 @@ test('Zibal parses callback parameters and rejects malformed track IDs', () => {
 test('Zibal verification handles success, already-verified and unpaid result codes through mock transport', async () => {
   const calls = [];
   const responses = new Map([
-    [987654, { result: 100, status: 1, amount: 150000, orderId: 'ORD-1' }],
+    // A verify body exactly as the official document describes it, card fields included, so the test proves none of
+    // them survive the adapter rather than trusting that nobody reads them.
+    [987654, {
+      result: 100, message: 'پرداخت با موفقیت تایید شد', status: 1, amount: 150000, orderId: 'ORD-1',
+      refNumber: 44007712033, paidAt: '2026-12-30T09:15:00.000Z', description: 'Zarbang deposit',
+      cardNumber: '62741212****4444', hashedCardNumber: '432DA439OSD345'
+    }],
     [201001, { result: 201, status: 1 }],
     [202002, { result: 202, status: 2 }]
   ]);
@@ -623,8 +632,17 @@ test('Zibal verification handles success, already-verified and unpaid result cod
   const success = await zibalAdapter.verifyPayment(makeInput(987654));
   assert.deepEqual(success, {
     verified: true, alreadyVerified: false, failureCode: null,
-    resultCode: 100, providerStatus: 1, reference: '987654'
+    resultCode: 100, providerStatus: 1, moneyState: 'paid',
+    trackId: 987654, refNumber: 44007712033, reference: '44007712033',
+    message: 'پرداخت با موفقیت تایید شد', amountRial: 150000, feeRial: null,
+    orderId: 'ORD-1', paidAt: '2026-12-30T09:15:00.000Z', verifiedAt: null, createdAt: null
   });
+  // trackId is the payment session, refNumber is the transaction that settled. The ledger reference must be the
+  // latter, because the session id says nothing to the provider when a payment is queried months later.
+  assert.notEqual(success.reference, String(success.trackId));
+  assert.equal(JSON.stringify(success).includes('62741212'), false, 'a masked card number never leaves the adapter');
+  assert.equal(JSON.stringify(success).includes('432DA439OSD345'), false, 'a hashed card number never leaves the adapter');
+  assert.equal(JSON.stringify(success).includes('Zarbang deposit'), false, 'the provider description is not forwarded');
   const already = await zibalAdapter.verifyPayment(makeInput(201001));
   assert.equal(already.alreadyVerified, true);
   assert.equal(already.resultCode, 201);
@@ -634,6 +652,89 @@ test('Zibal verification handles success, already-verified and unpaid result cod
   assert.equal(unpaid.resultCode, 202);
   assert.ok(calls.every((call) => call.url === 'https://gateway.zibal.ir/v1/verify'));
   assert.ok(calls.every((call) => call.body.merchant === 'test-merchant'));
+});
+
+test('Zibal parses the documented lazy callback body and keeps card fields out of it', () => {
+  // The lazy flow POSTs JSON instead of appending a query string, with every value typed as a string and the status
+  // left null until the merchant verifies. A parser that only understood the GET form would read this as no payment.
+  const parsed = zibalAdapter.parseCallback({
+    success: '1', trackId: '15966442233311', orderId: '1234', status: null,
+    cardNumber: '62741****44', hashedCardNumber: '432DA439OSD345'
+  });
+  assert.deepEqual(parsed, {
+    gatewayKey: 'zibal', trackId: 15966442233311, reference: '15966442233311',
+    orderId: '1234', providerStatus: null, needsVerify: true
+  });
+  assert.equal(JSON.stringify(parsed).includes('62741'), false);
+  assert.equal(JSON.stringify(parsed).includes('432DA439'), false);
+  assert.equal(zibalAdapter.parseCallback({ success: '0', trackId: '15966442233311' }).needsVerify, false);
+  assert.equal(zibalAdapter.parseCallback({ success: true, trackId: 7 }).trackId, 7);
+  assert.equal(zibalAdapter.parseCallback({}).trackId, null);
+  assert.equal(zibalAdapter.parseCallback(null).needsVerify, false);
+});
+
+test('Zibal inquiry reports status, fee and reference without ever claiming confirmation', async () => {
+  const calls = [];
+  const inquiry = await zibalAdapter.inquiryPayment({
+    trackId: 15966442233311, merchant: '  test-merchant  ',
+    transport: async (url, init) => {
+      calls.push({ url, method: init.method, body: JSON.parse(init.body) });
+      return {
+        result: 100, message: 'ok', status: 1, amount: 250000, wage: 9000,
+        refNumber: 44007712033, orderId: 'ORD-9', cardNumber: '62741****44',
+        createdAt: '2026-12-30T09:00:00.000Z', paidAt: '2026-12-30T09:10:00.000Z',
+        verifiedAt: '2026-12-30T09:12:00.000Z'
+      };
+    }
+  });
+  assert.deepEqual(calls, [{
+    url: 'https://gateway.zibal.ir/v1/inquiry', method: 'POST',
+    body: { merchant: 'test-merchant', trackId: 15966442233311 }
+  }]);
+  assert.equal(inquiry.verified, false, 'an inquiry reports the session, it does not confirm it');
+  assert.equal(inquiry.failureCode, null);
+  assert.equal(inquiry.moneyState, 'paid');
+  assert.equal(inquiry.amountRial, 250000);
+  assert.equal(inquiry.feeRial, 9000, 'wage is the provider fee in Rial and inquiry is its only source');
+  assert.equal(inquiry.reference, '44007712033');
+  assert.deepEqual([inquiry.createdAt, inquiry.paidAt, inquiry.verifiedAt], [
+    '2026-12-30T09:00:00.000Z', '2026-12-30T09:10:00.000Z', '2026-12-30T09:12:00.000Z'
+  ]);
+  assert.equal(JSON.stringify(inquiry).includes('62741'), false);
+});
+
+test('Zibal maps every documented payment status and reports an unlisted one as unknown', async () => {
+  const stateOf = async (status) => (await zibalAdapter.inquiryPayment({
+    trackId: 5, merchant: 'test-merchant', transport: async () => ({ result: 100, status })
+  })).moneyState;
+  assert.equal(await stateOf(1), 'paid');
+  assert.equal(await stateOf(2), 'paid_unverified');
+  assert.equal(await stateOf(-1), 'pending');
+  assert.equal(await stateOf(15), 'refunded');
+  assert.equal(await stateOf(16), 'refunding');
+  assert.equal(await stateOf(18), 'reversed');
+  for (const failed of [-2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 21]) {
+    assert.equal(await stateOf(failed), 'failed', `status ${failed} is a failed payment`);
+  }
+  assert.equal(await stateOf(99), 'unknown', 'a status the document does not list is never assumed to be money');
+  assert.equal(await stateOf(null), 'unknown');
+
+  // A refunded or reversed payment arrives at the ledger as a report, not as a capture the platform may credit.
+  const refunded = await zibalAdapter.verifyPayment({
+    callback: { trackId: 5 }, merchant: 'test-merchant', expectedAmountToman: 25000,
+    transport: async () => ({ result: 100, status: 15, amount: 250000 })
+  });
+  assert.equal(refunded.verified, false);
+  assert.equal(refunded.moneyState, 'refunded');
+  assert.equal(refunded.failureCode, 'verification_unpaid');
+});
+
+test('Zibal refuses a merchant-less verify or inquiry before any request is made', async () => {
+  let reached = false;
+  const transport = async () => { reached = true; return { result: 100, status: 1 }; };
+  await assert.rejects(zibalAdapter.verifyPayment({ callback: { trackId: 5 }, merchant: '  ', transport }), /merchant key is required for verification/);
+  await assert.rejects(zibalAdapter.inquiryPayment({ trackId: 5, merchant: null, transport }), /merchant key is required for inquiry/);
+  assert.equal(reached, false);
 });
 
 test('Zibal rejects decimal Toman and a real transport is never selected implicitly', async () => {
