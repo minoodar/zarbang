@@ -664,3 +664,19 @@ test('the shipped ops renderer declares every name it writes and fills the table
   assert.equal(byId['ops-empty'].hidden, true, 'a rendered table hides the empty-state notice');
   assert.equal(byId['ops-table-wrap'].hidden, false);
 });
+
+// The second defect the same browser walk found: a successful save repaints the table and the readiness sentence but
+// left the "last key change" line to the read path, so the panel went on saying no key had ever been changed after the
+// Owner had just changed one. One writer, called from both paths that learn about a write, is what keeps that line
+// describing the database instead of the page load.
+test('every ops path that learns of a write refreshes the stored-change note', async () => {
+  const source = await readFile(new URL('../worker/_public/admin/admin.js', import.meta.url), 'utf8');
+  const helper = balancedBlock(source, 'function setOpsSavedNote(', 'admin.js');
+  assert.match(helper, /getElementById\('ops-saved-note'\)/, 'the note has exactly one writer');
+  assert.equal((source.match(/getElementById\('ops-saved-note'\)/g) || []).length, 1,
+    'no path may hand-write the note beside the helper, or the two drift apart');
+  for (const marker of ['function loadAdminOps(', 'function saveAdminOps(']) {
+    assert.match(balancedBlock(source, marker, 'admin.js'), /setOpsSavedNote\(rows\);/,
+      `${marker} must refresh the note from the rows the backend just returned`);
+  }
+});
