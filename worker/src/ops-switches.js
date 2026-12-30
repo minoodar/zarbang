@@ -43,10 +43,12 @@ const ON = 'true';
 const OFF = 'false';
 
 // The stored value that means "no independent opinion: do whatever Coming Soon says". Migration
-// worker/migrations/store/0024_operational_switch_follow_site_mode.sql moves six of the seven seeded rows onto it and
-// leaves `ops_online_payment` pinned to 'false', because no live gateway has been authorized or exercised, and the
-// site must not open a payment path on the Owner's behalf. An absent row reads the same way so a database that never
-// saw the seed migrations behaves identically.
+// worker/migrations/store/0024_operational_switch_follow_site_mode.sql moves all seven seeded rows onto it, online
+// payment included, on the Owner's directive of 2026-12-30 that the site key is the only public limiter. That is safe
+// for payment because the switch is not a route: the two it gates sit behind requireLocalSimulator(), which needs
+// LOCAL_PAYMENT_SIMULATOR='true' and a plain-http localhost Origin, and no Worker route reaches the real gateway while
+// ZIBAL_DOCS_VERIFIED is false. An absent row reads the same way so a database that never saw the seed migrations
+// behaves identically.
 export const OPS_FOLLOW = 'follow';
 
 // The only public value this layer accepts besides a boolean pin.

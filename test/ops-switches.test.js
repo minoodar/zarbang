@@ -136,7 +136,7 @@ async function customerIdentity(env, db, now) {
   return { csrf, cookie: `${csrfCookie}; ${CUSTOMER_SESSION_COOKIE}=${token}` };
 }
 
-test('the switch layer defines seven keys and the seed migrations leave six following the site mode', () => {
+test('the switch layer defines seven keys and the whole chain leaves all seven following the site mode', () => {
   assert.deepEqual(Object.keys(OPS_SWITCHES), [
     'customer_accounts', 'customer_registration', 'auction_participation', 'entry_intake',
     'online_payment', 'purchase_settlement', 'order_fulfillment'
@@ -155,13 +155,17 @@ test('the switch layer defines seven keys and the seed migrations leave six foll
   const db = new DatabaseSync(':memory:');
   try {
     for (const name of storeNames) db.exec(storeSql.get(name));
-    const rows = Object.fromEntries(db.prepare("SELECT setting_key, setting_value FROM site_settings WHERE setting_key LIKE 'ops_%'")
-      .all().map((row) => [row.setting_key, row.setting_value]));
-    assert.deepEqual(rows, {
-      ops_customer_accounts: 'follow', ops_customer_registration: 'follow', ops_auction_participation: 'follow',
-      ops_entry_intake: 'follow', ops_online_payment: 'false', ops_purchase_settlement: 'follow', ops_order_fulfillment: 'follow'
-    }, 'six capabilities follow Coming Soon and payment stays pinned closed until a gateway is verified');
-    assert.equal(rows.ops_online_payment, 'false', 'the unimplemented payment surface is never opened by the site mode');
+    const rows = Object.fromEntries(db.prepare("SELECT setting_key, setting_value, updated_at FROM site_settings WHERE setting_key LIKE 'ops_%'")
+      .all().map((row) => [row.setting_key, row.setting_value, row.updated_at]));
+    assert.deepEqual(Object.entries(rows).map(([key, value]) => [key, value]).sort(),
+      Object.values(OPS_SWITCHES).map((key) => [key, 'follow']).sort(),
+      'all seven capabilities follow Coming Soon, so opening the site needs no second confirmation per capability');
+    assert.equal(rows.ops_online_payment, 'follow',
+      'payment follows too on the Owner\'s 2026-12-30 directive; the behaviour test below pins that following open still reaches no gateway');
+    for (const key of Object.keys(rows)) {
+      assert.equal(Number(db.prepare('SELECT updated_at AS v FROM site_settings WHERE setting_key = ?').get(key).v), 0,
+        key + ': a migration is not an Owner edit, so it leaves the update timestamp alone');
+    }
   } finally {
     db.close();
   }
@@ -185,13 +189,8 @@ test('a fresh database reports eight capabilities, all closed while Coming Soon 
     assert.equal(table[name].stored, true, name + ': its migration wrote the row');
     assert.equal(table[name].unrecognized, false);
     assert.ok(Array.isArray(table[name].envGaps), name + ': the ceiling gaps are a list');
-    if (name === 'online_payment') {
-      assert.equal(table[name].source, 'pinned', 'payment is the one capability pinned shut by the seed migrations');
-      assert.equal(table[name].followsSiteMode, false);
-    } else {
-      assert.equal(table[name].source, 'follow', name + ': the answer comes from Coming Soon, not from its own row');
-      assert.equal(table[name].followsSiteMode, true);
-    }
+    assert.equal(table[name].source, 'follow', name + ': the answer comes from Coming Soon, not from its own row');
+    assert.equal(table[name].followsSiteMode, true, name + ': no capability is the exception that needs a second confirmation');
   }
   assert.equal(table.customer_accounts.envGaps.includes('CUSTOMER_AUTH_ENABLED'), true);
   assert.deepEqual(table.entry_intake.envGaps, ['ENTRY_API_ENABLED'], 'the panel names the variable the intake ceiling reads');
@@ -394,6 +393,32 @@ test('the payment switch gates both simulator routes on top of its environment c
     'the environment ceiling still closes it even with the switch open');
 });
 
+// The Owner's directive of 2026-12-30 makes payment follow the site like the other six, so this test pins what the
+// directive does not change: an open site opens a switch, and a switch is not a route. Nothing here is exercised
+// against a real gateway and no payment is made anywhere.
+test('a site opened by following still offers no way to pay', async () => {
+  const { db, env } = boot({ flags: true, siteMode: 'full_site' });
+  const session = await adminSession(env);
+  const state = rows(await getOps(env, session));
+  assert.equal(state.online_payment.on, true, 'turning Coming Soon off is the only act that opens payment');
+  assert.equal(state.online_payment.source, 'follow', 'it opens by following the site, not by a stored pin');
+  assert.equal(settingValue(db, 'ops_online_payment'), 'follow', 'and the row itself was never rewritten');
+  const payment = { method: 'POST', body: { productSlug: 'lot-1' }, ip: null };
+  const production = { ...env, LOCAL_PAYMENT_SIMULATOR: undefined };
+  assert.equal((await call(production, '/api/public/test-payments', { ...payment, origin: localOrigin })).status, 404,
+    'a production-shaped Worker has no simulator route at all, switch open or not');
+  assert.equal((await call(production, '/api/public/test-payments/order-1234567890/complete', { ...payment, origin: localOrigin, body: {} })).status, 404);
+  assert.equal((await call(env, '/api/public/test-payments', { ...payment, origin: root })).status, 403,
+    'with the flag set by mistake, the public origin is refused before the route runs');
+  const enable = await call(env, '/api/admin/gateways/zibal', { method: 'PUT', body: { displayName: 'Zibal', enabled: true }, session });
+  assert.equal(enable.status, 409, 'the Owner panel cannot switch a real gateway on');
+  assert.match(String(enable.payload.error), /Live payments stay disabled/, 'and it says the docs authorization is what is missing');
+  const live = await call(env, '/api/admin/gateways/zibal', { method: 'PUT', body: { displayName: 'Zibal', mode: 'live' }, session });
+  assert.equal(live.status, 409, 'live mode is refused on its own too');
+  assert.equal(db.prepare('SELECT enabled FROM gateways WHERE gateway_key = ?').get('zibal').enabled, 0,
+    'neither refusal left the gateway enabled');
+});
+
 const entryDraft = (phone) => ({
   productSlug: 'lot-1', fullName: 'Zarbang Buyer', phone, contactMethod: 'whatsapp',
   postalAddress: '12 Orchid Lane, Unit 4', postalCode: 'NP1 44QX'
@@ -453,9 +478,10 @@ test('public site visibility is the same stored key the site-mode endpoint write
   const afterOpen = rows(await getOps(env, session));
   assert.equal(afterOpen.customer_accounts.on, true, 'Coming Soon off is what opens the capabilities that follow it');
   assert.equal(afterOpen.customer_accounts.source, 'follow');
-  assert.equal(afterOpen.online_payment.on, false, 'the one pinned capability does not open with the shop');
+  assert.equal(afterOpen.online_payment.on, true,
+    'payment follows the site too on the Owner\'s 2026-12-30 directive; the two tests above pin that an open switch is still no route and no gateway');
   // A row the Owner pinned stays on its own answer in both directions, which is what keeps a single door shut-able
-  // without reopening the six that follow the site mode.
+  // without reopening the others that follow the site mode.
   closeOps(db, 'customer_registration');
   assert.equal(rows(await getOps(env, session)).customer_registration.on, false,
     'a pinned close survives the site being open');
