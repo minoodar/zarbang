@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { matchesGlob } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { OPS_SWITCHES } from '../worker/src/ops-switches.js';
+import { OPS_PANEL_NAMES, OPS_SWITCHES } from '../worker/src/ops-switches.js';
 
 const configUrl = new URL('../worker/wrangler.toml', import.meta.url);
 const migrationsUrl = new URL('../worker/migrations/', import.meta.url);
@@ -1169,6 +1169,24 @@ test('0024 moves the seven seeded switches to follow and cannot write anything e
   const body = sql.replace(/^\s*--.*$/gm, '');
   const keys = Object.values(OPS_SWITCHES);
   const settingsDump = (db) => db.prepare('SELECT setting_key, setting_value, updated_at FROM site_settings ORDER BY setting_key').all();
+
+  // The seed inventory the Owner's ruling depends on, folded in from the ops-switches suite where it duplicated this file:
+  // exactly these seven capability names, each stored key written by one and only one of the two seeding migrations, and
+  // none of them seeded open. Without this, the guard below could pass on a set of rows the shipped code never names.
+  assert.deepEqual(Object.keys(OPS_SWITCHES), [
+    'customer_accounts', 'customer_registration', 'auction_participation', 'entry_intake',
+    'online_payment', 'purchase_settlement', 'order_fulfillment'
+  ]);
+  assert.deepEqual(OPS_PANEL_NAMES.slice(), ['public_site', ...Object.keys(OPS_SWITCHES)]);
+  const seeded = new Map();
+  for (const file of ['0016_operational_switches.sql', '0023_operational_switch_entry_intake.sql']) {
+    for (const match of (await readFile(new URL(file, storeUrl), 'utf8')).matchAll(/'(ops_\w+)',\s*'(\w+)'/g)) {
+      assert.equal(seeded.has(match[1]), false, `${match[1]}: a stored key is seeded by exactly one migration`);
+      seeded.set(match[1], match[2]);
+    }
+  }
+  assert.deepEqual([...seeded.entries()].sort(), keys.map((key) => [key, 'false']).sort(),
+    'every stored key is seeded once by the original migrations, and nothing is seeded open');
 
   assert.deepEqual((await migrationNames(storeUrl)).filter((file) => file.startsWith('0024')), [name], 'exactly one 0024 file exists');
   assert.match(body, /^\s*SELECT CASE/, 'the guard is the first statement');

@@ -136,40 +136,9 @@ async function customerIdentity(env, db, now) {
   return { csrf, cookie: `${csrfCookie}; ${CUSTOMER_SESSION_COOKIE}=${token}` };
 }
 
-test('the switch layer defines seven keys and the whole chain leaves all seven following the site mode', () => {
-  assert.deepEqual(Object.keys(OPS_SWITCHES), [
-    'customer_accounts', 'customer_registration', 'auction_participation', 'entry_intake',
-    'online_payment', 'purchase_settlement', 'order_fulfillment'
-  ]);
-  assert.deepEqual(OPS_PANEL_NAMES.slice(), ['public_site', ...Object.keys(OPS_SWITCHES)]);
-  const seeded = Object.create(null);
-  for (const file of ['0016_operational_switches.sql', '0023_operational_switch_entry_intake.sql']) {
-    for (const match of storeSql.get(file).matchAll(/'(ops_\w+)',\s*'(\w+)'/g)) {
-      assert.equal(seeded[match[1]], undefined, match[1] + ': a stored key is seeded by exactly one migration');
-      seeded[match[1]] = match[2];
-    }
-  }
-  assert.deepEqual(Object.entries(seeded).sort(), Object.values(OPS_SWITCHES).map((key) => [key, 'false']).sort(),
-    'every stored key is seeded once by the original migrations, and nothing is seeded open');
-  // What a fresh database ends up holding after the whole chain, which is the state the Owner is asked to trust.
-  const db = new DatabaseSync(':memory:');
-  try {
-    for (const name of storeNames) db.exec(storeSql.get(name));
-    const rows = Object.fromEntries(db.prepare("SELECT setting_key, setting_value, updated_at FROM site_settings WHERE setting_key LIKE 'ops_%'")
-      .all().map((row) => [row.setting_key, row.setting_value, row.updated_at]));
-    assert.deepEqual(Object.entries(rows).map(([key, value]) => [key, value]).sort(),
-      Object.values(OPS_SWITCHES).map((key) => [key, 'follow']).sort(),
-      'all seven capabilities follow Coming Soon, so opening the site needs no second confirmation per capability');
-    assert.equal(rows.ops_online_payment, 'follow',
-      'payment follows too on the Owner\'s 2026-12-30 directive; the behaviour test below pins that following open still reaches no gateway');
-    for (const key of Object.keys(rows)) {
-      assert.equal(Number(db.prepare('SELECT updated_at AS v FROM site_settings WHERE setting_key = ?').get(key).v), 0,
-        key + ': a migration is not an Owner edit, so it leaves the update timestamp alone');
-    }
-  } finally {
-    db.close();
-  }
-});
+// The seven stored keys, their panel order, one-migration-per-key seeding and the fact that the whole chain leaves all
+// seven following the site mode are pinned once, in test/migrations.test.js ("0024 moves the seven seeded switches to
+// follow and cannot write anything else"). They were duplicated here; this file now tests the layer and the API only.
 
 test('a fresh database reports eight capabilities, all closed while Coming Soon is on, with the ceiling named', async () => {
   const { env } = boot();
