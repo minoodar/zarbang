@@ -14,8 +14,9 @@
 <link rel="stylesheet" href="/fonts.css?f1=1">
 <link rel="stylesheet" href="/constellation.css?c1=1">
 <script src="/api-config.js?b3=1" defer></script>
-<script src="/i18n.js?i1=1" defer></script>
+<!-- Order is load-bearing: a deferred script that stalls blocks every later one, and the engine reads nothing from i18n.js. -->
 <script src="/constellation.js?c1=1" defer></script>
+<script src="/i18n.js?i1=1" defer></script>
 </head>
 <body class="is-coming-soon" data-stage="scatter">
 <a class="skip-link" href="#main"><span data-i18n="common.skip">رفتن به محتوا</span></a>
