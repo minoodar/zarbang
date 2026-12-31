@@ -53,6 +53,8 @@
       'notice.linksAria': 'Available while Zarbang is preparing',
       // The notice labels its owner entry separately because footer.admin is the published landing's wording.
       'notice.ownerPreview': 'Owner Preview',
+      // Kept apart from the owner entry on purpose: this one opens the visitor's public site, the other the login.
+      'notice.liveSite': 'Live Site View',
       'notice.tag': 'OBJECTS IN ORBIT',
       'notice.orbit1': 'ORBIT · 01',
       'notice.orbit2': 'ORBIT · 02',
@@ -191,6 +193,7 @@
       'notice.status': 'ثبت‌نام، حساب‌های کاربری و پرداخت‌ها هنوز باز نشده‌اند. این بخش‌ها تا زمانی که مالک آن‌ها را باز کند بسته می‌مانند.',
       'notice.linksAria': 'در دسترس در زمان آماده‌سازی زربانگ',
       'notice.ownerPreview': 'نمایش ویژه مدیر',
+      'notice.liveSite': 'نمایش زندهٔ سایت',
       'notice.tag': 'اشیایی در مدار',
       'notice.orbit1': 'مدار · ۰۱',
       'notice.orbit2': 'مدار · ۰۲',

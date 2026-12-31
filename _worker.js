@@ -11,7 +11,10 @@
 //   3. Every doubt falls back to the published bundle: an unreachable API, a slow probe, a non-2xx answer, a
 //      malformed body or a missing notice document all serve the full site, which is how the site behaved before the
 //      setting existed. Deleting this file from the Pages output restores the previous delivery model with no change.
-// The Worker on api.zarbang.ir owns /login/, /admin/, /terms/ and every API; nothing here can gate or expose them.
+// The Worker on api.zarbang.ir owns /login/, /admin/ and every API; nothing here can gate or expose them. The one
+// exception this gate serves is /terms/, answered from the copy the Pages build takes out of the Worker's asset
+// directory: the rules a visitor is asked to read have to be readable while the shop is closed, and that copy is the
+// draft the notice links to — never a published, consented version, which stays the Worker's to serve from the store.
 
 const DEFAULT_API_ORIGIN = 'https://api.zarbang.ir';
 const STATUS_PATH = '/api/public/status';
@@ -19,6 +22,12 @@ const CLOSED_MODE = 'coming_soon';
 const ENTRY_PATHS = new Set(['/', '/index.html']);
 const NOTICE_ASSET = '/coming-soon.html';
 const NOTICE_ALIASES = new Set([NOTICE_ASSET, '/coming-soon']);
+// The draft Terms document is served in every mode, from one canonical URL. An alias carries the canonical target so a
+// crawler never holds two addresses for one legal document, and the document itself is a bundle file that the mode
+// probe must not be able to replace with the notice.
+const TERMS_CANONICAL = '/terms/';
+const TERMS_ALIASES = new Map([['/terms', TERMS_CANONICAL], ['/terms/index.html', TERMS_CANONICAL]]);
+const TERMS_ASSET = '/terms/index.html';
 const MODE_CACHE_MS = 15000;
 const MODE_FAIL_CACHE_MS = 5000;
 const MODE_PROBE_MS = 400;
@@ -57,11 +66,11 @@ async function probeMode(env) {
   return resolved;
 }
 
-// The notice is a different document than the URL it is served from, so only the headers that describe this response
-// are set: no ETag or Last-Modified from another path may be reused, and no-store is what makes a reopen visible on
-// the very next request instead of after a cached page ages out.
-async function serveNotice(request, env) {
-  const asset = await env.ASSETS.fetch(new Request(new URL(NOTICE_ASSET, request.url), { method: 'GET', headers: { Accept: 'text/html' } }));
+// Both gated documents are a different file than the URL they are served from, so only the headers that describe this
+// response are set: no ETag or Last-Modified from another path may be reused, and no-store is what makes a reopen
+// visible on the very next request instead of after a cached page ages out.
+async function serveDocument(request, env, assetPath) {
+  const asset = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), { method: 'GET', headers: { Accept: 'text/html' } }));
   if (!asset || asset.status !== 200) return null;
   const headers = new Headers();
   headers.set('Content-Type', asset.headers.get('Content-Type') || 'text/html; charset=utf-8');
@@ -73,6 +82,10 @@ async function serveNotice(request, env) {
   headers.set('Referrer-Policy', 'no-referrer');
   headers.set('X-Frame-Options', 'DENY');
   return new Response(request.method === 'HEAD' ? null : await asset.arrayBuffer(), { status: 200, headers });
+}
+
+async function serveNotice(request, env) {
+  return serveDocument(request, env, NOTICE_ASSET);
 }
 
 // Pages answers a path that matches no file with the site document at 200 text/html, so status alone never proves a
@@ -136,6 +149,13 @@ export default {
     // The notice is not a second public address: it is the body the page-shaped URLs are answered with, and the only
     // way to reach it directly is a redirect to the site root, so no crawler ever finds two URLs for one document.
     if (NOTICE_ALIASES.has(path)) return Response.redirect(new URL('/', request.url), 301);
+    // The rules come before the mode decision: closing the shop says nothing is for sale, it cannot mean the terms of
+    // sale are unreadable. A bundle that lacks the document falls through to the normal gated answer, never a blank.
+    if (TERMS_ALIASES.has(path)) return Response.redirect(new URL(TERMS_ALIASES.get(path), request.url), 301);
+    if (path === TERMS_CANONICAL) {
+      const terms = await serveDocument(request, env, TERMS_ASSET);
+      if (terms) return terms;
+    }
     let found = null;
     if (!ENTRY_PATHS.has(path)) {
       found = await env.ASSETS.fetch(request);

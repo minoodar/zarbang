@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import previewWorker from '../worker/src/preview.js';
 import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { buildPreviewOutput, PREVIEW_FILES, previewSource } from '../scripts/build-preview.mjs';
-import { PAGES_FILES, buildPagesOutput } from '../scripts/build-pages.mjs';
+import { PAGES_OUTPUT_PATHS, buildPagesOutput } from '../scripts/build-pages.mjs';
 
 // Isolated owner-preview verification. These tests drive the real preview Worker module against fictional preview
 // SQLite data, a stubbed asset bundle and a stubbed JWKS endpoint, proving that Access verification and the owner
@@ -1150,7 +1150,11 @@ test('the preview build contains only public assets plus preview account files a
     assert.equal((await readFile(join(dir, 'index.html'))).includes('preview-notice'), false,
       'the banner is injected at serve time, so the bundle document stays byte-identical');
     const pages = await buildPagesOutput({ outDir: pagesDir });
-    assert.deepEqual(pages.files, [...PAGES_FILES].sort(), 'the public Pages allowlist must remain exactly as before');
+    assert.deepEqual(pages.files, [...PAGES_OUTPUT_PATHS], 'the public Pages allowlist must remain exactly as before');
+    assert.equal(pages.files.some((file) => file.startsWith('terms/')), true,
+      'the draft Terms page is the one document the public gate serves in every mode');
+    assert.equal(preview.files.some((file) => file.startsWith('terms/')), false,
+      'the preview bundle stays without a Terms copy; its Worker answers that path with a 404 by design');
     assert.equal(pages.files.includes('_worker.js'), true);
     assert.equal(pages.files.some((file) => file.startsWith('account/')), false, 'account assets must never enter the public Pages output');
     assert.equal(pages.files.includes('preview-account.js'), false);
