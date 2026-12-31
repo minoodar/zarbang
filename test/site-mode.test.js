@@ -771,11 +771,19 @@ test('every public document keeps the owner entry and the notice keeps no commer
     'the notice names the owner entry Owner Preview in Persian');
   assert.equal(notice.includes('data-i18n="footer.admin"'), false, 'the notice must not reuse the landing label key');
   assert.equal((notice.match(/href="https:\/\/api\.zarbang\.ir\/login\/"/g) || []).length, 1, 'the notice offers exactly one owner entry');
-  // The public view and the owner entry are different links with different destinations: the visitor's link goes to the
-  // site a visitor sees, never to /admin/ or to the owner login, and the owner entry keeps its single login target.
-  assert.match(notice, /href="https:\/\/zarbang\.ir\/"[^>]*data-i18n="notice\.liveSite"[^>]*>نمایش زندهٔ سایت</,
-    'the notice offers a separate link to the live public site');
-  assert.equal((notice.match(/<a href="https:\/\/zarbang\.ir\/"/g) || []).length, 1, 'the public view is offered once');
+  // The public view and the owner entry are different links with different destinations. While the mode is closed the
+  // public origin serves this very notice, so the live view points at the host that serves the full site — the
+  // owner-named preview behind Cloudflare Access, which the Owner chose for this link on 2026-12-31. The landing
+  // document stays free of that host, and the link hands over no credential: Access authenticates the visitor.
+  assert.match(notice, /href="https:\/\/preview\.zarbang\.ir\/"[^>]*data-i18n="notice\.liveSite"[^>]*>نمایش زندهٔ سایت</,
+    'the notice offers a separate link to the live site view');
+  assert.match(notice, /href="https:\/\/preview\.zarbang\.ir\/"[^>]*rel="noopener noreferrer"/,
+    'the cross-origin live view is opened without a referrer or an opener handle');
+  assert.equal((notice.match(/<a href="https:\/\/preview\.zarbang\.ir\/"/g) || []).length, 1, 'the live view is offered once');
+  assert.equal(/preview\.zarbang\.ir[^"]*[?&](token|session|code|key|jwt)=/i.test(notice), false,
+    'the live-view link carries no credential of any kind');
+  assert.equal((notice.match(/<a href="https:\/\/zarbang\.ir\/"/g) || []).length, 0,
+    'the notice must not offer the public origin as a live view while it serves the notice itself');
   assert.equal(/data-i18n="notice\.liveSite"[^>]*href="[^"]*(login|admin)/.test(notice), false,
     'the live-site link must never point at the owner surfaces');
   assert.equal(/href="https:\/\/zarbang\.ir\/"[^>]*data-i18n="notice\.ownerPreview"/.test(notice), false,
