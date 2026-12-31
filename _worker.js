@@ -67,14 +67,20 @@ async function probeMode(env) {
 }
 
 // Both gated documents are a different file than the URL they are served from, so only the headers that describe this
-// response are set: no ETag or Last-Modified from another path may be reused, and no-store is what makes a reopen
-// visible on the very next request instead of after a cached page ages out.
-async function serveDocument(request, env, assetPath) {
+// response are set: no ETag or Last-Modified from another path may be reused. The cache policy is the one header that
+// differs, because only the notice depends on the mode.
+const NOTICE_CACHE = 'no-store';
+// The draft Terms page answers the same bytes in every mode, so it keeps the policy the bundle already gives its own
+// files. An uncached legal page makes every visit pull the whole document from the origin, and a path that drops
+// mid-transfer then shows the visitor an empty page instead of the copy the edge already holds.
+const LEGAL_CACHE = 'public, max-age=14400, must-revalidate';
+
+async function serveDocument(request, env, assetPath, cacheControl) {
   const asset = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), { method: 'GET', headers: { Accept: 'text/html' } }));
   if (!asset || asset.status !== 200) return null;
   const headers = new Headers();
   headers.set('Content-Type', asset.headers.get('Content-Type') || 'text/html; charset=utf-8');
-  headers.set('Cache-Control', 'no-store');
+  headers.set('Cache-Control', cacheControl);
   // "noindex" keeps an intentionally incomplete page out of the results; "follow" keeps the links on the notice —
   // Void Galaxy, the extension, the draft Terms, and the owner's own login entry — crawlable in either mode.
   headers.set('X-Robots-Tag', 'noindex, follow');
@@ -85,7 +91,7 @@ async function serveDocument(request, env, assetPath) {
 }
 
 async function serveNotice(request, env) {
-  return serveDocument(request, env, NOTICE_ASSET);
+  return serveDocument(request, env, NOTICE_ASSET, NOTICE_CACHE);
 }
 
 // Pages answers a path that matches no file with the site document at 200 text/html, so status alone never proves a
@@ -153,7 +159,7 @@ export default {
     // sale are unreadable. A bundle that lacks the document falls through to the normal gated answer, never a blank.
     if (TERMS_ALIASES.has(path)) return Response.redirect(new URL(TERMS_ALIASES.get(path), request.url), 301);
     if (path === TERMS_CANONICAL) {
-      const terms = await serveDocument(request, env, TERMS_ASSET);
+      const terms = await serveDocument(request, env, TERMS_ASSET, LEGAL_CACHE);
       if (terms) return terms;
     }
     let found = null;

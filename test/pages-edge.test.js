@@ -258,7 +258,12 @@ test('the draft Terms page is delivered byte for byte in both site modes', async
       assert.equal(html.includes('id="tab-en"') && html.includes('id="panel-en"'), true, label + ': the English panel ships in the same document');
       assert.equal(html.includes('id="products"') || html.includes('object-card'), false, label + ': a legal URL never delivers the catalog');
       assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, follow', label + ': an unaccepted draft stays out of the index');
-      assert.equal(response.headers.get('Cache-Control'), 'no-store', label);
+      // The draft is the same bytes whatever the mode says, so it is the one gated document the edge may hold: an
+      // uncached legal page pulls 64 KB from the origin on every visit, and a pull that dies mid-transfer — the
+      // documented behaviour of this path — leaves the visitor looking at an empty page.
+      assert.equal(response.headers.get('Cache-Control'), 'public, max-age=14400, must-revalidate',
+        label + ': the legal page keeps the cache policy the bundle gives its own files');
+      assert.equal(response.headers.get('Cache-Control').includes('no-store'), false, label + ': the draft must stay cacheable');
       assert.equal(response.headers.get('X-Frame-Options'), 'DENY', label);
       assert.equal(response.headers.get('ETag'), null, label + ': no validator of another path may be reused');
       assert.deepEqual(probes, [], label + ': the draft is a bundle file, so the mode is never asked');
@@ -528,6 +533,10 @@ test('the built Pages bundle carries the draft Terms page the notice links to', 
     assert.equal(response.status, 200);
     assert.equal(Buffer.compare(Buffer.from(await response.arrayBuffer()), published), 0, 'the closed gate delivers the built draft');
     assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, follow');
+    // Unlike the notice, the draft answers the same bytes in every mode, so it is cacheable: an uncached legal page
+    // makes every visit pull the whole document from the origin, and one stalled pull shows the visitor nothing.
+    assert.equal(response.headers.get('Cache-Control'), 'public, max-age=14400, must-revalidate',
+      'the Terms page keeps the bundle cache policy so a repeat visit is served from the edge');
     for (const path of ['/terms/terms.css', '/terms/terms.js']) {
       const asset = await edge.fetch(new Request('https://zarbang.ir' + path), env);
       assert.equal(asset.status, 200, path + ' must be in the bundle the page asks for');
