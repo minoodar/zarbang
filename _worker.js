@@ -8,9 +8,10 @@
 //      and the crawl policy stays mode-independent.
 //   2. The published site keeps its shape: in the default `full_site` mode the response for `/` and for an unmatched
 //      path is the same document Pages returns today, with the same status.
-//   3. Every doubt falls back to the published bundle: an unreachable API, a slow probe, a non-2xx answer, a
-//      malformed body or a missing notice document all serve the full site, which is how the site behaved before the
-//      setting existed. Deleting this file from the Pages output restores the previous delivery model with no change.
+//   3. Every doubt closes the shop: the published page is delivered only when the status endpoint *proves* the site is
+//      open. An unreachable API, a slow probe, a non-200 answer, a malformed body, a missing or unrecognised mode and
+//      an unreadable notice all deliver the coming-soon document, never the catalog. The direction of this failure is
+//      deliberate: the worst answer a closed site can give is the trading page, so the gate treats silence as a refusal.
 // The Worker on api.zarbang.ir owns /login/, /admin/ and every API; nothing here can gate or expose them. The one
 // exception this gate serves is /terms/, answered from the copy the Pages build takes out of the Worker's asset
 // directory: the rules a visitor is asked to read have to be readable while the shop is closed, and that copy is the
@@ -18,7 +19,9 @@
 
 const DEFAULT_API_ORIGIN = 'https://api.zarbang.ir';
 const STATUS_PATH = '/api/public/status';
-const CLOSED_MODE = 'coming_soon';
+// The single answer that opens the site. Nothing else — not silence, not a 200 with a foreign body, not a stale copy
+// of a yes — is allowed to deliver the trading page.
+const OPEN_MODE = 'full_site';
 const ENTRY_PATHS = new Set(['/', '/index.html']);
 const NOTICE_ASSET = '/coming-soon.html';
 const NOTICE_ALIASES = new Set([NOTICE_ASSET, '/coming-soon']);
@@ -28,13 +31,16 @@ const NOTICE_ALIASES = new Set([NOTICE_ASSET, '/coming-soon']);
 const TERMS_CANONICAL = '/terms/';
 const TERMS_ALIASES = new Map([['/terms', TERMS_CANONICAL], ['/terms/index.html', TERMS_CANONICAL]]);
 const TERMS_ASSET = '/terms/index.html';
-const MODE_CACHE_MS = 15000;
-const MODE_FAIL_CACHE_MS = 5000;
+// A refusal is the only answer this module reuses. It can keep the shop closed for a few seconds longer than the
+// instant the endpoint changes its mind, which is the safe direction, and it is what stops an unreachable API from
+// costing one probe per request. A *yes* is never cached: it is trusted for exactly the request that proved it, so a
+// switch back to `coming_soon` is visible on the very next page-shaped request instead of surviving as a stored
+// answer, and no stale or edge-cached open reading can keep the catalogue on screen.
+const CLOSED_ANSWER_MS = 5000;
 const MODE_PROBE_MS = 400;
 
-// Memoised per isolate and keyed by the status URL, so a preview deployment or a test never reads another origin's
-// answer. A good answer is kept for the window the status endpoint advertises; a failed probe is remembered for less
-// time, so a switch still lands as soon as the API is reachable again.
+// Keyed by the status URL, so a preview deployment or a test never reads another origin's answer. Only a refusal is
+// ever stored here, so the only thing a later request can inherit is the closed mode.
 const modeCache = new Map();
 
 function statusUrl(env) {
@@ -42,28 +48,41 @@ function statusUrl(env) {
   return String(configured).replace(/\/+$/, '') + STATUS_PATH;
 }
 
-async function probeMode(env) {
+// What counts as proof: an explicit `200`, a body that parses as an object, and the exact pair the status endpoint
+// answers when the catalogue is trading. A body that names `full_site` while denying `catalogOpen` contradicts itself
+// and is read as closed, because the gate cannot know which half of a contradictory answer to trust.
+function provesOpen(response, payload) {
+  if (!response || response.status !== 200) return false;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  return payload.siteMode === OPEN_MODE && payload.catalogOpen === true;
+}
+
+// The mode decision, and the only place this module reads the network. It never throws and never returns "unknown":
+// a probe that cannot be completed, however it fails, resolves to closed.
+async function siteIsOpen(env) {
   const url = statusUrl(env);
   const hit = modeCache.get(url);
-  if (hit && hit.expiresAt > Date.now()) return hit.mode;
-  let mode = null;
+  if (hit && hit.expiresAt > Date.now()) return false;
+  let open = false;
   try {
+    // `no-cache` asks the edge for the origin's own answer instead of a stored one: the mode row is the only writer of
+    // the truth this gate acts on, and the endpoint is published with a stale-while-revalidate tail.
     const response = await fetch(url, {
       method: 'GET',
-      headers: { Accept: 'application/json', 'User-Agent': 'zarbang-pages-edge/1' },
+      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache', 'User-Agent': 'zarbang-pages-edge/1' },
       signal: AbortSignal.timeout(MODE_PROBE_MS)
     });
-    if (response && response.ok) {
-      const payload = await response.json();
-      // Only the exact closed value changes what is delivered; an unknown mode or a foreign body keeps the site open.
-      mode = payload && payload.siteMode === CLOSED_MODE ? CLOSED_MODE : 'full_site';
-    }
+    const payload = response && response.status === 200 ? await response.json() : null;
+    open = provesOpen(response, payload);
   } catch (_) {
-    mode = null;
+    // Timeout, DNS or TLS failure, a rejected status, a body that is not JSON: all the same answer.
+    open = false;
   }
-  const resolved = mode || 'full_site';
-  modeCache.set(url, { mode: resolved, expiresAt: Date.now() + (mode ? MODE_CACHE_MS : MODE_FAIL_CACHE_MS) });
-  return resolved;
+  // A refusal is remembered, an approval is dropped. Writing the entry on every probe is what stops an earlier yes
+  // from outliving a failing answer, and never storing a yes is what stops it outliving a switch to `coming_soon`.
+  if (open) modeCache.delete(url);
+  else modeCache.set(url, { expiresAt: Date.now() + CLOSED_ANSWER_MS });
+  return open;
 }
 
 // Both gated documents are a different file than the URL they are served from, so only the headers that describe this
@@ -75,11 +94,9 @@ const NOTICE_CACHE = 'no-store';
 // mid-transfer then shows the visitor an empty page instead of the copy the edge already holds.
 const LEGAL_CACHE = 'public, max-age=14400, must-revalidate';
 
-async function serveDocument(request, env, assetPath, cacheControl) {
-  const asset = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), { method: 'GET', headers: { Accept: 'text/html' } }));
-  if (!asset || asset.status !== 200) return null;
+function documentHeaders(cacheControl) {
   const headers = new Headers();
-  headers.set('Content-Type', asset.headers.get('Content-Type') || 'text/html; charset=utf-8');
+  headers.set('Content-Type', 'text/html; charset=utf-8');
   headers.set('Cache-Control', cacheControl);
   // "noindex" keeps an intentionally incomplete page out of the results; "follow" keeps the links on the notice —
   // Void Galaxy, the extension, the draft Terms, and the owner's own login entry — crawlable in either mode.
@@ -87,11 +104,53 @@ async function serveDocument(request, env, assetPath, cacheControl) {
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'no-referrer');
   headers.set('X-Frame-Options', 'DENY');
-  return new Response(request.method === 'HEAD' ? null : await asset.arrayBuffer(), { status: 200, headers });
+  return headers;
+}
+
+async function serveDocument(request, env, assetPath, cacheControl) {
+  let asset = null;
+  try {
+    asset = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), { method: 'GET', headers: { Accept: 'text/html' } }));
+    if (!asset || asset.status !== 200) return null;
+    const headers = documentHeaders(cacheControl);
+    const served = asset.headers.get('Content-Type');
+    if (served) headers.set('Content-Type', served);
+    return new Response(request.method === 'HEAD' ? null : await asset.arrayBuffer(), { status: 200, headers });
+  } catch (_) {
+    // A bundle that cannot answer, or a body that fails mid-read, is missing bytes rather than a licence to serve the
+    // published page: the caller decides what a closed document looks like without them.
+    return null;
+  }
 }
 
 async function serveNotice(request, env) {
   return serveDocument(request, env, NOTICE_ASSET, NOTICE_CACHE);
+}
+
+// The notice is normally the closed answer, and this is what the gate falls back to if that file is ever missing or
+// unreadable. It carries no asset reference, no script and no product markup — a brand line, the "not open yet"
+// status, and the two owner-approved links — so the emergency path cannot leak the catalog the gate exists to hide.
+const CLOSED_FALLBACK = [
+  '<!doctype html>',
+  '<html lang="en">',
+  '<head>',
+  '<meta charset="utf-8">',
+  '<meta name="viewport" content="width=device-width, initial-scale=1">',
+  '<title>Zarbang — not open yet</title>',
+  '</head>',
+  '<body>',
+  '<main>',
+  '<h1 lang="fa" dir="rtl">این فروشگاه هنوز باز نشده است.</h1>',
+  '<p lang="fa" dir="rtl"><a href="https://zarbang.ir/terms/">قوانین و شرایط</a> · <a href="https://api.zarbang.ir/login/">نمایش ویژه مدیر</a></p>',
+  '<p>This store is not open yet. <a href="https://zarbang.ir/terms/">Terms of Service</a> · <a href="https://api.zarbang.ir/login/">Admin access</a></p>',
+  '</main>',
+  '</body>',
+  '</html>',
+  ''
+].join('\n');
+
+function serveClosed(request) {
+  return new Response(request.method === 'HEAD' ? null : CLOSED_FALLBACK, { status: 200, headers: documentHeaders(NOTICE_CACHE) });
 }
 
 // Pages answers a path that matches no file with the site document at 200 text/html, so status alone never proves a
@@ -164,16 +223,22 @@ export default {
     }
     let found = null;
     if (!ENTRY_PATHS.has(path)) {
-      found = await env.ASSETS.fetch(request);
+      try {
+        found = await env.ASSETS.fetch(request);
+      } catch (_) {
+        found = null;
+      }
       // A real static file wins over the gate and over the fallback, untouched — status, headers and body as stored.
       if (isRealAsset(found, request)) return found;
       // An asset-shaped path that is not in the bundle is a missing file, in either mode. The HTML the bundle returns
       // for it is the hosting fallback, never the answer to this URL.
       if (isAssetPath(path)) return assetMiss(request);
     }
-    if ((await probeMode(env)) === CLOSED_MODE) {
+    // Everything below needs proof that the site is open, and a page-shaped URL that cannot get it is answered here:
+    // the closed state has no path to the published document, not even when the notice file itself is unavailable.
+    if (!(await siteIsOpen(env))) {
       const notice = await serveNotice(request, env);
-      if (notice) return notice;
+      return notice || serveClosed(request);
     }
     if (ENTRY_PATHS.has(path)) return env.ASSETS.fetch(request);
     if (found && found.status !== 404) return found;

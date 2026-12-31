@@ -11,7 +11,7 @@ import { buildPagesOutput } from '../scripts/build-pages.mjs';
 // bundle, so it is the only place the closed mode can hold against a visitor or a crawler that never executes the
 // page script. These runs call the real module against a stubbed asset binding and a stubbed network so each promise
 // is checked on its own: the closed bytes carry no catalog, the open mode is byte-identical to the bundle, every
-// failure falls back to the published site, and no path outside the two gated ones is ever rewritten.
+// failure or uncertainty delivers the closed document, and no path outside the two gated ones is ever rewritten.
 // Local evidence only: nothing here reaches a deployed origin.
 
 const INDEX = await readFile(new URL('../index.html', import.meta.url), 'utf8');
@@ -27,6 +27,11 @@ const TERMS_BUNDLE = {
   '/terms/terms.css': { body: TERMS_CSS, type: 'text/css; charset=utf-8' },
   '/terms/terms.js': { body: TERMS_JS, type: 'text/javascript; charset=utf-8' }
 };
+
+// The probe deadline is read out of the module rather than restated here, so moving MODE_PROBE_MS moves the
+// "answered before the late yes" assertion with it instead of leaving a test that proves nothing.
+const EDGE_SOURCE = await readFile(new URL('../_worker.js', import.meta.url), 'utf8');
+const MODE_PROBE_BUDGET = Number(/const MODE_PROBE_MS = (\d+);/.exec(EDGE_SOURCE)[1]);
 
 function bundle(extra = {}) {
   const files = {
@@ -79,15 +84,17 @@ function bundle(extra = {}) {
   };
 }
 
-// A distinct API origin per test, because the worker memoises the mode per origin for a short window.
+// A distinct API origin per test, because the worker memoises a refusal per origin for a short window.
 async function withEdge(origin, responder, run, extra) {
   const real = globalThis.fetch;
   const probes = [];
-  globalThis.fetch = async (url, init) => { probes.push(url); return responder(url, init); };
+  const probeInits = [];
+  globalThis.fetch = async (url, init) => { probes.push(url); probeInits.push(init || {}); return responder(url, init); };
   try {
     return await run({
       env: { ZARBANG_API_ORIGIN: origin, ...bundle(extra) },
       probes,
+      probeInits,
       request: (path, method = 'GET') => new Request('https://zarbang.ir' + path, { method })
     });
   } finally {
@@ -132,33 +139,117 @@ test('the open mode delivers the bundle byte for byte', async () => {
   });
 });
 
-test('every uncertainty falls back to the published site', async () => {
-  const neverAnswers = (_url, init) => new Promise((_resolve, reject) => {
-    init.signal.addEventListener('abort', () => reject(new Error('probe timed out')));
+// The gate opens on proof and on nothing else. Every way the status endpoint can fail to prove it — including the way
+// it fails by answering correctly but too late — has to leave the visitor on the closed document: a closed shop that
+// hands over the trading page is the exact defect this module exists to prevent, and it was observed live on
+// 2026-12-31, where one request in 51 reached the published site on a probe that never completed.
+const openBody = JSON.stringify({ siteMode: 'full_site', catalogOpen: true, apiVersion: 1 });
+const json = (payload, status = 200) => async () => new Response(payload, { status, headers: { 'Content-Type': 'application/json' } });
+
+// A probe that answers after the deadline: the platform rejects the pending fetch when the signal fires, which is what
+// a stalled or slow hop to the API origin looks like from inside a Pages isolate.
+const lateYes = (_url, init) => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => resolve(new Response(openBody, { status: 200, headers: { 'Content-Type': 'application/json' } })), MODE_PROBE_BUDGET + 200);
+  init.signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('probe timed out')); }, { once: true });
+});
+
+// Headers arrive and the body never does. workerd ties the response body to the same signal, so reading it rejects.
+const stalledBody = (_url, init) => new Promise((resolve, reject) => {
+  const stream = new ReadableStream({
+    start(controller) {
+      init.signal.addEventListener('abort', () => controller.error(new Error('probe timed out')), { once: true });
+    }
   });
-  const cases = [
-    ['refused', async () => { throw new Error('no such host'); }],
-    ['server-error', async () => new Response('{"error":"boom"}', { status: 503 })],
-    ['empty-body', async () => new Response('', { status: 200 })],
-    ['foreign-payload', async () => new Response(JSON.stringify({ mode: 'coming_soon' }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
-    ['unknown-mode', async () => new Response(JSON.stringify({ siteMode: 'under_construction' }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
-    ['null-mode', async () => new Response(JSON.stringify({ siteMode: null }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
-    ['slow-api', neverAnswers]
-  ];
-  for (const [label, responder] of cases) {
+  resolve(new Response(stream, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  void reject;
+});
+
+const UNCERTAIN = [
+  ['refused', async () => { throw new Error('no such host'); }],
+  ['server-error', async () => new Response('{"error":"boom"}', { status: 503 })],
+  ['gateway-timeout', json(openBody, 504)],
+  ['not-found', json(openBody, 404)],
+  ['created', json(openBody, 201)],
+  ['no-content', async () => new Response(null, { status: 204 })],
+  ['empty-body', async () => new Response('', { status: 200 })],
+  ['html-body', json('<!doctype html><html><body>proxy error</body></html>')],
+  ['json-array', json('[{"siteMode":"full_site","catalogOpen":true}]')],
+  ['json-string', json('"full_site"')],
+  ['null-body', json('null')],
+  ['foreign-payload', json(JSON.stringify({ mode: 'coming_soon' }))],
+  ['unknown-mode', json(JSON.stringify({ siteMode: 'under_construction', catalogOpen: true }))],
+  ['null-mode', json(JSON.stringify({ siteMode: null, catalogOpen: true }))],
+  ['missing-mode-field', json(JSON.stringify({ catalogOpen: true, apiVersion: 1 }))],
+  ['missing-catalog-field', json(JSON.stringify({ siteMode: 'full_site', apiVersion: 1 }))],
+  ['contradictory-body', json(JSON.stringify({ siteMode: 'full_site', catalogOpen: false }))],
+  ['case-variant', json(JSON.stringify({ siteMode: 'FULL_SITE', catalogOpen: true }))],
+  ['padded-variant', json(JSON.stringify({ siteMode: ' full_site', catalogOpen: true }))],
+  ['explicit-closed', json(JSON.stringify({ siteMode: 'coming_soon', catalogOpen: false }))],
+  ['late-yes', lateYes],
+  ['stalled-body', stalledBody]
+];
+
+test('no uncertainty about the mode can deliver the published page', async () => {
+  for (const [label, responder] of UNCERTAIN) {
     await withEdge('https://api-' + label + '.test', responder, async ({ env, request }) => {
+      const started = Date.now();
       const response = await edge.fetch(request('/'), env);
-      assert.equal(await response.text(), INDEX, label + ' must leave the published site standing');
-      assert.equal(response.headers.get('X-Robots-Tag'), null, label + ' must not apply the closed-mode policy');
+      const html = await response.text();
+      assert.equal(html, NOTICE, label + ' must be answered with the closed document, not the published site');
+      assert.equal(response.status, 200, label + ': a refusal is an answer, not an error page');
+      assert.equal(response.headers.get('Cache-Control'), 'no-store', label);
+      assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, follow', label);
+      for (const leak of ['object-card', 'id="products"', 'FICTIONAL SAMPLE', 'Orbit Vessel', 'visitor-stats']) {
+        assert.equal(html.includes(leak), false, label + ' must not deliver ' + leak);
+      }
+      // A deadline is only real if the answer arrives before the late response could: 400 ms of budget, then closure.
+      if (label === 'late-yes' || label === 'stalled-body') {
+        assert.ok(Date.now() - started < MODE_PROBE_BUDGET + 150, label + ' was answered in ' + (Date.now() - started) + ' ms, so the gate waited past its own budget');
+      }
     });
   }
+});
+
+// A yes is trusted for exactly the request that proved it. This is what keeps the site from staying open after the
+// owner switches it back: no cached approval exists to expire, and no stale edge copy can be the reason.
+test('an open answer is proved again for every request and never inherited', async () => {
+  let answersOpen = true;
+  const flip = async () => answersOpen
+    ? new Response(openBody, { status: 200, headers: { 'Content-Type': 'application/json' } })
+    : new Response(JSON.stringify({ siteMode: 'coming_soon', catalogOpen: false, apiVersion: 1 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  await withEdge('https://api-flip.test', flip, async ({ env, request, probes }) => {
+    const open = await edge.fetch(request('/'), env);
+    assert.equal(await open.text(), INDEX, 'a proven open site still delivers the bundle');
+    assert.equal(probes.length, 1);
+    answersOpen = false;
+    const closed = await edge.fetch(request('/'), env);
+    assert.equal(await closed.text(), NOTICE, 'the very next request sees the switch: no stored yes can keep the shop open');
+    assert.equal(closed.headers.get('Cache-Control'), 'no-store');
+    assert.equal(probes.length, 2, 'the approval is re-asked, so it cannot outlive the moment the mode changes');
+    answersOpen = true;
+    const still = await edge.fetch(request('/'), env);
+    assert.equal(await still.text(), NOTICE, 'a refusal is the only answer that is reused, so recovery lags by that window and never the other way round');
+    assert.equal(probes.length, 2, 'and it is reused without asking again, which is what keeps a dead API off the request path');
+  });
+});
+
+// The endpoint is published with `max-age=15, stale-while-revalidate=60`, so an unanswered re-read can be served a
+// minute-old yes by the edge cache. The probe asks for the origin's own answer instead.
+test('the probe refuses an edge-cached mode answer', async () => {
+  await withEdge('https://api-no-cache.test', closedMode, async ({ env, request, probeInits }) => {
+    await edge.fetch(request('/'), env);
+    assert.equal(probeInits.length, 1);
+    assert.equal(probeInits[0].headers['Cache-Control'], 'no-cache', 'a stored full_site must not be able to keep the site open');
+    assert.equal(probeInits[0].signal instanceof AbortSignal, true, 'the probe always carries its own deadline');
+    assert.match(EDGE_SOURCE, /signal: AbortSignal\.timeout\(MODE_PROBE_MS\)/, 'and that deadline is the module budget, not an unbounded wait');
+  });
 });
 
 test('the closed answer is reused for a short window instead of one probe per request', async () => {
   await withEdge('https://api-cached.test', closedMode, async ({ env, request, probes }) => {
     assert.equal((await edge.fetch(request('/'), env)).headers.get('X-Robots-Tag'), 'noindex, follow');
     assert.equal((await edge.fetch(request('/'), env)).headers.get('X-Robots-Tag'), 'noindex, follow');
-    assert.equal(probes.length, 1, 'the mode is memoised, but only for the window the status endpoint advertises');
+    assert.equal(probes.length, 1, 'a refusal is reused for the module window, so a dead API is not probed once per request');
   });
 });
 
@@ -375,16 +466,57 @@ test('HEAD is answered without a body and the gate keeps its headers', async () 
   });
 });
 
-test('a broken notice cannot take the site down', async () => {
-  const real = globalThis.fetch;
-  globalThis.fetch = closedMode;
-  try {
-    const env = { ZARBANG_API_ORIGIN: 'https://api-nodoc.test', ...bundle({ '/coming-soon.html': { body: 'gone', status: 404 } }) };
-    const response = await edge.fetch(new Request('https://zarbang.ir/'), env);
-    assert.equal(await response.text(), INDEX, 'the gate fails open, so a broken bundle still serves the published page');
-    assert.equal(response.headers.get('X-Robots-Tag'), null);
-  } finally {
-    globalThis.fetch = real;
+// The closed answer has to survive the bundle failing under it. A missing, throwing or half-readable notice used to
+// fall through to the published page, which is the leak this pass closes: now the gate keeps the visitor on a
+// self-contained closed document built in code, with no asset reference and nothing the notice was hiding.
+test('a broken notice cannot leak the published page', async () => {
+  const broken = [
+    ['missing-file', { '/coming-soon.html': { body: 'gone', status: 404 } }],
+    ['asset-error', null]
+  ];
+  for (const [label, extra] of broken) {
+    const real = globalThis.fetch;
+    globalThis.fetch = closedMode;
+    try {
+      const env = label === 'asset-error'
+        ? { ZARBANG_API_ORIGIN: 'https://api-throwing-' + label + '.test', ASSETS: { fetch: async () => { throw new Error('asset layer down'); } } }
+        : { ZARBANG_API_ORIGIN: 'https://api-' + label + '.test', ...bundle(extra) };
+      for (const path of ['/', '/index.html', '/deep-link-xyz']) {
+        const response = await edge.fetch(new Request('https://zarbang.ir' + path), env);
+        const html = await response.text();
+        assert.notEqual(html, INDEX, label + ': ' + path + ' must never be the published page');
+        assert.notEqual(html, '', label + ': ' + path + ' must still be an answer');
+        assert.equal(response.status, 200, label + ': ' + path);
+        assert.equal(response.headers.get('Cache-Control'), 'no-store', label + ': ' + path);
+        assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, follow', label + ': ' + path);
+        assert.equal(response.headers.get('X-Frame-Options'), 'DENY', label + ': ' + path);
+        for (const leak of ['object-card', 'id="products"', 'FICTIONAL SAMPLE', 'Orbit Vessel', 'visitor-stats', '<form', '<input', '<script', 'style=', ' onload']) {
+          assert.equal(html.includes(leak), false, label + ': ' + path + ' must not deliver ' + leak);
+        }
+        assert.match(html, /not open yet/i, label + ': the fallback has to say the shop is closed');
+        assert.match(html, /هنوز باز نشده/, label + ': and say it in the public language too');
+        assert.match(html, /href="https:\/\/api\.zarbang\.ir\/login\/"/, label + ': the owner entry stays reachable');
+        assert.match(html, /href="https:\/\/zarbang\.ir\/terms\/"/, label + ': the rules stay reachable');
+      }
+    } finally {
+      globalThis.fetch = real;
+    }
+  }
+});
+
+// `/terms/` is answered before the mode is asked, so an API that is down, slow or nonsense cannot turn the legal page
+// into the notice or into the catalog. This is the owner's standing requirement that the rules stay readable.
+test('the Terms page is delivered whatever the status endpoint does', async () => {
+  for (const [label, responder] of [['refused', async () => { throw new Error('no such host'); }], ...UNCERTAIN]) {
+    await withEdge('https://api-terms-fail-' + label + '.test', responder, async ({ env, request, probes }) => {
+      const response = await edge.fetch(request('/terms/'), env);
+      const html = await response.text();
+      assert.equal(response.status, 200, label);
+      assert.equal(html, TERMS_HTML, label + ': the legal text is never replaced by the notice or the catalog');
+      assert.equal(html.includes('class="draft-banner"'), true, label + ': and it keeps its draft label');
+      assert.equal(response.headers.get('Cache-Control'), 'public, max-age=14400, must-revalidate', label);
+      assert.deepEqual(probes, [], label + ': the rules are not a mode question, so the endpoint is never asked');
+    }, TERMS_BUNDLE);
   }
 });
 
