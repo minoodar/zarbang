@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 // The Pages bundle is the public surface of the repository: anything this builder emits is downloadable from
 // zarbang.ir. These runs build the real output into a throwaway directory and assert both directions of the
 // contract — the page must not reference a file that is missing, and no repository internals may be present.
-import { PAGES_FILES, buildPagesOutput, isForbiddenPath, listFiles } from '../scripts/build-pages.mjs';
+import { PAGES_FILES, PAGES_RELOCATED, PAGES_OUTPUT_PATHS, buildPagesOutput, isForbiddenPath, listFiles } from '../scripts/build-pages.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -22,11 +22,31 @@ async function withTempDir(run) {
 test('the Pages output contains exactly the allowlisted public files', async () => {
   await withTempDir(async (out) => {
     const result = await buildPagesOutput({ outDir: out });
-    assert.deepEqual(result.files, [...PAGES_FILES].sort());
-    assert.deepEqual(result.files.filter((f) => f.endsWith('.html')), ['coming-soon.html', 'index.html'],
-      'the published page and the standalone notice are the only documents');
+    assert.deepEqual(result.files, [...PAGES_OUTPUT_PATHS]);
+    assert.deepEqual(result.files.filter((f) => f.endsWith('.html')), ['coming-soon.html', 'index.html', 'terms/index.html'],
+      'the published page, the standalone notice and the draft Terms page are the only documents');
     assert.equal(result.files.includes('_worker.js'), true, 'the output worker is what enforces the closed mode at delivery');
-    assert.deepEqual(await listFiles(out), [...PAGES_FILES].sort());
+    assert.deepEqual(await listFiles(out), [...PAGES_OUTPUT_PATHS]);
+  });
+});
+
+// The notice links to https://zarbang.ir/terms/, so the bundle must hold that document and nothing may duplicate its
+// text: one editable home in the repository, relocated by the build instead of copied by hand.
+test('the draft Terms page the notice links to is published once, from the Worker asset', async () => {
+  await withTempDir(async (out) => {
+    await buildPagesOutput({ outDir: out });
+    assert.deepEqual(PAGES_RELOCATED.map((entry) => entry.to).sort(), ['terms/index.html', 'terms/terms.css', 'terms/terms.js']);
+    for (const entry of PAGES_RELOCATED) {
+      assert.equal(existsSync(join(out, entry.to)), true, entry.to + ' must be published for the linked page to render');
+      assert.equal(PAGES_FILES.includes(entry.to), false, entry.to + ' has no repository-root copy to drift from its source');
+      assert.equal(isForbiddenPath(entry.from), true, entry.from + ' stays a repository internal; only its renamed copy is public');
+    }
+    const notice = await readFile(join(out, 'coming-soon.html'), 'utf8');
+    const hrefs = [...notice.matchAll(/href="(https:\/\/zarbang\.ir\/terms\/?)"/g)].map((m) => m[1]);
+    assert.ok(hrefs.length >= 1, 'the notice must link the Terms page on the public origin');
+    for (const ref of ['/terms/index.html', '/terms/terms.css', '/terms/terms.js']) {
+      assert.equal(existsSync(join(out, ref.slice(1))), true, ref + ' must resolve inside the output the gate serves');
+    }
   });
 });
 
@@ -54,6 +74,13 @@ test('the published copies are byte-identical to their sources and free of a BOM
       const source = await readFile(join(repoRoot, file));
       assert.equal(published.compare(source), 0, `${file} must be copied without transformation`);
       assert.equal(published.subarray(0, 3).equals(BOM), false, `${file} must not carry a UTF-8 BOM`);
+    }
+    // Legal text is the one content that must not be edited on two paths, so the relocation is proven on bytes.
+    for (const entry of PAGES_RELOCATED) {
+      const published = await readFile(join(out, entry.to));
+      const source = await readFile(join(repoRoot, entry.from));
+      assert.equal(published.compare(source), 0, `${entry.to} must be the Worker's ${entry.from} unchanged`);
+      assert.equal(published.subarray(0, 3).equals(BOM), false, `${entry.to} must not carry a UTF-8 BOM`);
     }
   });
 });
@@ -102,6 +129,11 @@ test('the build refuses to publish when a required source is absent, replaced by
       const dest = join(source, file);
       await mkdir(dirname(dest), { recursive: true });
       await copyFile(join(repoRoot, file), dest);
+    }
+    for (const entry of PAGES_RELOCATED) {
+      const dest = join(source, entry.from);
+      await mkdir(dirname(dest), { recursive: true });
+      await copyFile(join(repoRoot, entry.from), dest);
     }
 
     await rm(join(source, 'visitor-stats.js'));

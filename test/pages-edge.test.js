@@ -18,6 +18,15 @@ const INDEX = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 const NOTICE = await readFile(new URL('../coming-soon.html', import.meta.url), 'utf8');
 const SHEET = ':root{--night:#101318}\n';
 const ROBOTS = 'User-agent: *\nAllow: /\n';
+// The draft Terms document as the Pages build publishes it: the same bytes the Worker holds, under /terms/.
+const TERMS_HTML = await readFile(new URL('../worker/_public/terms/index.html', import.meta.url), 'utf8');
+const TERMS_CSS = await readFile(new URL('../worker/_public/terms/terms.css', import.meta.url), 'utf8');
+const TERMS_JS = await readFile(new URL('../worker/_public/terms/terms.js', import.meta.url), 'utf8');
+const TERMS_BUNDLE = {
+  '/terms/index.html': { body: TERMS_HTML },
+  '/terms/terms.css': { body: TERMS_CSS, type: 'text/css; charset=utf-8' },
+  '/terms/terms.js': { body: TERMS_JS, type: 'text/javascript; charset=utf-8' }
+};
 
 function bundle(extra = {}) {
   const files = {
@@ -101,7 +110,7 @@ test('the closed mode replaces the delivered document and carries no catalog', a
       }
       assert.equal(html.includes('Orbit Vessel'), false, 'no fictional sample product may appear in the delivered bytes');
       assert.match(html, /href="https:\/\/api\.zarbang\.ir\/login\/"[^>]*>نمایش ویژه مدیر</, 'the owner entry must survive the gate');
-      assert.match(html, /href="https:\/\/api\.zarbang\.ir\/terms\/"/, 'the Terms link must survive the gate');
+      assert.match(html, /href="https:\/\/zarbang\.ir\/terms\/"/, 'the Terms link must survive the gate');
       assert.match(html, /href="https:\/\/minoodar\.github\.io\/void\/"/, 'the Void Galaxy link must survive the gate');
       assert.match(html, /<link rel="canonical" href="https:\/\/zarbang\.ir\/">/, 'the notice shares the site URL instead of minting a second one');
       assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, follow', path + ': an intentionally incomplete page must not be indexed');
@@ -203,11 +212,12 @@ test('an unmatched page-shaped URL follows the mode instead of leaking the publi
   });
 });
 
-test('the closed gate covers account, admin, terms and unknown page paths', async () => {
+// `/terms/` is absent from this list on purpose: the draft rules are the one page-shaped URL the gate serves in both
+// modes, and its own test below proves what it delivers instead of the notice.
+test('the closed gate covers account, admin and unknown page paths', async () => {
   const paths = [
     '/account/',
     '/admin/',
-    '/terms/',
     '/deep-link-regression-2026'
   ];
   await withEdge('https://api-deep-closed.test', closedMode, async ({ env, request }) => {
@@ -232,6 +242,49 @@ test('the closed gate covers account, admin, terms and unknown page paths', asyn
       assert.equal(response.headers.get('X-Robots-Tag'), null, path);
     }
   });
+});
+
+// The draft Terms page is the one page-shaped URL the gate answers in every mode. A closed shop says nothing is for
+// sale; it cannot make the rules the notice links to unreadable, and it must not turn their URL into the catalog.
+test('the draft Terms page is delivered byte for byte in both site modes', async () => {
+  for (const [origin, mode, label] of [['https://api-terms-closed.test', closedMode, 'closed'], ['https://api-terms-open.test', openMode, 'open']]) {
+    await withEdge(origin, mode, async ({ env, request, probes }) => {
+      const response = await edge.fetch(request('/terms/'), env);
+      const html = await response.text();
+      assert.equal(response.status, 200, label + ': the draft must answer, not the notice');
+      assert.equal(html, TERMS_HTML, label + ': the legal text is served unchanged, gate headers aside');
+      assert.equal(html.includes('class="draft-banner"'), true, label + ': the draft label travels with the text');
+      assert.equal(html.includes('id="tab-en"') && html.includes('id="panel-en"'), true, label + ': the English panel ships in the same document');
+      assert.equal(html.includes('id="products"') || html.includes('object-card'), false, label + ': a legal URL never delivers the catalog');
+      assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, follow', label + ': an unaccepted draft stays out of the index');
+      assert.equal(response.headers.get('Cache-Control'), 'no-store', label);
+      assert.equal(response.headers.get('X-Frame-Options'), 'DENY', label);
+      assert.equal(response.headers.get('ETag'), null, label + ': no validator of another path may be reused');
+      assert.deepEqual(probes, [], label + ': the draft is a bundle file, so the mode is never asked');
+    }, TERMS_BUNDLE);
+  }
+});
+
+// One document, one address: the trailing-slash form is canonical and the two spellings that name the file redirect to
+// it, so a crawler cannot hold two URLs for the same rules. The stylesheet and the language switch beside it are plain
+// bundle files and keep their own validators.
+test('the Terms aliases canonicalise and its assets pass through', async () => {
+  await withEdge('https://api-terms-alias.test', closedMode, async ({ env, request, probes }) => {
+    for (const path of ['/terms', '/terms/index.html']) {
+      const response = await edge.fetch(request(path), env);
+      assert.equal(response.status, 301, path);
+      assert.equal(new URL(response.headers.get('location')).pathname, '/terms/', path + ' must redirect to the canonical address');
+    }
+    for (const [path, body, type] of [['/terms/terms.css', TERMS_CSS, 'text/css'], ['/terms/terms.js', TERMS_JS, 'text/javascript']]) {
+      const asset = await edge.fetch(request(path), env);
+      assert.equal(asset.status, 200, path);
+      assert.equal(await asset.text(), body, path + ' must be the stored bytes');
+      assert.equal(asset.headers.get('ETag'), '"asset-' + path + '"', path + ' keeps the bundle validator');
+      assert.match(asset.headers.get('Content-Type'), new RegExp(type), path);
+    }
+    assert.equal(await (await edge.fetch(request('/terms/'), env)).text(), TERMS_HTML, 'the document itself is served, not the notice');
+    assert.deepEqual(probes, [], 'none of these paths costs a mode probe');
+  }, TERMS_BUNDLE);
 });
 
 // An asset-shaped URL is a file request, not a page request. The bundle fallback answers one with the site document,
@@ -436,6 +489,48 @@ test('every asset the shipped notice loads is served from the built Pages output
         seen.add(body.length + ':' + response.headers.get('Content-Type'));
       }
       assert.equal(seen.size, 1, path + ' must answer identically every time');
+    }
+  } finally {
+    globalThis.fetch = real;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// The build and the gate have to agree on the draft Terms page: the allowlist is what puts the file in the bundle, and
+// the bundle is what the gate serves while the site is closed. This reads the published copy out of a real build, so a
+// relocated entry that never reaches the output fails here rather than as a missing page on the origin.
+test('the built Pages bundle carries the draft Terms page the notice links to', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'zarbang-edge-terms-'));
+  const real = globalThis.fetch;
+  try {
+    await buildPagesOutput({ outDir: dir });
+    const published = await readFile(join(dir, 'terms', 'index.html'));
+    const source = await readFile(new URL('../worker/_public/terms/index.html', import.meta.url));
+    assert.equal(published.compare(source), 0, 'the bundle must hold the Worker copy of the legal text, byte for byte');
+    const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+    const env = {
+      ZARBANG_API_ORIGIN: 'https://api-bundle-terms.test',
+      ASSETS: {
+        fetch: async (request) => {
+          const name = decodeURIComponent(new URL(request.url).pathname).replace(/^\//, '');
+          const type = types['.' + name.split('.').pop()];
+          if (!type || !existsSync(join(dir, name))) {
+            const index = await readFile(join(dir, 'index.html'));
+            return new Response(index, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"fallback"' } });
+          }
+          return new Response(await readFile(join(dir, name)), { status: 200, headers: { 'Content-Type': type, ETag: '"stored-' + name + '"' } });
+        }
+      }
+    };
+    globalThis.fetch = closedMode;
+    const response = await edge.fetch(new Request('https://zarbang.ir/terms/'), env);
+    assert.equal(response.status, 200);
+    assert.equal(Buffer.compare(Buffer.from(await response.arrayBuffer()), published), 0, 'the closed gate delivers the built draft');
+    assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, follow');
+    for (const path of ['/terms/terms.css', '/terms/terms.js']) {
+      const asset = await edge.fetch(new Request('https://zarbang.ir' + path), env);
+      assert.equal(asset.status, 200, path + ' must be in the bundle the page asks for');
+      assert.equal(Buffer.compare(Buffer.from(await asset.arrayBuffer()), await readFile(join(dir, path.replace(/^\//, '')))), 0, path);
     }
   } finally {
     globalThis.fetch = real;

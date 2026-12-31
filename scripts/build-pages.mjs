@@ -59,6 +59,22 @@ export const PAGES_FILES = Object.freeze([
   'sitemap.xml'
 ]);
 
+// One document on the public origin has its editable home somewhere else in the repository, and it is published here
+// as a rename rather than a second copy: the Terms draft lives with the Worker assets, because that is the file the
+// owner edits and the only text that may ever become the published version. Duplicating it under the repository root
+// would give the legal text two homes that drift apart. The bytes are staged unchanged, so `zarbang.ir/terms/` shows
+// exactly what a Worker deploy would show.
+export const PAGES_RELOCATED = Object.freeze([
+  { from: 'worker/_public/terms/index.html', to: 'terms/index.html' },
+  { from: 'worker/_public/terms/terms.css', to: 'terms/terms.css' },
+  { from: 'worker/_public/terms/terms.js', to: 'terms/terms.js' }
+]);
+
+// Every path the built directory ends up holding, in the order a comparison of the produced tree expects.
+export const PAGES_OUTPUT_PATHS = Object.freeze(
+  [...PAGES_FILES, ...PAGES_RELOCATED.map((entry) => entry.to)].sort()
+);
+
 // Segments and extensions that identify repository internals. Re-checked against the produced tree so an
 // allowlist edit cannot silently publish them.
 const FORBIDDEN_SEGMENTS = new Set([
@@ -110,19 +126,20 @@ export async function buildPagesOutput({ sourceRoot = REPO_ROOT, outDir } = {}) 
   const target = resolve(outDir || join(base, 'dist', 'pages'));
 
   const staged = [];
-  for (const file of PAGES_FILES) staged.push({ file, contents: await readSource(base, file) });
+  for (const file of PAGES_FILES) staged.push({ file, source: file, contents: await readSource(base, file) });
+  for (const entry of PAGES_RELOCATED) staged.push({ file: entry.to, source: entry.from, contents: await readSource(base, entry.from) });
 
   await rm(target, { recursive: true, force: true });
   await mkdir(target, { recursive: true });
-  for (const { file } of staged) {
+  for (const { file, source } of staged) {
     const dest = join(target, file);
     if (relative(target, dest).startsWith('..')) throw new Error(`Pages source escapes the output directory: ${file}`);
     await mkdir(dirname(dest), { recursive: true });
-    await cp(join(base, file), dest);
+    await cp(join(base, source), dest);
   }
 
   const produced = await listFiles(target);
-  const expected = [...PAGES_FILES].sort();
+  const expected = [...PAGES_OUTPUT_PATHS];
   if (produced.join('|') !== expected.join('|')) {
     throw new Error(`Pages output does not match the allowlist. expected=${JSON.stringify(expected)} got=${JSON.stringify(produced)}`);
   }

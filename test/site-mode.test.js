@@ -8,7 +8,7 @@ import { createSqliteD1 } from '../scripts/lib/sqlite-d1.mjs';
 import { createSession } from '../worker/src/auth.js';
 import { SITE_MODES, SITE_MODE_DEFAULT } from '../worker/src/validation.js';
 import { hashTermsText } from '../worker/src/terms-store.js';
-import { PAGES_FILES } from '../scripts/build-pages.mjs';
+import { PAGES_FILES, PAGES_RELOCATED } from '../scripts/build-pages.mjs';
 
 // Managed Site Mode. Three promises are checked here against the real handler and a real SQLite database:
 // the mode is a stored setting (so the owner switches it without a redeploy), its default is fail-closed (a database
@@ -758,13 +758,28 @@ test('every public document keeps the owner entry and the notice keeps no commer
   assert.match(notice, /class="standalone__mark"/, 'the notice carries the wordmark in place of the animated hero');
   assert.match(notice, /href="https:\/\/minoodar\.github\.io\/void\/"/, 'the notice keeps the Void Galaxy link');
   assert.match(notice, /href="https:\/\/chromewebstore\.google\.com\/detail\/bcjfadkelankleelcmikhbnacbjjapij/, 'the notice keeps the extension link');
-  assert.match(notice, /href="https:\/\/api\.zarbang\.ir\/terms\/"/, 'the notice keeps the draft Terms link');
+  // The draft Terms page renders on the public origin, so the notice links there. The Worker's /terms/ answers a
+  // controlled 404 until the owner publishes a version, and a legal link must not depend on that step happening.
+  assert.match(notice, /href="https:\/\/zarbang\.ir\/terms\/"[^>]*data-i18n="terms\.link"/, 'the notice links the draft Terms page on the public origin');
+  assert.equal((notice.match(/href="https:\/\/zarbang\.ir\/terms\/"/g) || []).length, 2,
+    'both navs of the notice offer the same Terms address');
+  assert.equal(notice.includes('href="https://api.zarbang.ir/terms/"'), false,
+    'the notice must not send a visitor to a path that answers Not found while the draft is unpublished');
   // The notice labels its single owner entry as a preview and keeps the landing wording untouched, so the entry stays a
   // plain link to the authenticated login route rather than a second label that hints the catalog is open.
   assert.match(notice, /href="https:\/\/api\.zarbang\.ir\/login\/"[^>]*data-i18n="notice\.ownerPreview"[^>]*>نمایش ویژه مدیر</,
     'the notice names the owner entry Owner Preview in Persian');
   assert.equal(notice.includes('data-i18n="footer.admin"'), false, 'the notice must not reuse the landing label key');
   assert.equal((notice.match(/href="https:\/\/api\.zarbang\.ir\/login\/"/g) || []).length, 1, 'the notice offers exactly one owner entry');
+  // The public view and the owner entry are different links with different destinations: the visitor's link goes to the
+  // site a visitor sees, never to /admin/ or to the owner login, and the owner entry keeps its single login target.
+  assert.match(notice, /href="https:\/\/zarbang\.ir\/"[^>]*data-i18n="notice\.liveSite"[^>]*>نمایش زندهٔ سایت</,
+    'the notice offers a separate link to the live public site');
+  assert.equal((notice.match(/<a href="https:\/\/zarbang\.ir\/"/g) || []).length, 1, 'the public view is offered once');
+  assert.equal(/data-i18n="notice\.liveSite"[^>]*href="[^"]*(login|admin)/.test(notice), false,
+    'the live-site link must never point at the owner surfaces');
+  assert.equal(/href="https:\/\/zarbang\.ir\/"[^>]*data-i18n="notice\.ownerPreview"/.test(notice), false,
+    'the owner entry must never point at the public site');
   assert.equal(/href="[^"]*(index\.html|#products|\/products|\/catalog)/.test(notice), false, 'the notice links nothing into the closed catalog');
   assert.match(docs['published page'], /href="https:\/\/api\.zarbang\.ir\/login\/"[^>]*data-i18n="footer\.admin"[^>]*>دسترسی مدیر</,
     'the published landing keeps its own footer wording');
@@ -854,6 +869,12 @@ test('the Terms viewer shows one language and keeps both aligned', async () => {
   assert.equal(/href="\.\/|src="\.\//.test(html), false, 'the legal page uses absolute same-origin asset paths');
   assert.match(css, /--gold: #e2b94d/, 'the legal page follows the published palette');
   assert.match(css, /\.lang-tab\.is-selected \{[^}]*border-block-end-color: var\(--gold\)/);
+  // The same bytes are published on the public origin by the Pages build, so the draft needs no published store row and
+  // no second editable copy: the relocation is the allowlist's, and the crawl policy matches the header the gate adds.
+  assert.deepEqual(PAGES_RELOCATED.map((entry) => entry.from),
+    ['worker/_public/terms/index.html', 'worker/_public/terms/terms.css', 'worker/_public/terms/terms.js']);
+  assert.equal(html.includes('<meta name="robots" content="noindex, follow">'), true,
+    'the document declares the policy the Pages gate answers with');
 });
 
 test('the published Pages files stay identical between the root and the docs copy', async () => {
